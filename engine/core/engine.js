@@ -328,6 +328,9 @@ class CoreXEngine {
                 mode: entry.mode,
                 symbol: entry.symbol,
                 userId: entry.userId,
+                accountId: entry.accountId || null,
+                dataConnectionId: entry.dataConnectionId || null,
+                dataConnectionSettingsVersion: entry.dataConnectionSnapshot?.settingsVersion || null,
                 params: entry.params || {}
             }
             : (recovery?.snapshot || null);
@@ -387,6 +390,9 @@ class CoreXEngine {
                 // 3. Start it again from the snapshot.
                 const result = await loader.startStrategy(snapshot.strategyName, {
                     userId: snapshot.userId,
+                    accountId: snapshot.accountId,
+                    ...(snapshot.dataConnectionId ? { dataConnectionId: snapshot.dataConnectionId } : {}),
+                    ...(snapshot.dataConnectionSettingsVersion ? { dataConnectionSettingsVersion: snapshot.dataConnectionSettingsVersion } : {}),
                     mode: snapshot.mode,
                     symbol: snapshot.symbol,
                     params: snapshot.params
@@ -462,6 +468,8 @@ class CoreXEngine {
     getFeedMetrics() {
         const now = Date.now();
         const feed = MarketFeed.getMetrics();
+        const providerStatus = DataProviderFactory.getStatus() || {};
+        const providerCapabilities = DataProviderFactory.getCapabilities() || {};
 
         const strategies = RuntimeRegistry.all().map((entry) => ({
             id: entry.runtimeId,
@@ -469,6 +477,9 @@ class CoreXEngine {
             symbol: entry.symbol,
             mode: entry.mode,
             userId: entry.userId,
+            accountId: entry.accountId,
+            dataConnectionId: entry.dataConnectionId || null,
+            dataConnectionSettingsVersion: entry.dataConnectionSnapshot?.settingsVersion || null,
             status: stateManager.getStatus(entry.runtimeId),
             startedAt: entry.startedAt
         }));
@@ -481,6 +492,15 @@ class CoreXEngine {
             totalTicks: feed.totalTicks,
             lastTickAt: feed.lastTickAt,
             symbols: feed.symbols,
+            delivery: feed.delivery,
+            provider: {
+                name: DataProviderFactory.getActiveName(),
+                connected: !!providerStatus.connected,
+                authorized: !!providerStatus.authorized,
+                streaming: !!providerCapabilities.streaming,
+                lastHeartbeat: providerStatus.lastHeartbeat || null,
+                subscribedSymbols: Array.isArray(providerStatus.symbols) ? providerStatus.symbols : []
+            },
             strategies,
             signalExecution: this.signalPipeline.execution.getMetrics()
         };

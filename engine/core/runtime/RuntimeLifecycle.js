@@ -17,9 +17,10 @@
 const runtimeRegistry    = require("./RuntimeRegistry");
 const { RuntimeBrokerFactory } = require("corex-broker-contract");
 const { MarketFeed: marketFeed } = require("@data");
-const { DataProviderFactory } = require("@data");
+const { DataProviderFactory, providerPluginRegistry } = require("@data");
+const ConnectionRuntimeResolver = require("../../services/connectionRuntimeResolver");
+const Frame              = require("corex-strategy-engine/src/kernel/Frame");
 const stateManager       = require("@utils/stateController");
-const pgStore            = require("@core/services/pgStore");
 const { bus, EVENTS }    = require("@events/bus");
 const logger             = require("@utils/logger");
 
@@ -33,6 +34,11 @@ const log = logger.createModuleLogger("LIFECYCLE");
 const _terminations = new Map();
 
 class RuntimeLifecycle {
+    constructor({ connectionResolver, pluginRegistry } = {}) {
+        this.connectionResolver = connectionResolver || new ConnectionRuntimeResolver();
+        this.pluginRegistry = pluginRegistry || providerPluginRegistry;
+    }
+
     /**
      * Boot a runtime workspace.
      *
@@ -43,7 +49,7 @@ class RuntimeLifecycle {
      * failed boot leaves no phantom runtime and does not block a later retry.
      *
      * @param {object} config
-     * @param {string} config.runtimeId        - Composite ID "userId::strategy::SYMBOL::MODE"
+     * @param {string} config.runtimeId        - Composite ID including account suffix for PAPER/LIVE
      * @param {object} config.strategyInstance - Pre-instantiated BaseStrategy subclass
      * @param {object} config.profile          - Runtime profile (mode, symbol, userId, etc.)
      */
@@ -52,13 +58,16 @@ class RuntimeLifecycle {
         if (!strategyInstance) throw new Error("[RuntimeLifecycle] strategyInstance is required");
         if (!profile)          throw new Error("[RuntimeLifecycle] profile is required");
 
-        const accountId = profile.accountId || profile.userId || "system";
+        const mode = String(profile.mode || "PAPER").toUpperCase();
+        const accountId = String(profile.accountId || "").trim() || null;
+        if ((mode === "PAPER" || mode === "LIVE") && !accountId) {
+            throw new Error("[RuntimeLifecycle] accountId is required for PAPER/LIVE runtimes");
+        }
         const symbol = profile.symbol;
-        const mode = profile.mode;
 
         // ── Claim ownership before any asynchronous work ──────────────────────
-        // Rejects duplicate creation of this identity, an already-registered
-        // runtime, and the one-runtime-per-account/symbol/mode rule.
+        // Rejects duplicate creation of this strategy/account/symbol/mode identity
+        // while allowing other strategies to share the same account and symbol.
         const token = runtimeRegistry.reserve({
             runtimeId,
             userId:       profile.userId,
@@ -70,35 +79,49 @@ class RuntimeLifecycle {
         });
 
         let broker = null;
+        let dataProvider = null;
+        let dataConnectionSnapshot = null;
         let registered = false;
 
         log.info(`Booting runtime: ${runtimeId}`);
 
         try {
-            // ── Load persisted account settings (paper/live only) ──────────────
-            // Settings saved via PATCH /api/settings/account/:mode while no
-            // runtime was active live here — this is where they take effect.
-            let brokerConfig = {};
-            let persistedInitialCash = null;
-            const modeUpper = String(profile.mode || "").toUpperCase();
-            if (modeUpper === "PAPER" || modeUpper === "LIVE") {
-                try {
-                    const persisted = await pgStore.getBrokerSettingsForUser(profile.userId, profile.mode);
-                    if (persisted) {
-                        brokerConfig = persisted.config || {};
-                        if (persisted.initialCash > 0) persistedInitialCash = persisted.initialCash;
-                    }
-                } catch (e) {
-                    log.warn(`[BOOT:${runtimeId}] Failed to load persisted broker settings: ${e.message}`);
+            // Resolve the exact account-owned market-data connection when one is
+            // selected. Never fall back to another connection of the same provider.
+            if (profile.dataConnectionId) {
+                if (!accountId) throw new Error("DATA_CONNECTION_ACCOUNT_REQUIRED");
+                const resolved = await this.connectionResolver.resolve({
+                    accountId,
+                    connectionId: profile.dataConnectionId,
+                    purpose: "data",
+                    expectedSettingsVersion: profile.dataConnectionSettingsVersion
+                });
+                dataConnectionSnapshot = resolved.snapshot;
+                const descriptor = this.pluginRegistry.getDescriptor(resolved.snapshot.connectorType);
+                if (!descriptor) throw new Error("DATA_PROVIDER_PLUGIN_UNAVAILABLE");
+                if (!descriptor.capabilities?.realtime?.supported) {
+                    throw new Error("DATA_PROVIDER_REALTIME_UNSUPPORTED");
                 }
+                dataProvider = await this.pluginRegistry.create(resolved.snapshot.connectorType, {
+                    ...resolved.snapshot.config,
+                    ...resolved.credentials,
+                    sourceId: runtimeId
+                });
             }
+
+            // Account-owned execution configuration is resolved separately from
+            // market-data credentials. The broker continues to receive no data
+            // provider secrets or process-wide provider configuration.
+            const brokerConfig = {};
+            const initialCash = profile.initialCash;
 
             // ── Create broker ────────────────────────────────────────────────
             broker = RuntimeBrokerFactory.createBroker(profile.mode, {
                 runtimeId:     profile.runtimeId || runtimeId,
                 symbol:        profile.symbol,
                 userId:        profile.userId,
-                initialCash:   profile.initialCash ?? persistedInitialCash,
+                accountId,
+                initialCash,
                 connectorType: profile.connectorType,
                 brokerConfig,
             });
@@ -108,7 +131,8 @@ class RuntimeLifecycle {
                 runtimeId:   profile.runtimeId || runtimeId,
                 mode:        profile.mode,
                 symbol:      profile.symbol,
-                initialCash: profile.initialCash ?? persistedInitialCash,
+                accountId,
+                initialCash
             });
 
             // ── Live mode: reconcile positions from broker history ────────────
@@ -136,11 +160,15 @@ class RuntimeLifecycle {
                 symbol:       profile.symbol,
                 mode:         profile.mode.toUpperCase(),
                 userId:       profile.userId,
-                accountId:    profile.accountId || profile.userId,
+                accountId,
                 strategyName: profile.strategyName,
                 actualState:  "ACTIVE",
                 params:       profile.params || {},
                 startedAt:    Date.now(),
+                dataConnectionId: dataConnectionSnapshot?.connectionId || null,
+                dataConnectionSnapshot,
+                dataProviderSourceId: dataProvider ? runtimeId : null,
+                dataProvider,
             });
             registered = true;
 
@@ -175,7 +203,6 @@ class RuntimeLifecycle {
             // BACKTEST runtimes are driven entirely by the backtest worker
             // (historical data already loaded by the job) — no live feed needed.
             let coldStart = false;
-            const mode = profile.mode.toUpperCase();
             if (mode === "PAPER" || mode === "LIVE") {
                 try {
                     stateManager.commit(runtimeId, "WARMING_UP", { reason: "lifecycle_boot_warmup" });
@@ -183,7 +210,7 @@ class RuntimeLifecycle {
                     log.warn(`[BOOT:${runtimeId}] stateManager.commit(WARMING_UP) failed: ${e.message}`);
                 }
 
-                coldStart = !(await this._warmup(strategyInstance, profile));
+                coldStart = !(await this._warmup(strategyInstance, profile, dataProvider));
                 if (coldStart) {
                     log.warn(`[BOOT:${runtimeId}] Warmup incomplete — starting in cold-start mode (awaiting live ticks).`);
                 }
@@ -195,8 +222,11 @@ class RuntimeLifecycle {
                 this._assertOwnership(runtimeId, token);
 
                 try {
-                    marketFeed.subscribe(runtimeId, profile.symbol);
+                    await marketFeed.subscribe(runtimeId, profile.symbol, dataProvider
+                        ? { provider: dataProvider, sourceId: runtimeId }
+                        : null);
                 } catch (e) {
+                    if (dataProvider) throw e;
                     log.warn(`[BOOT:${runtimeId}] MarketFeed subscribe failed: ${e.message}`);
                 }
             }
@@ -220,14 +250,32 @@ class RuntimeLifecycle {
                 strategyId: profile.strategyName || runtimeId,
                 mode:       profile.mode,
                 symbol:     profile.symbol,
-            }, { userId: profile.userId, ts: Date.now() });
+            }, { userId: profile.userId, accountId, runtimeId, ts: Date.now() });
 
             log.info(`Runtime booted: ${runtimeId}`);
             return true;
 
         } catch (error) {
             log.error(`[BOOT:${runtimeId}] Failed: ${error.message}`);
-            await this._rollbackBoot({ runtimeId, token, broker, strategyInstance, profile, registered });
+            try {
+                if (profile.userId) {
+                    bus.emit(EVENTS.RUNTIME.FAILED, {
+                        runtimeId,
+                        strategyId: profile.strategyName || runtimeId,
+                        mode,
+                        symbol,
+                        errorCode: String(error.code || "RUNTIME_BOOT_FAILED").slice(0, 80),
+                    }, {
+                        userId: profile.userId,
+                        accountId,
+                        runtimeId,
+                        ts: Date.now(),
+                    });
+                }
+            } catch (eventError) {
+                log.warn(`[BOOT:${runtimeId}] Failed to publish runtime failure event: ${eventError.message}`);
+            }
+            await this._rollbackBoot({ runtimeId, token, broker, strategyInstance, dataProvider, profile, registered });
             throw error;
         }
     }
@@ -269,7 +317,7 @@ class RuntimeLifecycle {
      *     further. Only a boot that never committed (nothing was ever handed to the
      *     registry) destroys the objects it created itself.
      */
-    async _rollbackBoot({ runtimeId, token, broker, strategyInstance, profile, registered }) {
+    async _rollbackBoot({ runtimeId, token, broker, strategyInstance, dataProvider, profile, registered }) {
         const entry = runtimeRegistry.get(runtimeId);
         const ownsEntry = Boolean(entry) && runtimeRegistry.isOwnedBy(runtimeId, token);
 
@@ -304,7 +352,7 @@ class RuntimeLifecycle {
             // Never committed and no claim left: nothing was handed to the registry,
             // so this boot still owns the objects it created.
             log.warn(`[ROLLBACK:${runtimeId}] No entry or reservation to clean up`);
-            await this._destroyOrphaned({ runtimeId, broker, strategyInstance, profile });
+            await this._destroyOrphaned({ runtimeId, broker, strategyInstance, dataProvider, profile });
             return { failures: [], finalized: false, skipped: true };
         }
 
@@ -330,6 +378,7 @@ class RuntimeLifecycle {
                     entry: ownsEntry ? entry : null,
                     broker,
                     strategyInstance,
+                    dataProvider,
                     profile,
                     reason: "ROLLBACK",
                 });
@@ -349,6 +398,7 @@ class RuntimeLifecycle {
                     reservation.pendingBroker = broker || null;
                     reservation.pendingInstance = strategyInstance || null;
                     reservation.pendingProfile = profile || null;
+                    reservation.pendingDataProvider = dataProvider || null;
                 }
                 log.error(
                     `[ROLLBACK:${runtimeId}] Cleanup incomplete — ownership retained: ${failures.join("; ")}`
@@ -406,10 +456,15 @@ class RuntimeLifecycle {
      * identity left to unsubscribe). Destroy failures are logged — there is no holder
      * left to record them on.
      */
-    async _destroyOrphaned({ runtimeId, broker, strategyInstance, profile }) {
+    async _destroyOrphaned({ runtimeId, broker, strategyInstance, dataProvider, profile }) {
         if (broker) {
             const failure = await destroyQuietly(broker, runtimeId, "ROLLBACK_ORPHAN");
             if (failure) log.error(`[ROLLBACK:${runtimeId}] Orphaned broker cleanup failed: ${failure}`);
+        }
+
+        if (dataProvider && typeof dataProvider.cleanup === "function") {
+            try { await dataProvider.cleanup(); }
+            catch (e) { log.error(`[ROLLBACK:${runtimeId}] Orphaned data-provider cleanup failed: ${e.message}`); }
         }
 
         if (strategyInstance && typeof strategyInstance.destroy === "function") {
@@ -464,7 +519,7 @@ class RuntimeLifecycle {
      *
      * @returns {Promise<string[]>} failure descriptions (empty when cleanup is complete)
      */
-    async _runCleanup({ runtimeId, holder, entry, broker, strategyInstance, profile, reason }) {
+    async _runCleanup({ runtimeId, holder, entry, broker, strategyInstance, dataProvider, profile, reason }) {
         holder.cleanupDone = holder.cleanupDone || {};
         holder.cleanupFailures = [];
 
@@ -474,12 +529,14 @@ class RuntimeLifecycle {
 
         const entryBroker = entry ? entry.broker : broker;
         const entryInstance = entry ? entry.instance : strategyInstance;
+        const entryDataProvider = entry ? entry.dataProvider : (dataProvider || holder.pendingDataProvider || null);
 
         // ── Feed subscription (PAPER/LIVE only) ───────────────────────────────
         if ((mode === "PAPER" || mode === "LIVE") && !holder.cleanupDone.unsubscribe) {
             try {
-                marketFeed.unsubscribe(runtimeId, symbol);
+                await marketFeed.unsubscribe(runtimeId, symbol, entryDataProvider);
                 holder.cleanupDone.unsubscribe = true;
+                if (entry) entry.dataProvider = null;
             } catch (e) {
                 failures.push(`marketFeed.unsubscribe: ${e.message}`);
             }
@@ -522,24 +579,27 @@ class RuntimeLifecycle {
      *
      * @returns {Promise<boolean>} true if warmup succeeded (bars ingested)
      */
-    async _warmup(strategyInstance, profile) {
+    async _warmup(strategyInstance, profile, dataProvider = null) {
         const symbol = profile.symbol;
         const timeframe = strategyInstance.timeframe || "1m";
         const lookback = Math.max(1, Number(strategyInstance.lookback || 100));
 
         try {
-            const bars = await DataProviderFactory.fetchHistorical({
-                symbol,
-                interval: timeframe,
-                outputsize: lookback,
-                max_candles: lookback
-            });
+            const bars = dataProvider
+                ? await dataProvider.fetchHistory({ symbol, interval: timeframe, outputsize: lookback })
+                : await DataProviderFactory.fetchHistorical({
+                    symbol,
+                    interval: timeframe,
+                    outputsize: lookback,
+                    max_candles: lookback
+                });
 
             if (!Array.isArray(bars) || bars.length === 0) return false;
 
             for (const bar of bars) {
                 if (!bar || !Number.isFinite(Number(bar.time))) continue;
-                strategyInstance.dataManager.ingestBar({
+                const frame = new Frame();
+                if (!frame.load({
                     symbol,
                     time: Number(bar.time),
                     open: Number(bar.open),
@@ -547,7 +607,8 @@ class RuntimeLifecycle {
                     low: Number(bar.low),
                     close: Number(bar.close),
                     volume: Number(bar.volume || 0)
-                });
+                })) continue;
+                strategyInstance.dataManager.ingestBar(frame);
             }
 
             return true;
@@ -664,6 +725,7 @@ class RuntimeLifecycle {
                 const pendingBroker = reservation.pendingBroker || null;
                 const pendingInstance = reservation.pendingInstance || null;
                 const pendingProfile = reservation.pendingProfile || null;
+                const pendingDataProvider = reservation.pendingDataProvider || null;
 
                 const cleanup = await this._runCleanupSerialized({
                     runtimeId,
@@ -671,6 +733,7 @@ class RuntimeLifecycle {
                     entry: null,
                     broker: pendingBroker,
                     strategyInstance: pendingInstance,
+                    dataProvider: pendingDataProvider,
                     profile: pendingProfile,
                     reason: "TERMINATE_RETRY",
                 });
@@ -688,6 +751,7 @@ class RuntimeLifecycle {
 
                 current.pendingBroker = null;
                 current.pendingInstance = null;
+                current.pendingDataProvider = null;
                 runtimeRegistry.releaseReservation(current.token);
                 log.warn(`[TERMINATE:${runtimeId}] Completed deferred rollback cleanup — claim released`);
                 return true;
@@ -730,6 +794,7 @@ class RuntimeLifecycle {
             broker: null,
             strategyInstance: null,
             profile: { mode: entry.mode, symbol: entry.symbol },
+            dataProvider: entry.dataProvider || null,
             reason: "TERMINATE",
         });
 
@@ -769,7 +834,7 @@ class RuntimeLifecycle {
                 runtimeId,
                 strategyId: entry.strategyName || runtimeId,
                 reason:     "lifecycle_terminate",
-            }, { ts: Date.now() });
+            }, { userId: entry.userId, accountId: entry.accountId || null, runtimeId, ts: Date.now() });
         } catch (e) {
             log.warn(`[TERMINATE:${runtimeId}] emit stop event failed: ${e.message}`);
         }

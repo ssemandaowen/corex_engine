@@ -3,11 +3,13 @@
 const { TwelveDataProvider } = require("../src/providers/TwelveDataProvider");
 const { DataProviderError } = require("../src/DataProviderContract");
 const { SymbolNormalizer } = require("corex-broker-contract");
+const legacyTwelveData = require("../src/legacy/twelvedata");
 
 class MockBroker {
     constructor() {
         this.config = { apiKey: "test" };
         this.connected = false;
+        this.connectCalls = 0;
         this.subscribed = [];
         this.unsubscribed = [];
         this.historyCalls = [];
@@ -16,7 +18,11 @@ class MockBroker {
         this.historyError = null;
     }
 
-    connect() { this.connected = true; }
+    connect() {
+        this.connectCalls += 1;
+        // The real legacy provider refuses to open its socket until a symbol exists.
+        if (this.symbols.size > 0) this.connected = true;
+    }
     subscribe(symbols) { this.subscribed.push(...symbols); }
     // Mirror the legacy singleton: updateSymbols() is a set replacement that
     // emits the add/remove deltas upstream and tracks the current set.
@@ -26,8 +32,8 @@ class MockBroker {
         for (const s of this.symbols) if (!next.has(s)) this.unsubscribed.push(s);
         this.symbols = next;
     }
-    async fetchHistory({ symbol, interval, outputsize }) {
-        this.historyCalls.push({ symbol, interval, outputsize });
+    async fetchHistory({ symbol, interval, outputsize, signal }) {
+        this.historyCalls.push({ symbol, interval, outputsize, signal });
         if (this.historyError) throw this.historyError;
         // Mimic the legacy layer: bars are tagged with the symbol it was given
         // (the provider form), which the adapter must translate back.
@@ -70,8 +76,34 @@ const CASES = [
 describe("TwelveDataProvider", () => {
     let mockBroker;
 
+    test("live WebSocket outages do not enable REST fallback polling", () => {
+        expect(legacyTwelveData.config.restFallbackEnabled).toBe(false);
+        legacyTwelveData._startRestPolling("test");
+        expect(legacyTwelveData.restPollTimer).toBeNull();
+    });
+
     beforeEach(() => {
         mockBroker = new MockBroker();
+    });
+
+    describe("account-scoped construction", () => {
+        test("creates an isolated transport instance for each provider", () => {
+            const first = new TwelveDataProvider();
+            const second = new TwelveDataProvider();
+            expect(first._broker).not.toBe(second._broker);
+        });
+
+        test("does not read provider credentials from process.env", () => {
+            const previous = process.env.TWELVE_DATA_KEY;
+            process.env.TWELVE_DATA_KEY = "must-not-be-used";
+            try {
+                const provider = new TwelveDataProvider();
+                expect(provider.getStatus().authorized).toBe(false);
+            } finally {
+                if (previous === undefined) delete process.env.TWELVE_DATA_KEY;
+                else process.env.TWELVE_DATA_KEY = previous;
+            }
+        });
     });
 
     describe("contract compliance", () => {
@@ -115,6 +147,12 @@ describe("TwelveDataProvider", () => {
             expect(tick.symbol).toBe(inbound);
         });
 
+        test("tags emitted ticks with the runtime provider source identity", () => {
+            new TwelveDataProvider({ broker: mockBroker, sourceId: "runtime-123" });
+            const tick = mockBroker._normalize({ symbol: "EUR/USD", price: "1.1" });
+            expect(tick.providerSourceId).toBe("runtime-123");
+        });
+
         test.each(CASES)("fetchLatestPrice formats outbound and returns $inbound", async ({ input, outbound, inbound }) => {
             const provider = new TwelveDataProvider({ broker: mockBroker });
             const seen = [];
@@ -142,6 +180,22 @@ describe("TwelveDataProvider", () => {
             expect(mockBroker.unsubscribed).toEqual(["EUR/USD"]);
         });
 
+        test("first runtime subscription connects after an empty-registry boot attempt", async () => {
+            const provider = new TwelveDataProvider({ broker: mockBroker });
+
+            // Engine boot selects the provider before any Paper runtime exists.
+            await provider.connect();
+            expect(mockBroker.connected).toBe(false);
+            expect(mockBroker.connectCalls).toBe(1);
+
+            // The first runtime adds its symbol after the earlier empty-registry attempt.
+            await provider.subscribe(["EURUSD"]);
+
+            expect(mockBroker.symbols.has("EUR/USD")).toBe(true);
+            expect(mockBroker.connectCalls).toBe(2);
+            expect(mockBroker.connected).toBe(true);
+        });
+
         test("subscribe is additive across calls", async () => {
             const provider = new TwelveDataProvider({ broker: mockBroker });
 
@@ -156,6 +210,20 @@ describe("TwelveDataProvider", () => {
             expect(SymbolNormalizer.fromProvider("EURUSD").twelvedata).toBe("EUR/USD");
             expect(SymbolNormalizer.fromProvider("BTCUSD").twelvedata).toBe("BTC/USD");
             expect(SymbolNormalizer.fromProvider("AAPL").twelvedata).toBe("AAPL");
+        });
+    });
+
+    describe("cancellation", () => {
+        test("passes AbortSignal to the HTTP transport boundary", async () => {
+            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const controller = new AbortController();
+            await provider.fetchHistory({
+                symbol: "EURUSD",
+                interval: "1m",
+                outputsize: 20,
+                signal: controller.signal
+            });
+            expect(mockBroker.historyCalls[0].signal).toBe(controller.signal);
         });
     });
 

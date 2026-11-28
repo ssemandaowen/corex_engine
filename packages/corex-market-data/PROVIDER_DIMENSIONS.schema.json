@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://corex.local/schemas/PROVIDER_DIMENSIONS.schema.json",
+  "title": "CoreX Provider Capability Dimensions",
+  "description": "Evidence-gated capability declaration schema. Evidence states must be promoted sequentially and may not exceed the provider evidence record.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "providerId",
+    "contractVersion",
+    "capabilities",
+    "sideEffectRisk"
+  ],
+  "properties": {
+    "providerId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$"
+    },
+    "contractVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "sideEffectRisk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "evidenceRef"
+      ],
+      "properties": {
+        "level": {
+          "enum": [
+            "read-only",
+            "can-trade",
+            "unknown"
+          ]
+        },
+        "evidenceRef": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/capability"
+      }
+    }
+  },
+  "$defs": {
+    "evidenceState": {
+      "enum": [
+        "unknown",
+        "documented",
+        "observed",
+        "conformance-tested"
+      ]
+    },
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "dataType",
+        "delivery",
+        "timeSemantics",
+        "dimensions",
+        "evidence"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$"
+        },
+        "dataType": {
+          "enum": [
+            "candles",
+            "ticks",
+            "quotes",
+            "order-book",
+            "instrument-metadata",
+            "trades",
+            "custom"
+          ]
+        },
+        "delivery": {
+          "enum": [
+            "rest-paginated",
+            "rest-range",
+            "websocket",
+            "http-stream",
+            "polling",
+            "local-file",
+            "replay",
+            "none"
+          ]
+        },
+        "timeSemantics": {
+          "enum": [
+            "event-time",
+            "bar-open-time",
+            "bar-close-time",
+            "provider-timezone",
+            "utc",
+            "unknown"
+          ]
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "subscriptionModel",
+            "timeframes",
+            "priceBasis",
+            "volumeMeaning",
+            "delay",
+            "candleTimestampConvention",
+            "timezone",
+            "formingCandleIncluded",
+            "revisableAfterClose",
+            "ordering",
+            "maxPerRequest",
+            "historyDepth",
+            "rateLimits",
+            "heartbeat",
+            "reconnectResume",
+            "cancellation",
+            "syncOnConnect"
+          ],
+          "properties": {
+            "subscriptionModel": {
+              "type": "string"
+            },
+            "timeframes": {
+              "type": "string"
+            },
+            "priceBasis": {
+              "type": "string"
+            },
+            "volumeMeaning": {
+              "type": "string"
+            },
+            "delay": {
+              "type": "string"
+            },
+            "candleTimestampConvention": {
+              "type": "string"
+            },
+            "timezone": {
+              "type": "string"
+            },
+            "formingCandleIncluded": {
+              "type": "string"
+            },
+            "revisableAfterClose": {
+              "type": "string"
+            },
+            "ordering": {
+              "type": "string"
+            },
+            "maxPerRequest": {
+              "type": "string"
+            },
+            "historyDepth": {
+              "type": "string"
+            },
+            "rateLimits": {
+              "type": "string"
+            },
+            "heartbeat": {
+              "type": "string"
+            },
+            "reconnectResume": {
+              "type": "string"
+            },
+            "cancellation": {
+              "type": "string"
+            },
+            "syncOnConnect": {
+              "type": "string"
+            }
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "recordRef"
+          ],
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/evidenceState"
+            },
+            "recordRef": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

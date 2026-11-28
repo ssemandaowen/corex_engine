@@ -9,10 +9,13 @@ const runtimeService = require("@core/services/runtimeService");
 const loaderFacade = require("@core/core/loader/StrategyLoader");
 const stateManager = require("@utils/stateController");
 const logger = require("@utils/logger");
-const { MODES, TIME, BRIDGE_INTEGRATIONS } = require("@config/constants");
+const { MODES, TIME } = require("@config/constants");
 const pgStore = require("@core/services/pgStore");
+const db = require("@core/services/postgres");
+const { TradingAccountRepository } = require("../../packages/corex-gateway/src/account/TradingAccountRepository");
 const tradeHistoryService = require("@core/services/tradeHistoryService");
 const engine = require("@core/core/engine");
+const RuntimeRegistry = require("@core/core/runtime/RuntimeRegistry");
 const jobWorkerSupervisor = require("@core/services/jobWorkerSupervisor");
 const { toScopedId, fromScopedId } = require("@core/services/userScope");
 
@@ -83,6 +86,53 @@ router.get("/status", (req, res) => {
     const payload = {};
     strategies.forEach(s => { payload[s.id] = s; });
     res.json({ success: true, payload });
+});
+
+router.get("/runtimes", (req, res) => {
+    try {
+        const userId = getUserId(req);
+        if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+
+        const feedMetrics = engine.getFeedMetrics();
+        const deliveryByRuntime = new Map(
+            (feedMetrics?.delivery?.runtimes || []).map((item) => [item.runtimeId, item])
+        );
+
+        const payload = RuntimeRegistry.all()
+            .filter((entry) => entry.userId === userId)
+            .map((entry) => {
+                const delivery = deliveryByRuntime.get(entry.runtimeId) || {};
+                const strategyName = String(entry.strategyName || "");
+                const strategyId = strategyName.startsWith(`${userId}::`)
+                    ? strategyName.slice(userId.length + 2)
+                    : strategyName;
+                return {
+                    runtimeId: entry.runtimeId,
+                    strategyId: strategyId || entry.strategyName,
+                    strategyName: strategyId || entry.strategyName,
+                    accountId: entry.accountId || null,
+                    dataConnectionId: entry.dataConnectionId || null,
+                    dataConnectionSettingsVersion: entry.dataConnectionSnapshot?.settingsVersion || null,
+                    symbol: entry.symbol,
+                    mode: entry.mode,
+                    state: entry.actualState,
+                    status: stateManager.getStatus(entry.runtimeId) || entry.actualState,
+                    startedAt: Number(entry.startedAt || 0),
+                    uptimeSeconds: Math.max(0, Math.floor((Date.now() - Number(entry.startedAt || Date.now())) / 1000)),
+                    dataDelivery: {
+                        receivedTicks: Number(delivery.receivedTicks || 0),
+                        processedTicks: Number(delivery.processedTicks || 0),
+                        failedTicks: Number(delivery.failedTicks || 0),
+                        lastTickAt: Number(delivery.lastTickAt || 0)
+                    }
+                };
+            });
+
+        return res.json({ success: true, payload });
+    } catch (error) {
+        logger.error("[RUNTIMES] Failed to list runtimes", { error: error.message });
+        return res.status(500).json({ success: false, error: "RUNTIMES_READ_FAILED", message: "Runtime state could not be loaded." });
+    }
 });
 
 router.get("/telemetry/:id", async (req, res) => {
@@ -265,108 +315,6 @@ router.get("/history", async (req, res) => {
         return res.json({ success: true, payload });
     } catch (err) {
         return res.status(500).json({ success: false, error: "HISTORY_READ_FAILED", message: err.message });
-    }
-});
-
-router.get("/ops/telemetry", async (req, res) => {
-    const db = require("@core/services/postgres");
-    try {
-        const userId = getUserId(req);
-        if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-        const includeEvents = String(req.query?.includeEvents || "").trim().toLowerCase() === "true";
-        const eventLimit = Number(req.query?.eventLimit || 20);
-        const maxAgeSec = Math.max(30, Math.min(86400, Number(req.query?.staleAgeSec || 300)));
-        const telemetry = engine.getExecutionTelemetry({
-            includeEvents,
-            eventLimit
-        });
-
-        let stale = [];
-        let statusBreakdown = [];
-        if (db.hasDbConfig()) {
-            try {
-                const staleRes = await db.query(
-                    `SELECT id, strategy_name, symbol, status, created_at
-                     FROM orders o
-                     WHERE o.user_id = $1
-                       AND o.environment = 'LIVE'
-                       AND o.status IN ('PENDING', 'SENT')
-                       AND o.created_at < NOW() - ($2::int * interval '1 second')
-                       AND NOT EXISTS (SELECT 1 FROM order_fills f WHERE f.order_id = o.id)
-                     ORDER BY o.created_at ASC
-                     LIMIT 200`,
-                    [userId, maxAgeSec]
-                );
-                stale = (staleRes.rows || []).map((row) => ({
-                    ...row,
-                    strategy_name: toPublicStrategyId(req, row.strategy_name) || row.strategy_name
-                }));
-
-                const statusRes = await db.query(
-                    `SELECT status, COUNT(*)::int AS count
-                     FROM orders
-                     WHERE user_id = $1
-                       AND environment IN ('PAPER', 'LIVE')
-                       AND created_at >= NOW() - interval '7 days'
-                     GROUP BY status
-                     ORDER BY count DESC`,
-                    [userId]
-                );
-                statusBreakdown = (statusRes.rows || []).map((row) => ({
-                    status: String(row.status || ""),
-                    count: Number(row.count || 0)
-                }));
-            } catch (dbErr) {
-                logger.warn(`Execution telemetry DB probe degraded: ${dbErr.message}`);
-            }
-        }
-
-        // Flat runtime list the dashboard (HomeView) expects: { mode, status }.
-        // getExecutionTelemetry() returns per-mode contexts, not a top-level
-        // runtimes array, so derive it here (scoped to the requesting user).
-        const feed = engine.getFeedMetrics();
-        const runtimes = (feed.strategies || [])
-            .filter((s) => !userId || s.userId === userId)
-            .map((s) => ({
-                runtimeId: s.id,
-                strategyName: s.strategyName,
-                symbol: s.symbol,
-                mode: s.mode,
-                status: s.status === "ACTIVE" ? "running" : "stopped",
-                userId: s.userId,
-                startedAt: s.startedAt
-            }));
-
-        // Dashboard feed/engine telemetry HomeView reads off opsTelemetry.feed
-        // and opsTelemetry.engine — derive safe values so the UI never gets
-        // undefined (which would throw on .eventsPerSec / .memoryUseMb).
-        const uptimeSec = Number(feed.uptimeMs || 0) / 1000;
-        const feedTelemetry = {
-            eventsPerSec: uptimeSec > 0 ? Number(((feed.totalTicks || 0) / uptimeSec).toFixed(2)) : 0,
-            latencyMs: 0
-        };
-        const engineTelemetry = {
-            activeWorkerCount: jobWorkerSupervisor.proc ? 1 : 0,
-            memoryUseMb: Math.round((process.memoryUsage().heapUsed || 0) / 1048576)
-        };
-
-        return res.json({
-            success: true,
-            payload: {
-                ...telemetry,
-                runtimes,
-                feed: feedTelemetry,
-                engine: engineTelemetry,
-                liveOrderStatus7d: statusBreakdown,
-                staleOrders: {
-                    thresholdSec: maxAgeSec,
-                    count: stale.length,
-                    sample: stale
-                }
-            }
-        });
-    } catch (err) {
-        return res.status(500).json({ success: false, error: "EXECUTION_TELEMETRY_FAILED", message: err.message });
     }
 });
 
@@ -596,17 +544,44 @@ router.post("/start/:id", async (req, res) => {
         if (id === "undefined" || !id) {
             return res.status(400).json({ success: false, error: "Strategy ID is required" });
         }
-        const { mode, params, timeframe, symbol } = req.body;
+        const { mode, params, timeframe, symbol, dataConnectionId } = req.body;
         const normalizedMode = String(mode || MODES.PAPER).toUpperCase();
         if (![MODES.PAPER, MODES.LIVE].includes(normalizedMode)) {
             return res.status(400).json({ success: false, error: `INVALID_MODE: ${normalizedMode}` });
         }
+        if (normalizedMode === MODES.LIVE) {
+            return res.status(409).json({
+                success: false,
+                error: "LIVE_EXECUTION_NOT_READY",
+                message: "Live execution remains disabled until an account-bound broker adapter is validated."
+            });
+        }
+
+        const userId = getUserId(req);
+        if (!userId || !db.hasDbConfig()) {
+            return res.status(503).json({ success: false, error: "TRADING_ACCOUNT_SERVICE_UNAVAILABLE" });
+        }
+        const accountRepository = new TradingAccountRepository({ pool: db.getPool() });
+        const requestedAccountId = String(req.body?.accountId || "").trim();
+        const account = requestedAccountId
+            ? await accountRepository.getByAccountId(requestedAccountId)
+            : await accountRepository.getDefaultForUser(userId, "paper");
+        if (!account || account.userId !== userId || account.status !== "active") {
+            return res.status(400).json({ success: false, error: "PAPER_ACCOUNT_REQUIRED", message: "Select an active paper account owned by this user." });
+        }
+        if (account.type !== "paper") {
+            return res.status(400).json({ success: false, error: "ACCOUNT_MODE_MISMATCH", message: "PAPER execution requires a paper account." });
+        }
+
         const normalizedTf = String(timeframe || TIME.DEFAULT_TIMEFRAMES[0]);
         const requestedSymbol = String(symbol || req.query.symbol || "").trim();
         const result = await runtimeService.startStrategy(id, {
             mode: normalizedMode,
+            accountId: account.accountId,
+            userId,
             timeframe: normalizedTf,
             symbol: requestedSymbol || undefined,
+            dataConnectionId: dataConnectionId || undefined,
             params: params || {}
         });
         if (!result || !result.ok) {
@@ -615,6 +590,13 @@ router.post("/start/:id", async (req, res) => {
                 reason === "STRATEGY_BEING_DELETED" ||
                 reason === "START_BLOCKED_CLEANUP_PENDING" ||
                 reason === "START_CANCELLED") ? 409
+                : (reason === "TRADING_ACCOUNT_REQUIRED" ||
+                   reason === "AUTHENTICATED_USER_REQUIRED" ||
+                   reason === "TRADING_ACCOUNT_NOT_FOUND_OR_NOT_OWNED" ||
+                   reason === "DATA_CONNECTION_ACCOUNT_REQUIRED" ||
+                   reason === "DATA_PROVIDER_REALTIME_UNSUPPORTED") ? 400
+                : reason === "RUNTIME_PERSISTENCE_FAILED" ? 503
+                : reason.startsWith("CONNECTION_") ? 400
                 : reason.includes("not found") ? 404
                 : 500;
             return res.status(status).json({ success: false, error: "START_FAILED", message: reason });
@@ -627,8 +609,10 @@ router.post("/start/:id", async (req, res) => {
             message: `Run initiated for ${rawId}. Engine handover in progress...`,
             payload: {
                 runtimeId: result.runtimeId,
+                accountId: account.accountId,
                 mode: result.mode,
                 symbol: result.symbol,
+                dataConnectionId: result.dataConnectionId || null,
                 alreadyRunning: !!result.alreadyRunning,
                 params: result.params || {}
             }
@@ -699,9 +683,7 @@ router.get("/config", async (req, res) => {
         const persisted = await pgStore.getSystemSettingsForUser(userId);
         const payload = persisted?.payload || {};
         const run = payload.run && typeof payload.run === "object" ? payload.run : {};
-        const providers = Array.isArray(run.bridgeProviders) && run.bridgeProviders.length > 0
-            ? run.bridgeProviders
-            : [BRIDGE_INTEGRATIONS.PYTHON_RECEIVER, BRIDGE_INTEGRATIONS.MQL5_RECEIVER, BRIDGE_INTEGRATIONS.METAAPI];
+
 
         const defaultMode = String(run.defaultMode || MODES.PAPER).toUpperCase();
         const allowedModes = Array.isArray(run.allowedModes) && run.allowedModes.length > 0
@@ -718,9 +700,7 @@ router.get("/config", async (req, res) => {
                 modes: allowedModes,
                 defaultMode: allowedModes.includes(defaultMode) ? defaultMode : allowedModes[0],
                 timeframes,
-                defaultTimeframe: run.defaultTimeframe || timeframes[0],
-                bridgeProviders: providers,
-                activeBridgeProvider: String(run.activeBridgeProvider || providers[0] || BRIDGE_INTEGRATIONS.PYTHON_RECEIVER)
+                defaultTimeframe: run.defaultTimeframe || timeframes[0]
             }
         });
     } catch (err) {

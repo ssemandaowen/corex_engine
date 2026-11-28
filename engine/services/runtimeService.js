@@ -62,6 +62,9 @@ class RuntimeService {
                 mode: runtime.mode,
                 symbol: runtime.symbol,
                 userId,
+                accountId: runtime.accountId && runtime.accountId !== runtime.userId ? runtime.accountId : undefined,
+                ...(runtime.dataConnectionId ? { dataConnectionId: runtime.dataConnectionId } : {}),
+                ...(runtime.dataConnectionSnapshot?.settingsVersion ? { dataConnectionSettingsVersion: runtime.dataConnectionSnapshot.settingsVersion } : {}),
                 params: runtime.params,
             });
             if (result?.ok) restarted.push(result.runtimeId);

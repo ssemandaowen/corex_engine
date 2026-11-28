@@ -1,10 +1,6 @@
 "use strict";
 
-/**
- * Plot broadcaster cadence. Floor-clamped and resolved once at module load so a
- * bad env value cannot degrade into a sub-second loop per registered runtime.
- */
-const PLOT_INTERVAL_MS = Math.max(1000, Number(process.env.COREX_WS_PLOT_INTERVAL_MS || 2000));
+const { SymbolNormalizer } = require("corex-broker-contract");
 
 /**
  * CoreX Runtime Registry
@@ -37,7 +33,7 @@ const PLOT_INTERVAL_MS = Math.max(1000, Number(process.env.COREX_WS_PLOT_INTERVA
  *
  * Entry shape:
  * {
- *   runtimeId:    string,   "userId::strategyName::SYMBOL::MODE"
+ *   runtimeId:    string,   "userId::strategyName::SYMBOL::MODE[::ACCOUNT::accountId]"
  *   instance:     object,   BaseStrategy subclass instance (live)
  *   broker:       object,   BaseBroker subclass instance (live)
  *   symbol:       string,
@@ -106,48 +102,54 @@ class RuntimeRegistry {
             );
         }
 
-        // Clear any existing interval for this runtimeId if re-registering
-        if (existing && existing.plotInterval) {
-            clearInterval(existing.plotInterval);
-        }
-
         const { bus, EVENTS } = require("@events/bus");
-
-        const plotInterval = setInterval(() => {
-            const ent = this._runtimes.get(runtimeId);
-            if (!ent || !ent.instance || typeof ent.instance.getPlotDelta !== "function") return;
-            try {
-                const delta = ent.instance.getPlotDelta();
-                if (delta && ((delta.series && Object.keys(delta.series).length > 0) || (delta.marks && delta.marks.length > 0))) {
-                    bus.emit(EVENTS.STRATEGY.PLOT_UPDATE, {
-                        runtimeId,
-                        series: delta.series || {},
-                        marks: delta.marks || [],
-                        ts: Date.now()
-                    }, { userId: ent.userId, ts: Date.now() });
-                }
-            } catch (e) {
-                // non-fatal
-            }
-        }, PLOT_INTERVAL_MS);
-        if (plotInterval && typeof plotInterval.unref === "function") {
-            plotInterval.unref();
-        }
-
-        this._runtimes.set(runtimeId, {
+        const runtimeEntry = {
             runtimeId,
             instance:     entry.instance,
             broker:       entry.broker,
-            symbol:       String(entry.symbol || "").toUpperCase(),
+            symbol:       SymbolNormalizer.normalize(entry.symbol).symbol,
             mode:         String(entry.mode   || "PAPER").toUpperCase(),
             userId:       entry.userId       || "system",
-            accountId:    entry.accountId    || entry.userId || "system",
+            accountId:    entry.accountId    || null,
+            dataConnectionId: entry.dataConnectionId || null,
+            dataConnectionSnapshot: entry.dataConnectionSnapshot || null,
+            dataProviderSourceId: entry.dataProviderSourceId || null,
+            dataProvider: entry.dataProvider || null,
             strategyName: entry.strategyName || runtimeId,
             actualState:  entry.actualState  || "ACTIVE",
             params:       entry.params       || {},
             startedAt:    entry.startedAt    || Date.now(),
-            plotInterval,
-        });
+        };
+
+        this._runtimes.set(runtimeId, runtimeEntry);
+
+        // Plot data is emitted at the moment the strategy writes it. No timer
+        // drains the buffer and no full chart refresh is needed between writes.
+        const plotBuffer = runtimeEntry.instance?.plotBuffer;
+        if (plotBuffer && typeof runtimeEntry.instance.getPlotDelta === "function") {
+            const publishPlotDelta = () => {
+                if (this._runtimes.get(runtimeId) !== runtimeEntry) return;
+                try {
+                    const delta = runtimeEntry.instance.getPlotDelta();
+                    if (delta && (
+                        (delta.series && Object.keys(delta.series).length > 0) ||
+                        (delta.marks && delta.marks.length > 0)
+                    )) {
+                        bus.emit(EVENTS.STRATEGY.PLOT_UPDATE, {
+                            runtimeId,
+                            series: delta.series || {},
+                            marks: delta.marks || [],
+                            ts: Date.now()
+                        }, { userId: runtimeEntry.userId, accountId: runtimeEntry.accountId, runtimeId, ts: Date.now() });
+                    }
+                } catch (error) {
+                    // Plot transport is non-fatal to strategy execution.
+                }
+            };
+            runtimeEntry.plotChangeHandler = publishPlotDelta;
+            plotBuffer.onChange = publishPlotDelta;
+            publishPlotDelta();
+        }
     }
 
     /**
@@ -155,9 +157,12 @@ class RuntimeRegistry {
      */
     hasActiveForAccountSymbolMode({ accountId, userId, symbol, mode, excludeRuntimeId = null }) {
         if (!symbol || !mode) return false;
-        const canonicalSymbol = String(symbol).toUpperCase();
+        const canonicalSymbol = SymbolNormalizer.normalize(symbol).symbol;
         const canonicalMode = String(mode).toUpperCase();
-        const identifier = String(accountId || userId || "system");
+        const accountScoped = canonicalMode === "PAPER" || canonicalMode === "LIVE";
+        const normalizedAccountId = String(accountId || "").trim() || null;
+        if (accountScoped && !normalizedAccountId) return false;
+        const identifier = String(accountScoped ? normalizedAccountId : (userId || "system"));
 
         for (const entry of this._runtimes.values()) {
             if (entry.runtimeId === excludeRuntimeId) continue;
@@ -165,7 +170,7 @@ class RuntimeRegistry {
             if (entry.actualState === "ACTIVE" &&
                 entry.symbol === canonicalSymbol &&
                 entry.mode === canonicalMode &&
-                (entry.userId === identifier || entry.accountId === identifier)) {
+                (accountScoped ? entry.accountId === identifier : entry.userId === identifier)) {
                 return entry;
             }
         }
@@ -179,8 +184,8 @@ class RuntimeRegistry {
      *
      * The claim is the ownership decision: it rejects duplicate creation of the
      * same identity, a strategy whose deletion is in progress, and enforces
-     * one-active-runtime-per-account/symbol/mode against both live runtimes and
-     * other in-flight reservations.
+     * one-active-instance-per-account/strategy/symbol/mode against both live runtimes and
+     * other in-flight reservations. Different strategies may share the same account and symbol.
      *
      * Claims do not expire. A slow boot keeps exclusive ownership of its
      * identity until it commits, rolls back or the process exits.
@@ -202,9 +207,14 @@ class RuntimeRegistry {
             );
         }
 
-        const canonicalSymbol = String(symbol || "").toUpperCase();
+        const canonicalSymbol = SymbolNormalizer.normalize(symbol).symbol;
         const canonicalMode = String(mode || "PAPER").toUpperCase();
-        const identifier = String(accountId || userId || "system");
+        const accountScoped = canonicalMode === "PAPER" || canonicalMode === "LIVE";
+        const normalizedAccountId = String(accountId || "").trim() || null;
+        if (accountScoped && !normalizedAccountId) {
+            throw new Error("[RuntimeRegistry] accountId is required for PAPER/LIVE reservations");
+        }
+        const identifier = String(accountScoped ? normalizedAccountId : (userId || "system"));
         const canonicalStrategy = strategyName || runtimeId;
 
         const deletion = this._deletionClaims.get(canonicalStrategy);
@@ -218,22 +228,24 @@ class RuntimeRegistry {
 
         for (const entry of this._runtimes.values()) {
             if (!isLiveEntry(entry) || entry.actualState !== "ACTIVE") continue;
-            if (entry.symbol === canonicalSymbol &&
+            if (entry.strategyName === canonicalStrategy &&
+                entry.symbol === canonicalSymbol &&
                 entry.mode === canonicalMode &&
-                (entry.userId === identifier || entry.accountId === identifier)) {
+                (accountScoped ? entry.accountId === identifier : entry.userId === identifier)) {
                 throw ownershipError(
                     "RUNTIME_EXCLUSIVITY_VIOLATION",
                     `[RuntimeRegistry] Exclusivity Violation: Symbol '${canonicalSymbol}' is already actively ` +
                     `traded by strategy '${entry.strategyName}' for account '${identifier}' in mode ` +
-                    `'${canonicalMode}'. Only one runtime per symbol is allowed per account and mode.`
+                    `'${canonicalMode}'. Only one instance of this strategy is allowed per account, symbol and mode.`
                 );
             }
         }
 
         for (const reservation of this._reservations.values()) {
-            if (reservation.symbol === canonicalSymbol &&
+            if (reservation.strategyName === canonicalStrategy &&
+                reservation.symbol === canonicalSymbol &&
                 reservation.mode === canonicalMode &&
-                (reservation.userId === identifier || reservation.accountId === identifier)) {
+                (accountScoped ? reservation.accountId === identifier : reservation.userId === identifier)) {
                 throw ownershipError(
                     "RUNTIME_EXCLUSIVITY_VIOLATION",
                     `[RuntimeRegistry] Exclusivity Violation: Symbol '${canonicalSymbol}' is already being ` +
@@ -247,7 +259,7 @@ class RuntimeRegistry {
         this._reservations.set(runtimeId, {
             runtimeId,
             userId:         userId || "system",
-            accountId:      accountId || userId || "system",
+            accountId:      normalizedAccountId,
             strategyName:   canonicalStrategy,
             symbol:         canonicalSymbol,
             mode:           canonicalMode,
@@ -465,8 +477,8 @@ class RuntimeRegistry {
         const entry = this._runtimes.get(runtimeId);
         if (token && (!entry || entry.ownerToken !== token)) return false;
 
-        if (entry && entry.plotInterval) {
-            clearInterval(entry.plotInterval);
+        if (entry?.plotChangeHandler && entry.instance?.plotBuffer?.onChange === entry.plotChangeHandler) {
+            entry.instance.plotBuffer.onChange = null;
         }
         this._runtimes.delete(runtimeId);
         this._reservations.delete(runtimeId);
@@ -475,8 +487,8 @@ class RuntimeRegistry {
 
     clear() {
         for (const entry of this._runtimes.values()) {
-            if (entry.plotInterval) {
-                clearInterval(entry.plotInterval);
+            if (entry?.plotChangeHandler && entry.instance?.plotBuffer?.onChange === entry.plotChangeHandler) {
+                entry.instance.plotBuffer.onChange = null;
             }
         }
         this._runtimes.clear();
@@ -489,7 +501,7 @@ class RuntimeRegistry {
      */
     forSymbol(symbol) {
         if (!symbol) return [];
-        const canonical = symbol.toUpperCase();
+        const canonical = SymbolNormalizer.normalize(symbol).symbol;
         const result = [];
         for (const entry of this._runtimes.values()) {
             if (!isLiveEntry(entry)) continue;

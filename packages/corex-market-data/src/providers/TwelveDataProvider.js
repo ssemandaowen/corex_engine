@@ -19,7 +19,7 @@
  *   twelvedata.js directly, except symbols are translated at the boundary.
  */
 
-const twelvedata = require("../legacy/twelvedata");
+const { TwelveDataBroker } = require("../legacy/twelvedata");
 const { SymbolNormalizer } = require("corex-broker-contract");
 const {
     DataProviderContract,
@@ -39,9 +39,11 @@ class TwelveDataProvider extends DataProviderContract {
      */
     constructor(opts = {}) {
         super();
-        this._broker = opts.broker || twelvedata;
-        this._apiKey = opts.apiKey != null ? String(opts.apiKey)
-            : (process.env.TWELVE_DATA_KEY || process.env.TWELVE_DATA_API_KEY || null);
+        this._broker = opts.broker || new TwelveDataBroker({ apiKey: opts.apiKey });
+        this._apiKey = opts.apiKey || null;
+        this._sourceId = opts.sourceId || null;
+        // Credentials are injected from the account-owned connection snapshot.
+        // Provider adapters must never read user credentials from process.env.
         this._lastHeartbeat = null;
 
         this._wrapTickNormalization();
@@ -64,6 +66,7 @@ class TwelveDataProvider extends DataProviderContract {
                 if (tick && tick.symbol) {
                     const { symbol } = SymbolNormalizer.normalize(tick.symbol);
                     tick.symbol = symbol;
+                    if (this._sourceId) tick.providerSourceId = this._sourceId;
                 }
                 return tick;
             };
@@ -125,7 +128,22 @@ class TwelveDataProvider extends DataProviderContract {
 
         const current = this._broker.getStatus().symbols || [];
         const next = Array.from(new Set([...current, ...providerSymbols]));
-        return this._broker.updateSymbols(next);
+        await this._broker.updateSymbols(next);
+
+        // Provider selection happens during engine boot, before any strategy
+        // runtime exists. In that case connect() correctly declines because
+        // the symbol registry is empty. A later runtime subscription must
+        // therefore start the transport after registering its first symbols.
+        // Do not open a second socket while the legacy transport is already
+        // connecting, open, or closing; its open/close handlers own that race.
+        const status = typeof this._broker.getStatus === "function"
+            ? this._broker.getStatus()
+            : {};
+        const socketState = this._broker.stream?.readyState;
+        const socketBusy = socketState === 0 || socketState === 1 || socketState === 2;
+        if (!status.connected && !socketBusy && typeof this._broker.connect === "function") {
+            await this.connect();
+        }
     }
 
     /**
@@ -152,7 +170,7 @@ class TwelveDataProvider extends DataProviderContract {
      * Formats the symbol for Twelve Data, fetches, then re-tags returned bars
      * with the canonical symbol so the rest of CoreX never sees provider form.
      */
-    async fetchHistory({ symbol, interval, outputsize }) {
+    async fetchHistory({ symbol, interval, outputsize, signal }) {
         const { symbol: canonical } = SymbolNormalizer.normalize(symbol);
         if (!canonical) {
             throw new DataProviderError("SYMBOL_NOT_FOUND", {
@@ -166,11 +184,15 @@ class TwelveDataProvider extends DataProviderContract {
             const bars = await this._broker.fetchHistory({
                 symbol: this.toProviderSymbol(canonical),
                 interval,
-                outputsize
+                outputsize,
+                signal
             });
             if (!Array.isArray(bars)) return bars;
             return bars.map((bar) => (bar && typeof bar === "object" ? { ...bar, symbol: canonical } : bar));
         } catch (err) {
+            if (signal?.aborted || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+                throw err;
+            }
             throw this._mapLegacyError(err, canonical);
         }
     }

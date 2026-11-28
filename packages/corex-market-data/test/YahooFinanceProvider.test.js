@@ -40,12 +40,12 @@ describe("YahooFinanceProvider", () => {
             if (orig !== undefined) process.env.YAHOO_API_KEY = orig;
         });
 
-        test("reads YAHOO_API_KEY from process.env when no opts provided", () => {
+        test("does not read credentials from process.env", () => {
             const orig = process.env.YAHOO_API_KEY;
-            process.env.YAHOO_API_KEY = "env-key-123";
+            process.env.YAHOO_API_KEY = "must-not-be-used";
             try {
                 const provider = new YahooFinanceProvider();
-                expect(provider._apiKey).toBe("env-key-123");
+                expect(provider._apiKey).toBe(null);
             } finally {
                 if (orig === undefined) delete process.env.YAHOO_API_KEY;
                 else process.env.YAHOO_API_KEY = orig;

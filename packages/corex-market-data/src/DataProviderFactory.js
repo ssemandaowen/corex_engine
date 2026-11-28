@@ -75,6 +75,41 @@ class DataProviderFactory {
     }
 
     /**
+     * Create an isolated provider instance for one runtime/job.
+     * Unlike setActive(), this never changes process-wide compatibility state.
+     * Every provider registration used for runtime construction must be a
+     * factory function; registered singleton instances cannot be cloned safely.
+     *
+     * @param {string} name Registered provider identifier
+     * @param {object} options Account-owned config/credentials supplied by resolver
+     * @returns {object} Fresh provider instance
+     */
+    createInstance(name, options = {}) {
+        const entry = this._providers.get(name);
+        if (!entry) {
+            throw new DataProviderError("PROVIDER_UNAVAILABLE", {
+                provider: name,
+                message: `Provider '${name}' is not registered`
+            });
+        }
+        if (typeof entry !== "function") {
+            throw new DataProviderError("PROVIDER_UNAVAILABLE", {
+                provider: name,
+                message: `Provider '${name}' is registered as a shared instance and cannot be assigned to an isolated runtime`
+            });
+        }
+
+        const instance = entry(options);
+        if (!instance || typeof instance !== "object") {
+            throw new DataProviderError("PROVIDER_UNAVAILABLE", {
+                provider: name,
+                message: `Provider factory '${name}' did not return an instance`
+            });
+        }
+        return instance;
+    }
+
+    /**
      * Idempotent connect — safe to call multiple times, even across
      * mode switches (backtest → paper → live).
      */

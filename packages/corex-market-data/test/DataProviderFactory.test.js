@@ -59,6 +59,42 @@ describe("DataProviderFactory", () => {
         });
     });
 
+    describe("runtime-scoped provider construction", () => {
+        test("creates a fresh provider for each runtime without changing active provider", () => {
+            const created = [];
+            factory.register("runtime-mock", (options) => {
+                const provider = new MockProvider(options.name);
+                created.push({ provider, options });
+                return provider;
+            });
+
+            const active = new MockProvider("legacy-active");
+            factory.register("legacy-active", active);
+            factory.setActive("legacy-active");
+
+            const first = factory.createInstance("runtime-mock", { name: "runtime-a" });
+            const second = factory.createInstance("runtime-mock", { name: "runtime-b" });
+
+            expect(first).not.toBe(second);
+            expect(created.map((item) => item.options.name)).toEqual(["runtime-a", "runtime-b"]);
+            expect(factory.getActive()).toBe(active);
+            expect(factory.getActiveName()).toBe("legacy-active");
+        });
+
+        test("rejects a registered shared instance for runtime isolation", () => {
+            factory.register("shared", new MockProvider("shared"));
+            expect(() => factory.createInstance("shared")).toThrow(
+                expect.objectContaining({ code: "PROVIDER_UNAVAILABLE" })
+            );
+        });
+
+        test("rejects an unknown runtime provider", () => {
+            expect(() => factory.createInstance("missing")).toThrow(
+                expect.objectContaining({ code: "PROVIDER_UNAVAILABLE" })
+            );
+        });
+    });
+
     describe("connect (idempotent)", () => {
         test("is idempotent — calling twice does not double-connect", async () => {
             const provider = new MockProvider();

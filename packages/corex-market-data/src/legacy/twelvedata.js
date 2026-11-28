@@ -6,7 +6,6 @@ const http = require("http");
 const https = require("https");
 const { bus, EVENTS } = require("@events/bus");
 const logger = require("@utils/logger");
-const configService = require("@core/services/configService");
 const { DataProviderError } = require("../DataProviderContract");
 
 // Translates CoreX timeframes to TwelveData format
@@ -20,12 +19,12 @@ const INTERVAL_MAP = {
 };
 
 class TwelveDataBroker {
-    constructor() {
+    constructor(opts = {}) {
         // --- 1. CONFIGURATION ---
         this.config = {
             restBase: null,
             wsBase: null,
-            apiKey: process.env.TWELVE_DATA_KEY,
+            apiKey: opts.apiKey == null ? null : String(opts.apiKey),
             websocketEnabled: true,
             heartbeatMs: 0,
             reconnectLimit: 0,
@@ -65,27 +64,25 @@ class TwelveDataBroker {
         this._lastPriceAtBySymbol = new Map();
 
         this._loadConfig();
-        bus.on(EVENTS.SYSTEM.CONFIG_REFRESH, () => this._loadConfig());
+        this._onConfigRefresh = () => this._loadConfig();
+        bus.on(EVENTS.SYSTEM.CONFIG_REFRESH, this._onConfigRefresh);
     }
 
     _loadConfig() {
-        const get = typeof configService.getSync === "function" ? configService.getSync : () => undefined;
-        const restBase = get("broker.twelvedata.restBase", "https://api.twelvedata.com") || "https://api.twelvedata.com";
-        const wsBase = get("broker.twelvedata.wsBase", "wss://ws.twelvedata.com/v1/quotes/price") || "wss://ws.twelvedata.com/v1/quotes/price";
-        const heartbeatMs = Number(get("broker.twelvedata.heartbeatMs", 10000));
-        const reconnectLimit = Number(get("broker.twelvedata.reconnectLimit", 0));
-        const reconnectMaxDelayMs = Number(get("broker.twelvedata.reconnectMaxDelayMs", 30000));
-        const watchdogMs = Number(get("broker.twelvedata.watchdogMs", 5000));
-        const flushDelayMs = Number(get("broker.twelvedata.flushDelayMs", 120));
-        const httpTimeoutMs = Number(get("broker.twelvedata.httpTimeoutMs", 15000));
-        const restPollMs = Number(get("broker.twelvedata.restPollMs", Number(process.env.COREX_MARKET_REST_POLL_MS || 4000)));
-        const restFallbackEnabled = get(
-            "broker.twelvedata.restFallbackEnabled",
-            !["0", "false", "no", "off"].includes(String(process.env.COREX_MARKET_REST_FALLBACK_ENABLED || "true").toLowerCase())
-        );
-
-        const persistedApiKey = get("ui.integrations.marketData.twelveDataApiKey", null);
-        const persistedWsEnabled = get("ui.integrations.marketData.websocketEnabled", null);
+        // Transport defaults are provider implementation defaults, not user credentials.
+        // Account-specific endpoint/behavior overrides are injected via applyRuntimeConfig.
+        const restBase = "https://api.twelvedata.com";
+        const wsBase = "wss://ws.twelvedata.com/v1/quotes/price";
+        const heartbeatMs = 10000;
+        const reconnectLimit = 0;
+        const reconnectMaxDelayMs = 30000;
+        const watchdogMs = 5000;
+        const flushDelayMs = 120;
+        const httpTimeoutMs = 15000;
+        const restPollMs = 4000;
+        // Live market delivery is WebSocket-only. Historical REST fetches remain
+        // available, but continuous REST fallback polling is deliberately disabled.
+        const restFallbackEnabled = false;
 
         this.config.restBase = restBase;
         this.config.wsBase = wsBase;
@@ -95,10 +92,10 @@ class TwelveDataBroker {
         this.config.watchdogMs = watchdogMs;
         this.config.restPollMs = Math.max(1000, Number.isFinite(restPollMs) ? restPollMs : 4000);
         this.config.restFallbackEnabled = !!restFallbackEnabled;
-        this.config.apiKey = persistedApiKey != null ? String(persistedApiKey) : (process.env.TWELVE_DATA_KEY || this.config.apiKey);
-        this.config.websocketEnabled = persistedWsEnabled == null
-            ? !["0", "false", "no", "off"].includes(String(process.env.COREX_MARKET_WS_ENABLED || "true").toLowerCase())
-            : !!persistedWsEnabled;
+        if (!this.config.restFallbackEnabled) this._stopRestPolling();
+        // apiKey and websocketEnabled are runtime connection settings.
+        // Preserve values injected by the owning provider instance; never load from env/global settings.
+        this.config.websocketEnabled = this.config.websocketEnabled !== false;
 
         this.httpClient.defaults.timeout = httpTimeoutMs;
         this._flushDelayMs = flushDelayMs;
@@ -241,7 +238,7 @@ class TwelveDataBroker {
         logger.info(`WS Unsubscribe sent for: ${symbolArray.length} symbols.`);
     }
 
-    async fetchHistory({ symbol, interval = "1m", outputsize = 500 }) {
+    async fetchHistory({ symbol, interval = "1m", outputsize = 500, signal }) {
         if (!this.config.apiKey) {
             if (!this._missingKeyWarned) {
                 this._missingKeyWarned = true;
@@ -262,7 +259,8 @@ class TwelveDataBroker {
                     interval: apiInterval,
                     outputsize,
                     apikey: this.config.apiKey
-                }
+                },
+                ...(signal ? { signal } : {})
             });
 
             const rawValues = response.data.values;
@@ -523,6 +521,8 @@ class TwelveDataBroker {
 
     getStatus() {
         return {
+            provider: "Twelve Data",
+            source: "legacy-global-feed",
             connected: !!this.isConnected,
             reconnectAttempts: Number(this.reconnectAttempts || 0),
             lastLatency: Number(this.lastLatency || 0),
@@ -536,6 +536,12 @@ class TwelveDataBroker {
 
     cleanup() {
         this._disposeSocket();
+        if (this._onConfigRefresh) {
+            bus.off(EVENTS.SYSTEM.CONFIG_REFRESH, this._onConfigRefresh);
+            this._onConfigRefresh = null;
+        }
+        this.httpClient?.defaults?.httpAgent?.destroy?.();
+        this.httpClient?.defaults?.httpsAgent?.destroy?.();
         this._stopWatchdog();
         this._stopRestPolling();
         this.symbols.clear();
@@ -568,4 +574,6 @@ class TwelveDataBroker {
     }
 }
 
-module.exports = new TwelveDataBroker();
+const legacyInstance = new TwelveDataBroker();
+module.exports = legacyInstance;
+module.exports.TwelveDataBroker = TwelveDataBroker;

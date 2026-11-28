@@ -56,12 +56,13 @@ const RANGE_MAP = {
 class YahooFinanceProvider extends DataProviderContract {
     /**
      * @param {Object} [opts]
-     * @param {string} [opts.apiKey]  — optional Yahoo API key (falls back to process.env.YAHOO_API_KEY)
+     * @param {string} [opts.apiKey]  — optional credential supplied by the selected account connection
      * @param {Object} [opts.yahooImpl] — inject a yahoo-finance2 instance (for testing)
      */
     constructor(opts = {}) {
         super();
-        this._apiKey = opts.apiKey || process.env.YAHOO_API_KEY || null;
+        // Credentials/configuration are supplied by the selected account connection.
+        this._apiKey = opts.apiKey || null;
         this._yahooImpl = opts.yahooImpl || null;
         this._connected = false;
         this._lastHeartbeat = null;

@@ -43,7 +43,7 @@ const log = logger.createModuleLogger('STRATEGY_BOOTLOADER', {
 });
 
 const _metaRegistry = new Map();
-const _startInFlight = new Set();
+const _startInFlight = new Map();
 
 // Monotonic stop-request counters, one per runtimeId. A stop request is a user
 // intent that outlives the stop itself: the engine's recovery loop must not
@@ -123,9 +123,10 @@ async function _compileToClass(id, code) {
         schemaError,
     };
 
-    if (typeof result.instance.destroy === 'function') {
-        try { result.instance.destroy(); } catch (_) {}
-    }
+    // This instance exists only to validate/inspect the compiled class. Do not
+    // call destroy(): that invokes the user onStop hook and can produce false
+    // runtime-completion logs or other user-visible side effects during compile.
+    // The probe is local to this function and becomes collectible on return.
 
     return { ok: true, StrategyClass, schema, schemaError, metadata };
 }
@@ -151,6 +152,23 @@ async function init(engine) {
     });
 
     log.info(`StrategyBootloader ready — ${_metaRegistry.size} strategies in registry`);
+}
+
+function _commitCompilationLifecycleState(id, target, meta) {
+    const state = stateManager.getStatus(id);
+    const executionStates = new Set(["ACTIVE", "PAUSED", "WARMING_UP", "STOPPING"]);
+    const ownedRuntimes = typeof runtimeRegistry.findOwnedByStrategy === "function"
+        ? runtimeRegistry.findOwnedByStrategy(id)
+        : (typeof runtimeRegistry.forStrategy === "function" ? runtimeRegistry.forStrategy(id) : []);
+
+    // Compilation updates authoring metadata; it must never demote or mark an
+    // executing runtime as staged/error. Include pending reservations and
+    // STOPPING entries because they still own the strategy identity.
+    if (ownedRuntimes.length > 0 || executionStates.has(state)) {
+        return false;
+    }
+
+    return stateManager.commit(id, target, meta);
 }
 
 async function _compileAndRegisterMeta(id, code, dbRow = {}, options = {}) {
@@ -208,7 +226,7 @@ async function _compileAndRegisterMeta(id, code, dbRow = {}, options = {}) {
             runtimeState:  dbRow.runtime_state  || 'STOPPED',
         };
         _metaRegistry.set(id, cached);
-        stateManager.commit(id, 'STAGED', { reason: 'compile_cache' });
+        _commitCompilationLifecycleState(id, 'STAGED', { reason: 'compile_cache' });
         return cached;
     }
 
@@ -231,7 +249,7 @@ async function _compileAndRegisterMeta(id, code, dbRow = {}, options = {}) {
             runtimeParams: dbRow.runtime_params || {},
             runtimeState:  dbRow.runtime_state  || 'STOPPED',
         });
-        stateManager.commit(id, 'ERROR', { reason: result.error });
+        _commitCompilationLifecycleState(id, 'ERROR', { reason: result.error });
         return null;
     }
 
@@ -253,7 +271,7 @@ async function _compileAndRegisterMeta(id, code, dbRow = {}, options = {}) {
     };
 
     _metaRegistry.set(id, entry);
-    stateManager.commit(id, 'STAGED', { reason: 'compiled' });
+    _commitCompilationLifecycleState(id, 'STAGED', { reason: 'compiled' });
     const persist = _updateRuntimeStateInDb(id, {
         schema: result.schema,
         compiledHash,
@@ -341,7 +359,7 @@ async function _restoreDesiredRuntimeStates() {
         // ACTIVE (strategy + symbol + mode + params) — restore exactly
         // that set. No guessing a symbol, no loading every strategy.
         const { rows } = await db.query(
-            `SELECT runtime_id, strategy_name, user_id, symbol, runtime_mode, params
+            `SELECT runtime_id, strategy_name, user_id, account_id, symbol, runtime_mode, params
              FROM strategy_runtimes
              WHERE actual_state = 'ACTIVE'
              ORDER BY strategy_name ASC`
@@ -352,6 +370,7 @@ async function _restoreDesiredRuntimeStates() {
             if (!id || !symbol) continue;
             startStrategy(id, {
                 userId: row.user_id,
+                accountId: row.account_id || undefined,
                 symbol,
                 mode: row.runtime_mode,
                 params: row.params || {}
@@ -367,14 +386,14 @@ async function _restoreDesiredRuntimeStates() {
  * restart restores exactly this (strategy, symbol, mode) combo — not a
  * guess at the strategy's first declared symbol.
  */
-async function _saveRuntimeDesiredState({ runtimeId, strategyName, userId, symbol, mode, params }) {
+async function _saveRuntimeDesiredState({ runtimeId, strategyName, userId, accountId, symbol, mode, params }) {
     if (!db.hasDbConfig()) return;
     await db.query(
-        `INSERT INTO strategy_runtimes (runtime_id, user_id, strategy_name, symbol, runtime_mode, actual_state, params, updated_at)
-         VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, NOW())
+        `INSERT INTO strategy_runtimes (runtime_id, user_id, account_id, strategy_name, symbol, runtime_mode, actual_state, params, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, NOW())
          ON CONFLICT (runtime_id) DO UPDATE
-         SET actual_state = 'ACTIVE', params = EXCLUDED.params, updated_at = NOW()`,
-        [runtimeId, userId, strategyName, symbol, mode, JSON.stringify(params || {})]
+         SET account_id = EXCLUDED.account_id, actual_state = 'ACTIVE', params = EXCLUDED.params, updated_at = NOW()`,
+        [runtimeId, userId, accountId || null, strategyName, symbol, mode, JSON.stringify(params || {})]
     );
 }
 
@@ -413,7 +432,8 @@ async function _updateRuntimeStateInDb(id, data) {
             vals
         );
     } catch (err) {
-        log.warn(`[PERSIST:${id}] update failed: ${err.message}`);
+        log.error(`[PERSIST:${id}] update failed: ${err.message}`);
+        throw err;
     }
 }
 
@@ -467,8 +487,7 @@ async function reloadStrategy(id) {
 async function startStrategy(id, options = {}) {
     const userId = options.userId || parseScopedId(id).userId || 'system';
 
-    if (_startInFlight.has(id)) return { ok: false, reason: 'START_IN_PROGRESS' };
-    _startInFlight.add(id);
+    _startInFlight.set(id, (_startInFlight.get(id) || 0) + 1);
 
     try {
         let meta = _metaRegistry.get(id);
@@ -489,6 +508,21 @@ async function startStrategy(id, options = {}) {
         meta = await _ensureCompiled(id, meta);
 
         const mode = String(options.mode || meta.runtimeMode || 'PAPER').toUpperCase();
+        const accountId = String(options.accountId || '').trim();
+
+        // Execution runtimes must be bound to a real, active account owned by
+        // the authenticated user. Never substitute userId for accountId.
+        if (mode === 'PAPER' || mode === 'LIVE') {
+            if (!accountId) return { ok: false, reason: 'TRADING_ACCOUNT_REQUIRED' };
+            if (!userId || userId === 'system') return { ok: false, reason: 'AUTHENTICATED_USER_REQUIRED' };
+            const { rows: accountRows } = await db.query(
+                `SELECT account_id FROM trading_accounts
+                 WHERE account_id = $1 AND user_id = $2 AND status = 'active'
+                 LIMIT 1`,
+                [accountId, userId]
+            );
+            if (!accountRows?.length) return { ok: false, reason: 'TRADING_ACCOUNT_NOT_FOUND_OR_NOT_OWNED' };
+        }
 
         // ── Symbol selection (TradingView model) ───────────────────────────
         // A strategy declares the *universe* of symbols it knows how to trade
@@ -498,15 +532,27 @@ async function startStrategy(id, options = {}) {
         //
         // Symbols are canonicalised on both sides before comparison, so a
         // strategy declaring "BTC/USD" can be bound to a request for "BTCUSD".
-        // A request outside the declared universe is an error — never a silent
-        // fallback to some other chart. Strategies must declare at least one
-        // symbol; an empty list only reaches bindSymbol from legacy metadata.
+        //
+        // Two binding modes:
+        //   - Declared universe (symbols in script): strictly bound to declared
+        //     symbols only. An outside-universe request is rejected — never a
+        //     silent fallback.
+        //   - Dynamic registration (no symbols in script): the requested symbol
+        //     is resolved through the global symbol registry (base/quote or
+        //     canonical spelling). This allows starting a strategy without a
+        //     script-declared symbol by registering one at start time.
         const declaredSymbols = (meta.metadata?.symbols || []).map(s => String(s).toUpperCase());
-        const binding = bindSymbol(declaredSymbols, options.symbol, { allowOutsideUniverse: false });
+        const hasDeclaredUniverse = declaredSymbols.length > 0;
+
+        const binding = bindSymbol(declaredSymbols, options.symbol, {
+            allowOutsideUniverse: !hasDeclaredUniverse,
+            base: options.base,
+            quote: options.quote
+        });
         const symbol = binding.canonical;
         // Runtime identity keeps the declared spelling, so existing ids like
         // `<id>::BTC/USD::PAPER` are reproduced exactly.
-        const runtimeId = runtimeIdFor(id, binding.identitySymbol, mode);
+        const runtimeId = runtimeIdFor(id, binding.identitySymbol, mode, accountId || null);
 
         // Ownership is decided by the registry, not by this function: a live
         // entry means "already running", a pending reservation means "another
@@ -578,15 +624,24 @@ async function startStrategy(id, options = {}) {
         await lifecycle.boot({
             runtimeId,
             strategyInstance: instance,
-            profile: { runtimeId, strategyName: id, mode, symbol, instrument: binding, userId, initialCash: options.initialCash || 100000, connectorType: options.connectorType || 'metaapi', params: mergedParams }
+            profile: { runtimeId, strategyName: id, mode, symbol, instrument: binding, userId, accountId: accountId || null, dataConnectionId: options.dataConnectionId || null, dataConnectionSettingsVersion: options.dataConnectionSettingsVersion || null, initialCash: options.initialCash || 100000, connectorType: options.connectorType || 'metaapi', params: mergedParams }
         });
 
+        // Persist before reporting success. A failed write must not leave a
+        // phantom ACTIVE runtime that disappears after restart.
+        try {
+            await _saveRuntimeDesiredState({ runtimeId, strategyName: id, userId, accountId: accountId || null, symbol, mode, params: mergedParams });
+            await _updateRuntimeStateInDb(id, { runtimeMode: mode, runtimeState: 'RUNNING' });
+        } catch (persistError) {
+            log.error(`[PERSIST:${runtimeId}] Runtime state persistence failed: ${persistError.message}`);
+            await lifecycle.terminate(runtimeId).catch((stopError) => {
+                log.error(`[PERSIST:${runtimeId}] Runtime rollback failed: ${stopError.message}`);
+            });
+            return { ok: false, reason: 'RUNTIME_PERSISTENCE_FAILED' };
+        }
         stateManager.commit(id, 'ACTIVE', { runtimeId, reason: 'started' });
-        await _saveRuntimeDesiredState({ runtimeId, strategyName: id, userId, symbol, mode, params: mergedParams }).catch(() => {});
 
-        await _updateRuntimeStateInDb(id, { runtimeMode: mode, runtimeState: 'RUNNING' }).catch(() => {});
-
-        return { ok: true, runtimeId, mode, symbol, params: mergedParams };
+        return { ok: true, runtimeId, mode, symbol, params: mergedParams, dataConnectionId: options.dataConnectionId || null };
     } catch (err) {
         log.error(`[START] Failed to start ${id}: ${err.message}`);
         // A lost ownership race is a concurrency signal, not a server fault.
@@ -603,7 +658,9 @@ async function startStrategy(id, options = {}) {
         }
         return { ok: false, reason: err.message };
     } finally {
-        _startInFlight.delete(id);
+        const remaining = Math.max(0, (_startInFlight.get(id) || 1) - 1);
+        if (remaining === 0) _startInFlight.delete(id);
+        else _startInFlight.set(id, remaining);
     }
 }
 
@@ -616,7 +673,7 @@ async function startStrategy(id, options = {}) {
  * start would finish against a strategy row that no longer exists.
  */
 function isStartInFlight(id) {
-    return _startInFlight.has(String(id || '').trim());
+    return (_startInFlight.get(String(id || '').trim()) || 0) > 0;
 }
 
 async function stopStrategy(id, options = {}) {
@@ -627,7 +684,21 @@ async function stopStrategy(id, options = {}) {
 
     let targets = [];
     if (options.runtimeId) {
-        targets = [options.runtimeId];
+        // An explicit runtimeId is a selector, never an ownership credential.
+        // Resolve it through the authoritative registry and require both the
+        // authenticated owner and the requested strategy to match before stop.
+        const requestedRuntimeId = String(options.runtimeId).trim();
+        const registered = runtimeRegistry.registeredEntries()
+            .find((entry) => entry.runtimeId === requestedRuntimeId);
+        const reservation = runtimeRegistry.getReservation(requestedRuntimeId);
+        const target = registered || reservation;
+        const targetStrategy = String(target?.strategyName || '');
+        const targetUserId = String(target?.userId || '');
+        if (!target || targetUserId !== userId ||
+            (targetStrategy !== id && targetStrategy !== unscoped)) {
+            return false;
+        }
+        targets = [requestedRuntimeId];
     } else {
         const matches = (r) =>
             (r.strategyName === id || r.strategyName === unscoped) &&
@@ -805,6 +876,67 @@ function getRuntimesForStrategy(id, userId = null) {
     );
 }
 
+/**
+ * Dry-run validation of strategy source without touching the database.
+ *
+ * Uses the authoritative compiler (the same class-extraction pass boot and
+ * start use) so the diagnostics shown by the console are the engine's real
+ * verdict, not a second implementation. Nothing is persisted and the metadata
+ * registry is not mutated: this is a pure check of the supplied source.
+ *
+ * The compiler deliberately leaves its probe instance collectible without
+ * calling destroy(), because destroy() would invoke the user's onStop() hook
+ * during a compile. That behaviour is preserved here.
+ *
+ * @param {string} code
+ * @param {string} id strategy id used for module filename / error locations
+ * @returns {Promise<{ ok: boolean, error?: string, message?: string, schema?: object, symbols?: string[], metadata?: object }>}
+ */
+async function validateSource(code, id) {
+    if (typeof code !== 'string' || !code.trim()) {
+        return { ok: false, error: 'EMPTY_SOURCE', message: 'Strategy source is empty.' };
+    }
+
+    const sourceId = String(id || 'validation').trim() || 'validation';
+
+    if (!validateStrategyCode(code)) {
+        return {
+            ok: false,
+            error: 'SECURITY_VALIDATION_FAILED',
+            message: 'Security validation failed: code contains forbidden patterns.'
+        };
+    }
+
+    const compiler = _compiler || (_compiler = _makeCompiler());
+    const result = await compiler.compile(code, sourceId);
+
+    if (!result.success) {
+        return {
+            ok: false,
+            error: 'COMPILE_FAILED',
+            message: result.error || 'Strategy failed to compile.',
+            stack: result.metadata && result.metadata.exception ? result.metadata.exception : null
+        };
+    }
+
+    const metadata = result.metadata || {};
+    return {
+        ok: true,
+        schema: metadata.schema || {},
+        schemaError: metadata.schemaError || null,
+        symbols: metadata.symbols || [],
+        metadata: {
+            className: metadata.className || null,
+            methods: metadata.methods || [],
+            timeframe: metadata.timeframe || null,
+            symbols: metadata.symbols || [],
+            schemaError: metadata.schemaError || null,
+            compiledAt: metadata.compiledAt || Date.now(),
+            compileTimeMs: metadata.compileTimeMs ?? null
+        }
+    };
+}
+
 async function instantiateFromSource(code, id) {
     const securityOk = validateStrategyCode(code);
     if (!securityOk) {
@@ -862,4 +994,5 @@ module.exports = {
     getRuntimesForStrategy,
     saveParams,
     instantiateFromSource,
+    validateSource,
 };
