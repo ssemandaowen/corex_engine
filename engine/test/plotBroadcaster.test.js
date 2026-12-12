@@ -84,7 +84,7 @@ describe("Plot Broadcaster Wiring & Runtime Registry Drain", () => {
         }, 2500);
     }, 10000);
 
-    test("interval is cleared on runtime removal / deletion", () => {
+    test("event-driven plot handler is detached on runtime removal", () => {
         const strat = new QuietStrat({ symbols: ["EURUSD"], timeframe: "1m" });
         runtimeRegistry.set("test_runtime_leak", {
             instance: strat,
@@ -95,9 +95,11 @@ describe("Plot Broadcaster Wiring & Runtime Registry Drain", () => {
         });
 
         const entry = runtimeRegistry.get("test_runtime_leak");
-        expect(entry.plotInterval).toBeDefined();
+        expect(entry.plotChangeHandler).toBeDefined();
+        expect(strat.plotBuffer.onChange).toBe(entry.plotChangeHandler);
 
         runtimeRegistry.delete("test_runtime_leak");
         expect(runtimeRegistry.get("test_runtime_leak")).toBeNull();
+        expect(strat.plotBuffer.onChange).toBeNull();
     });
 });

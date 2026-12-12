@@ -74,12 +74,19 @@ class ConnectionRuntimeResolver {
         if (!id) throw codedError("CONNECTION_ID_REQUIRED");
         if (!["data", "execution"].includes(axis)) throw codedError("CONNECTION_PURPOSE_INVALID");
 
-        // Exact ID + account scope is mandatory. Never select the latest provider
-        // connection as a fallback: same-provider instances are valid.
-        const connection = await this.settingsService.getConnectionById(id, account);
-        if (!connection) throw codedError("CONNECTION_NOT_FOUND");
+        // Exact ID + account scope is mandatory. A recovering runtime resolves
+        // its immutable historical revision, never the connection's latest edit.
+        const pinnedVersion = expectedSettingsVersion == null ? null : Number(expectedSettingsVersion);
+        const connection = pinnedVersion == null
+            ? await this.settingsService.getConnectionById(id, account)
+            : await this.settingsService.getConnectionVersion(id, account, pinnedVersion);
+        if (!connection) {
+            throw codedError(pinnedVersion == null ? "CONNECTION_NOT_FOUND" : "CONNECTION_SETTINGS_VERSION_UNAVAILABLE");
+        }
         if (String(connection.accountId) !== account) throw codedError("CONNECTION_ACCOUNT_MISMATCH");
         if (connection.status !== "active") throw codedError("CONNECTION_NOT_ACTIVE");
+        if (connection.credentialsComplete === false) throw codedError("CONNECTION_VERSION_CREDENTIALS_UNAVAILABLE");
+        if (connection.credentialsEncrypted === false) throw codedError("CONNECTION_CREDENTIALS_NOT_ENCRYPTED");
 
         const manifest = this.providerManifest.getManifest(connection.connectorType);
         if (!manifest) throw codedError("CONNECTION_PROVIDER_UNREGISTERED");

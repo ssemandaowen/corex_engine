@@ -2,11 +2,14 @@
 
 const { TwelveDataProvider } = require("./TwelveDataProvider");
 const { DATA_PROVIDER_PLUGIN_CONTRACT_VERSION } = require("../ProviderPluginContract");
+const { TWELVEDATA_ACCOUNT_CONNECTOR_SCHEMA: ACCOUNT_CONNECTOR_SCHEMA } = require("../ProviderConnectorSchemas");
 
 const TWELVEDATA_PLUGIN_DESCRIPTOR = Object.freeze({
     contractVersion: DATA_PROVIDER_PLUGIN_CONTRACT_VERSION,
     id: "twelvedata",
     version: "1.0.0",
+    credentialKeys: Object.freeze(["apiKey"]),
+    sideEffectRisk: "read-only",
     capabilities: Object.freeze({
         historical: Object.freeze({
             supported: true,
@@ -15,7 +18,7 @@ const TWELVEDATA_PLUGIN_DESCRIPTOR = Object.freeze({
             pagination: "none",
             evidenceCapability: "candles / rest-range / bar-open-time",
             evidence: Object.freeze({
-                state: "documented",
+                state: "observed",
                 recordRef: "evidence/twelvedata.md"
             })
         }),
@@ -24,7 +27,7 @@ const TWELVEDATA_PLUGIN_DESCRIPTOR = Object.freeze({
             transport: "websocket",
             evidenceCapability: "quotes / websocket / event-time",
             evidence: Object.freeze({
-                state: "documented",
+                state: "observed",
                 recordRef: "evidence/twelvedata.md"
             })
         }),
@@ -82,11 +85,13 @@ function registerTwelveDataPlugin(registry) {
     }
     return registry.register(
         TWELVEDATA_PLUGIN_DESCRIPTOR,
-        (options) => new TwelveDataPluginAdapter(options)
+        (options) => new TwelveDataPluginAdapter(options),
+        { accountConnectorSchema: ACCOUNT_CONNECTOR_SCHEMA }
     );
 }
 
 module.exports = {
+    ACCOUNT_CONNECTOR_SCHEMA,
     TWELVEDATA_PLUGIN_DESCRIPTOR,
     TwelveDataPluginAdapter,
     registerTwelveDataPlugin

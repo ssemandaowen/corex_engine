@@ -115,6 +115,7 @@ class RuntimeRegistry {
             dataConnectionSnapshot: entry.dataConnectionSnapshot || null,
             dataProviderSourceId: entry.dataProviderSourceId || null,
             dataProvider: entry.dataProvider || null,
+            bootAbortController: entry.bootAbortController || null,
             strategyName: entry.strategyName || runtimeId,
             actualState:  entry.actualState  || "ACTIVE",
             params:       entry.params       || {},

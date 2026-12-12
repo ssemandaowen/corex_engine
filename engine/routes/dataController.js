@@ -260,12 +260,9 @@ router.get("/candles", async (req, res) => {
 router.get("/symbols", async (req, res) => {
     const q = String(req.query.q || "").trim();
     try {
-        const twelvedata = require("@data").legacyMarketData;
-        if (typeof twelvedata.searchSymbols === "function") {
-            const results = await twelvedata.searchSymbols(q);
-            return res.json({ success: true, payload: results });
-        }
-        return res.json({ success: true, payload: [] });
+        // Symbol discovery is provider-specific and is not part of the
+        // runtime market-data contract yet. Never fall back to a global provider.
+        return res.json({ success: true, payload: [], query: q, capability: "provider-symbol-search-unavailable" });
     } catch (err) {
         return res.status(500).json({ success: false, error: "SYMBOL_SEARCH_FAILED", message: err.message });
     }

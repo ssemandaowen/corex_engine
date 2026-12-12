@@ -7,6 +7,8 @@ const FILE_PLUGIN_DESCRIPTOR = Object.freeze({
     contractVersion: DATA_PROVIDER_PLUGIN_CONTRACT_VERSION,
     id: "file",
     version: "1.0.0",
+    credentialKeys: Object.freeze([]),
+    sideEffectRisk: "none",
     capabilities: Object.freeze({
         historical: Object.freeze({
             supported: true,

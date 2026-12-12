@@ -17,7 +17,7 @@
 const runtimeRegistry    = require("./RuntimeRegistry");
 const { RuntimeBrokerFactory } = require("corex-broker-contract");
 const { MarketFeed: marketFeed } = require("@data");
-const { DataProviderFactory, providerPluginRegistry } = require("@data");
+const { providerPluginRegistry } = require("@data");
 const ConnectionRuntimeResolver = require("../../services/connectionRuntimeResolver");
 const Frame              = require("corex-strategy-engine/src/kernel/Frame");
 const stateManager       = require("@utils/stateController");
@@ -25,6 +25,26 @@ const { bus, EVENTS }    = require("@events/bus");
 const logger             = require("@utils/logger");
 
 const log = logger.createModuleLogger("LIFECYCLE");
+
+const NETWORK_ERROR_CODES = new Set([
+    "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT",
+    "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "ERR_NETWORK"
+]);
+
+function classifyWarmupFailure(error) {
+    const code = String(error?.code || error?.cause?.code || "").toUpperCase();
+    const status = Number(error?.response?.status || error?.status || 0);
+    if (NETWORK_ERROR_CODES.has(code)) {
+        return { category: "NETWORK_UNAVAILABLE", code, host: error?.hostname || error?.cause?.hostname || "" };
+    }
+    if (status > 0 || code === "DATA_UNAVAILABLE") {
+        return { category: "PROVIDER_API_ERROR", code: code || "HTTP_ERROR", status };
+    }
+    if (code.startsWith("PROVIDER_")) {
+        return { category: "PROVIDER_CONFIGURATION_ERROR", code };
+    }
+    return { category: "PROVIDER_REQUEST_ERROR", code: code || "UNKNOWN" };
+}
 
 /**
  * In-flight terminations, keyed by runtimeId. Lifecycle operations on one
@@ -82,6 +102,11 @@ class RuntimeLifecycle {
         let dataProvider = null;
         let dataConnectionSnapshot = null;
         let registered = false;
+        const bootAbortController = new AbortController();
+        const reservation = runtimeRegistry.getReservation(runtimeId);
+        if (reservation && reservation.token === token) {
+            reservation.bootAbortController = bootAbortController;
+        }
 
         log.info(`Booting runtime: ${runtimeId}`);
 
@@ -112,7 +137,14 @@ class RuntimeLifecycle {
             // Account-owned execution configuration is resolved separately from
             // market-data credentials. The broker continues to receive no data
             // provider secrets or process-wide provider configuration.
-            const brokerConfig = {};
+            const brokerConfig = {
+                baseCurrency: profile.accountCurrency || profile.baseCurrency || "USD",
+                reportingCurrency: profile.reportingCurrency || profile.accountCurrency || profile.baseCurrency || "USD",
+                accountingInstrument: profile.accountingInstrument || profile.instrumentMetadata || null,
+                commissionCurrency: profile.commissionCurrency || null,
+                connectionId: profile.executionConnectionId || profile.connectionId || null,
+                settingsVersion: profile.executionSettingsVersion ?? null,
+            };
             const initialCash = profile.initialCash;
 
             // ── Create broker ────────────────────────────────────────────────
@@ -169,6 +201,7 @@ class RuntimeLifecycle {
                 dataConnectionSnapshot,
                 dataProviderSourceId: dataProvider ? runtimeId : null,
                 dataProvider,
+                bootAbortController,
             });
             registered = true;
 
@@ -210,8 +243,14 @@ class RuntimeLifecycle {
                     log.warn(`[BOOT:${runtimeId}] stateManager.commit(WARMING_UP) failed: ${e.message}`);
                 }
 
-                coldStart = !(await this._warmup(strategyInstance, profile, dataProvider));
-                if (coldStart) {
+                coldStart = !(await this._warmup(
+                    strategyInstance,
+                    profile,
+                    dataProvider,
+                    bootAbortController.signal,
+                    dataConnectionSnapshot
+                ));
+                if (coldStart && !bootAbortController.signal.aborted) {
                     log.warn(`[BOOT:${runtimeId}] Warmup incomplete — starting in cold-start mode (awaiting live ticks).`);
                 }
 
@@ -221,14 +260,13 @@ class RuntimeLifecycle {
                 // back to the terminator. Same abort code as the pre-commit check.
                 this._assertOwnership(runtimeId, token);
 
-                try {
-                    await marketFeed.subscribe(runtimeId, profile.symbol, dataProvider
-                        ? { provider: dataProvider, sourceId: runtimeId }
-                        : null);
-                } catch (e) {
-                    if (dataProvider) throw e;
-                    log.warn(`[BOOT:${runtimeId}] MarketFeed subscribe failed: ${e.message}`);
+                if (!dataProvider) {
+                    throw new Error("DATA_PROVIDER_REQUIRED: runtime cannot activate without its account-owned market-data provider.");
                 }
+                await marketFeed.subscribe(runtimeId, profile.symbol, {
+                    provider: dataProvider,
+                    sourceId: runtimeId
+                });
             }
 
             // ── Ownership re-check before activation ───────────────────────────
@@ -256,6 +294,7 @@ class RuntimeLifecycle {
             return true;
 
         } catch (error) {
+            if (!bootAbortController.signal.aborted) bootAbortController.abort(error);
             log.error(`[BOOT:${runtimeId}] Failed: ${error.message}`);
             try {
                 if (profile.userId) {
@@ -292,7 +331,7 @@ class RuntimeLifecycle {
     _assertOwnership(runtimeId, token) {
         const entry = runtimeRegistry.get(runtimeId);
         const owned = Boolean(entry) && runtimeRegistry.isOwnedBy(runtimeId, token);
-        if (!owned || entry.actualState === "STOPPING") {
+        if (!owned || entry.actualState === "STOPPING" || entry.bootAbortController?.signal.aborted) {
             throw abortError(runtimeId);
         }
     }
@@ -579,24 +618,34 @@ class RuntimeLifecycle {
      *
      * @returns {Promise<boolean>} true if warmup succeeded (bars ingested)
      */
-    async _warmup(strategyInstance, profile, dataProvider = null) {
+    async _warmup(strategyInstance, profile, dataProvider = null, signal = null, dataConnectionSnapshot = null) {
         const symbol = profile.symbol;
+        if (!dataProvider) {
+            log.error(`[BOOT:${profile.runtimeId}] No account-owned data provider bound; refusing global-provider warmup fallback.`);
+            return false;
+        }
         const timeframe = strategyInstance.timeframe || "1m";
         const lookback = Math.max(1, Number(strategyInstance.lookback || 100));
 
         try {
-            const bars = dataProvider
-                ? await dataProvider.fetchHistory({ symbol, interval: timeframe, outputsize: lookback })
-                : await DataProviderFactory.fetchHistorical({
-                    symbol,
-                    interval: timeframe,
-                    outputsize: lookback,
-                    max_candles: lookback
-                });
+            const historyRequest = dataProvider.fetchHistory({
+                symbol,
+                interval: timeframe,
+                outputsize: lookback,
+                signal: signal || undefined
+            });
+            const bars = await awaitWithAbort(historyRequest, signal);
 
+            if (signal?.aborted) return false;
             if (!Array.isArray(bars) || bars.length === 0) return false;
 
+            // The completed-bar path initializes the indicator manager and then
+            // advances indicators once per ingested bar, so indicators whose
+            // required history is available are ready before onStart.
+            strategyInstance._ensureInitialized?.();
+
             for (const bar of bars) {
+                if (signal?.aborted) return false;
                 if (!bar || !Number.isFinite(Number(bar.time))) continue;
                 const frame = new Frame();
                 if (!frame.load({
@@ -608,12 +657,22 @@ class RuntimeLifecycle {
                     close: Number(bar.close),
                     volume: Number(bar.volume || 0)
                 })) continue;
+                if (typeof strategyInstance.dataManager?.ingestBar !== "function") continue;
                 strategyInstance.dataManager.ingestBar(frame);
+                strategyInstance._indicatorManager?.updateIndicators?.(frame);
             }
 
             return true;
         } catch (e) {
-            log.warn(`[WARMUP:${symbol}] failed: ${e.message}`);
+            if (!signal?.aborted) {
+                const failure = classifyWarmupFailure(e);
+                const provider = dataConnectionSnapshot?.connectorType ||
+                    dataProvider?.constructor?.name || "market-data";
+                const detail = failure.category === "NETWORK_UNAVAILABLE"
+                    ? `provider=${provider} symbol=${symbol} code=${failure.code}${failure.host ? ` host=${failure.host}` : ""}`
+                    : `provider=${provider} symbol=${symbol} code=${failure.code}${failure.status ? ` status=${failure.status}` : ""} message=${String(e?.message || "Unknown provider error").slice(0, 180)}`;
+                log.warn(`[WARMUP][${failure.category}] ${detail}. Runtime remains cold-started and awaits live market data.`);
+            }
             return false;
         }
     }
@@ -685,6 +744,15 @@ class RuntimeLifecycle {
     }
 
     async _terminate(runtimeId) {
+        // Signal cancellation before joining cleanup so an in-flight warmup
+        // cannot continue into subscription/activation after stop was requested.
+        const stoppingEntry = runtimeRegistry.get(runtimeId);
+        const pendingReservation = runtimeRegistry.getReservation(runtimeId);
+        const abortController = stoppingEntry?.bootAbortController || pendingReservation?.bootAbortController;
+        if (abortController && !abortController.signal.aborted) {
+            abortController.abort(abortError(runtimeId));
+        }
+
         // ── Join a rollback that is still cleaning up ──────────────────────────
         // A rollback owns the same holder; running a second cleanup would destroy
         // the same collaborators twice. Awaiting the in-flight promise and then
@@ -864,6 +932,23 @@ async function destroyQuietly(broker, runtimeId, phase) {
         log.warn(`[${phase}:${runtimeId}] broker.${method}() threw: ${e.message}`);
         return `broker.${method}: ${e.message}`;
     }
+}
+
+function awaitWithAbort(promise, signal) {
+    if (!signal) return Promise.resolve(promise);
+    if (signal.aborted) {
+        return Promise.reject(signal.reason || Object.assign(new Error("Operation aborted"), { name: "AbortError" }));
+    }
+
+    let onAbort;
+    const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason || Object.assign(new Error("Operation aborted"), { name: "AbortError" }));
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+
+    return Promise.race([Promise.resolve(promise), aborted]).finally(() => {
+        signal.removeEventListener("abort", onAbort);
+    });
 }
 
 function abortError(runtimeId) {

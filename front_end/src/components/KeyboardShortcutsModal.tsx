@@ -25,7 +25,6 @@ const SHORTCUT_LIST: ShortcutItem[] = [
   
   // Core system operations
   { keyCombo: 'M', altCombo: 'Alt + M', description: 'Toggle Active Account Mode (LIVE / PAPER)', category: 'Core System' },
-  { keyCombo: 'R', altCombo: 'Alt + R', description: 'Toggle Realtime Streaming Mode (WS / POLL)', category: 'Core System' },
   
   // Terminal controls
   { keyCombo: 'Ctrl + R', altCombo: '', description: 'Restart selected strategy', category: 'Core System' },

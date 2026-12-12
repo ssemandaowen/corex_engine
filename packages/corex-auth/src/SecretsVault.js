@@ -287,9 +287,6 @@ function _setAtPath(obj, dotPath, value) {
 const DEFAULT_SECRET_PATHS = [
     "ui.integrations.marketData.twelveDataApiKey",
     "ui.integrations.metaApi.token",
-    "ui.integrations.mt5Bridge.bridgeToken",
-    "ui.integrations.mt5Bridge.httpToken",
-    "ui.integrations.mt5Bridge.http_token"
 ];
 
 /**

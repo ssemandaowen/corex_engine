@@ -13,5 +13,4 @@ export const systemApi = {
   getAccountSettings: (mode: 'paper' | 'live') => client.get(`/api/settings/account/${mode}`).then(res => res.data),
   patchAccountSettings: (mode: 'paper' | 'live', data: any) => client.patch(`/api/settings/account/${mode}`, data).then(res => res.data),
   resetAccountSettings: (mode: 'paper' | 'live') => client.post(`/api/settings/account/${mode}/reset`).then(res => res.data),
-  getMt5Status: () => client.get('/api/system/mt5-status').then(res => res.data),
 };

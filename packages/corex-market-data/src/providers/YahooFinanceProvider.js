@@ -29,6 +29,14 @@ const log = logger.createModuleLogger("YAHOO_PROVIDER");
 
 const SUPPORTED_INTERVALS = ["1m", "2m", "5m", "15m", "30m", "60m", "1h", "1d", "1wk"];
 const MAX_BARS = 5000;
+const FX_CURRENCIES = new Set(["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD", "SEK", "NOK", "SGD", "HKD", "CNY", "CNH", "MXN", "ZAR", "TRY", "PLN", "HUF", "CZK", "DKK", "THB", "INR", "ILS", "SAR", "AED"]);
+const CRYPTO_BASES = new Set(["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "AVAX", "DOT", "LINK", "LTC", "BCH", "BNB", "TRX", "SHIB"]);
+const YAHOO_SYMBOL_ALIASES = Object.freeze({
+    BTCUSD: "BTC-USD", ETHUSD: "ETH-USD", SOLUSD: "SOL-USD", XRPUSD: "XRP-USD",
+    DOGEUSD: "DOGE-USD", ADAUSD: "ADA-USD", AVAXUSD: "AVAX-USD", DOTUSD: "DOT-USD",
+    LINKUSD: "LINK-USD", LTCUSD: "LTC-USD", BCHUSD: "BCH-USD", BNBUSD: "BNB-USD",
+    TRXUSD: "TRX-USD", SHIBUSD: "SHIB-USD"
+});
 
 const INTERVAL_MAP = {
     "1m": "1m",
@@ -68,6 +76,33 @@ class YahooFinanceProvider extends DataProviderContract {
         this._lastHeartbeat = null;
         /** Canonical symbol -> Yahoo symbol mapping */
         this._symbolMap = new Map();
+        let configuredAliases = opts.symbolMap || {};
+        if (opts.symbolMapJson != null && String(opts.symbolMapJson).trim()) {
+            if (String(opts.symbolMapJson).length > 65536) {
+                throw new DataProviderError("DATA_INVALID", { provider: "yahoo", message: "symbolMapJson exceeds 64 KiB." });
+            }
+            try {
+                const parsed = JSON.parse(String(opts.symbolMapJson));
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("symbolMapJson must contain an object");
+                configuredAliases = { ...parsed, ...configuredAliases };
+            } catch (error) {
+                throw new DataProviderError("DATA_INVALID", {
+                    provider: "yahoo", message: `Invalid symbolMapJson: ${error.message}`, cause: error
+                });
+            }
+        }
+        if (!configuredAliases || typeof configuredAliases !== "object" || Array.isArray(configuredAliases) || Object.keys(configuredAliases).length > 1000) {
+            throw new DataProviderError("DATA_INVALID", { provider: "yahoo", message: "symbolMap must be an object with at most 1000 aliases." });
+        }
+        this._configuredSymbolMap = new Map();
+        for (const [key, value] of Object.entries(configuredAliases)) {
+            const canonical = SymbolNormalizer.normalize(key).symbol;
+            const ticker = String(value || "").trim().toUpperCase();
+            if (!canonical || !/^[A-Z0-9^.=\\-]{1,32}$/.test(ticker)) {
+                throw new DataProviderError("DATA_INVALID", { provider: "yahoo", message: "symbolMap contains an invalid canonical symbol or Yahoo ticker." });
+            }
+            this._configuredSymbolMap.set(canonical, ticker);
+        }
 
         validateProviderImplementation(this);
     }
@@ -93,8 +128,20 @@ class YahooFinanceProvider extends DataProviderContract {
      * a best-effort reverse mapping stored on first use.
      */
     _yahooSymbol(canonicalSymbol) {
-        const yahooSymbol = this._symbolMap.get(canonicalSymbol);
-        if (yahooSymbol) return yahooSymbol;
+        const configured = this._configuredSymbolMap.get(canonicalSymbol);
+        if (configured) return configured;
+        const knownAlias = YAHOO_SYMBOL_ALIASES[canonicalSymbol];
+        if (knownAlias) return knownAlias;
+        const subscribed = this._symbolMap.get(canonicalSymbol);
+        if (subscribed && subscribed !== canonicalSymbol) return subscribed;
+        if (canonicalSymbol.length === 6 &&
+            FX_CURRENCIES.has(canonicalSymbol.slice(0, 3)) &&
+            FX_CURRENCIES.has(canonicalSymbol.slice(3, 6))) {
+            return `${canonicalSymbol}=X`;
+        }
+        const quote = canonicalSymbol.slice(-3);
+        const base = canonicalSymbol.slice(0, -3);
+        if (quote === "USD" && CRYPTO_BASES.has(base)) return `${base}-USD`;
         return canonicalSymbol;
     }
 
@@ -122,16 +169,31 @@ class YahooFinanceProvider extends DataProviderContract {
         return;
     }
 
-    async fetchHistory({ symbol, interval, outputsize }) {
+    async fetchHistory({ symbol, interval, outputsize, signal } = {}) {
+        if (signal?.aborted) {
+            const abortError = signal.reason instanceof Error ? signal.reason : new Error("Yahoo Finance request cancelled");
+            if (!abortError.name || abortError.name === "Error") abortError.name = "AbortError";
+            throw abortError;
+        }
         const { symbol: canonical } = SymbolNormalizer.normalize(symbol);
+        if (!canonical) {
+            throw new DataProviderError("SYMBOL_NOT_FOUND", { provider: "yahoo", message: "A valid symbol is required." });
+        }
+        if (!SUPPORTED_INTERVALS.includes(interval)) {
+            throw new DataProviderError("INVALID_INTERVAL", { provider: "yahoo", symbol: canonical, message: "Unsupported Yahoo Finance interval: " + interval });
+        }
+        const requestedBars = outputsize == null ? MAX_BARS : Number(outputsize);
+        if (!Number.isSafeInteger(requestedBars) || requestedBars < 1) {
+            throw new DataProviderError("DATA_INVALID", { provider: "yahoo", symbol: canonical, message: "outputsize must be a positive integer." });
+        }
+        const barLimit = Math.min(requestedBars, MAX_BARS);
         const yahooSymbol = this._yahooSymbol(canonical);
         const apiInterval = INTERVAL_MAP[interval] || interval;
 
-        // v4.x API: chart(symbol, { period1, period2, interval, ... })
-        // Compute date range from outputsize + interval
+        // yahoo-finance2 v4 accepts per-request fetch options as its third argument.
         const intervalMs = this._intervalToMs(interval);
         const endMs = Date.now();
-        const startMs = endMs - Number(outputsize || MAX_BARS) * intervalMs;
+        const startMs = endMs - barLimit * intervalMs;
 
         const queryOpts = {
             period1: new Date(startMs),
@@ -155,8 +217,14 @@ class YahooFinanceProvider extends DataProviderContract {
         let result;
         try {
             // symbol is the first positional argument in v4.x
-            result = await yahoo.chart(yahooSymbol, queryOpts);
+            result = await yahoo.chart(yahooSymbol, queryOpts, signal ? { fetchOptions: { signal } } : undefined);
+            if (signal?.aborted) {
+                const abortError = signal.reason instanceof Error ? signal.reason : new Error("Yahoo Finance request cancelled");
+                if (!abortError.name || abortError.name === "Error") abortError.name = "AbortError";
+                throw abortError;
+            }
         } catch (err) {
+            if (signal?.aborted || err?.name === "AbortError" || err?.code === "ABORT_ERR") throw err;
             const status = err?.result?.response?.status || err?.statusCode || err?.response?.status;
             if (status === 404) {
                 throw new DataProviderError("SYMBOL_NOT_FOUND", {
@@ -189,28 +257,32 @@ class YahooFinanceProvider extends DataProviderContract {
             });
         }
 
-        const barCount = Math.min(Number(outputsize) || Infinity, quotes.length, MAX_BARS);
+        const barCount = Math.min(barLimit, quotes.length, MAX_BARS);
 
         const bars = [];
         for (let i = 0; i < barCount; i++) {
             const quote = quotes[i] || {};
             const date = quote.date;
             const ts = date instanceof Date ? date.getTime() : Number(date);
-            const open = Number(quote.open || quote.close || 0);
-            const high = Number(quote.high || 0);
-            const low = Number(quote.low || 0);
-            const close = Number(quote.close || 0);
+            const open = quote.open == null ? NaN : Number(quote.open);
+            const high = quote.high == null ? NaN : Number(quote.high);
+            const low = quote.low == null ? NaN : Number(quote.low);
+            const close = quote.close == null ? NaN : Number(quote.close);
+            // Yahoo FX chart volume is a placeholder (typically zero), not traded volume.
+            const volume = yahooSymbol.endsWith("=X") || quote.volume == null ? null : Number(quote.volume);
 
             if (!Number.isFinite(ts) || ts <= 0) continue;
+            if (![open, high, low, close].every(Number.isFinite) || open <= 0 || high <= 0 || low <= 0 || close <= 0) continue;
+            if (high < Math.max(open, close, low) || low > Math.min(open, close, high)) continue;
+            if (volume !== null && (!Number.isFinite(volume) || volume < 0)) continue;
 
-            bars.push({
-                time: ts,
-                open: Number.isFinite(open) ? open : close,
-                high: Number.isFinite(high) ? high : close,
-                low: Number.isFinite(low) ? low : close,
-                close: Number.isFinite(close) ? close : 0,
-                volume: Number(quote.volume || 0),
-                symbol: canonical
+            bars.push({ time: ts, open, high, low, close, volume, symbol: canonical });
+        }
+
+        if (bars.length === 0) {
+            throw new DataProviderError("DATA_INVALID", {
+                provider: "yahoo", symbol: canonical,
+                message: "Yahoo Finance returned chart rows but none contained valid OHLC data."
             });
         }
 
@@ -219,12 +291,13 @@ class YahooFinanceProvider extends DataProviderContract {
     }
 
     _intervalToMs(interval) {
+        if (interval === "1wk") return 7 * 86400000;
         const m = /(\d+)([smhd])/.exec(String(interval || ""));
-        if (!m) return 60000;
+        if (!m) throw new DataProviderError("INVALID_INTERVAL", { provider: "yahoo", message: "Unsupported Yahoo Finance interval: " + interval });
         const n = Number(m[1]);
         const unit = m[2];
         const multipliers = { s: 1000, m: 60000, h: 3600000, d: 86400000 };
-        return n * (multipliers[unit] || 60000);
+        return n * multipliers[unit];
     }
 
     getCapabilities() {

@@ -1,0 +1,25 @@
+.runtime-start-backdrop { z-index: 150; }
+.runtime-start-dialog { width: min(720px, calc(100vw - 32px)); max-height: min(90vh, 820px); overflow: auto; padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: #111a25; box-shadow: 0 24px 70px rgba(0,0,0,.55); color: var(--text); }
+.runtime-start-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
+.runtime-start-dialog-heading h2 { margin: 3px 0 5px; font-size: 18px; }
+.runtime-start-dialog-heading .muted { margin: 0; max-width: 540px; font-size: 11px; line-height: 1.5; }
+.runtime-start-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.runtime-start-grid .account-field { min-width: 0; }
+.runtime-start-grid .account-field small { color: var(--muted); font-size: 9px; }
+.runtime-override-section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.runtime-override-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.runtime-override-heading strong { font-size: 11px; }
+.runtime-override-heading span { color: var(--muted); font-size: 9px; }
+.runtime-parameter-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.runtime-parameter-field { display: grid; gap: 6px; min-width: 0; color: var(--muted); font-size: 10px; }
+.runtime-parameter-field > span { display: flex; justify-content: space-between; gap: 8px; color: #c6d3e1; }
+.runtime-parameter-field code { color: #8297ad; font-size: 9px; }
+.runtime-parameter-field input:not([type=checkbox]), .runtime-parameter-field select, .runtime-parameter-field textarea { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: #0b121b; color: var(--text); font: inherit; }
+.runtime-parameter-field textarea { resize: vertical; font-family: ui-monospace,Consolas,monospace; }
+.runtime-parameter-field input[type=checkbox] { justify-self: start; accent-color: var(--accent); }
+.runtime-parameter-field small { color: var(--muted); font-size: 9px; line-height: 1.4; }
+.runtime-parameter-wrap .param-error { margin: 4px 0 0; }
+.runtime-risk-note { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); font-size: 9.5px; line-height: 1.5; }
+.runtime-risk-note svg { flex: none; color: var(--accent); }
+.runtime-start-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; padding-top: 13px; border-top: 1px solid var(--line); }
+@media(max-width:620px) { .runtime-start-grid,.runtime-parameter-grid { grid-template-columns: 1fr; } .runtime-start-dialog { padding: 14px; } }

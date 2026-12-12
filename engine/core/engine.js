@@ -2,7 +2,7 @@
 
 require("module-alias/register");
 
-const { DataProviderFactory, MarketFeed, legacyMarketData } = require("@data");
+const { DataProviderFactory, MarketFeed } = require("@data");
 const loader = require("@core/strategyLoader");
 const { bus, EVENTS } = require("@events/bus");
 const path = require("path");
@@ -23,6 +23,7 @@ const { BaseBroker } = require("corex-broker-contract");
 const { verifyToken } = require("../../packages/corex-auth/index.js");
 const strategyRuntime = require("@core/modules/strategyRuntime");
 const RuntimeRegistry = require("@core/core/runtime/RuntimeRegistry");
+const RuntimeLifecycle = require("@core/core/runtime/RuntimeLifecycle");
 const { parseScopedId } = require("@core/services/userScope");
 
 const BANNER_PATH = path.join(__dirname, "banner.txt");
@@ -820,12 +821,40 @@ class CoreXEngine {
         return num * unitMs;
     }
 
-    stop() {
+    async stop() {
+        if (this.status === "STOPPING" || this.status === "IDLE") return;
         log.info("Shutting down CoreX Engine");
         this.status = "STOPPING";
         this.lifecycle.transition(STATES.STOPPING, { reason: "shutdown" });
 
-        legacyMarketData.cleanup();
+        // Cancel pending recovery timers first so a timer cannot start a new
+        // runtime while shutdown is terminating the existing ones.
+        for (const id of Array.from(this.strategyRecoveryStates.keys())) {
+            this._clearRecovery(id);
+        }
+        this.recoveryInFlight.clear();
+        this.recoveryStopping.clear();
+
+        MarketFeed.stop();
+
+        const lifecycle = new RuntimeLifecycle();
+        const runtimeIds = new Set(
+            RuntimeRegistry.registeredEntries().map((entry) => entry.runtimeId)
+        );
+        for (const reservation of RuntimeRegistry.parkedReservations()) {
+            runtimeIds.add(reservation.runtimeId);
+        }
+
+        const results = await Promise.allSettled(
+            Array.from(runtimeIds).map((runtimeId) => lifecycle.terminate(runtimeId))
+        );
+        const failed = results.filter((result) =>
+            result.status === "rejected" || result.value === false
+        ).length;
+        if (failed > 0) {
+            log.warn(`Shutdown terminated ${runtimeIds.size - failed}/${runtimeIds.size} runtimes`);
+        }
+
         this.strategyCrashCounters?.clear();
 
         this.status = "IDLE";

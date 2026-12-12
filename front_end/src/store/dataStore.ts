@@ -1,6 +1,5 @@
 
 import { create } from 'zustand';
-import { systemApi } from '../api/system';
 import { authApi } from '../api/auth';
 import { API_BASE_URL } from '../api/client';
 
@@ -11,7 +10,7 @@ export interface Strategy {
   schema?: any;
   runtime_params?: any;
   symbols?: string[];
-  status: 'running' | 'stopped' | 'error';
+  status: 'starting' | 'running' | 'paused' | 'stopping' | 'stopped' | 'error';
   updatedAt: string;
 }
 
@@ -22,6 +21,19 @@ export interface LogLine {
   message: string;
 }
 
+export interface RuntimeCandle {
+  runtimeId: string;
+  symbol: string;
+  timeframe: string;
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  isClosed: boolean;
+}
+
 interface DataState {
   strategies: Strategy[];
   selectedStrategyId: string | null;
@@ -29,11 +41,9 @@ interface DataState {
   activityLogs: LogLine[];
   systemStatus: any;
   feedMetrics: any;
-  mt5Status: 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING';
-  mt5Account: any | null;
-  mt5Positions: any[];
-  latestTicks: Record<string, { bid: number; ask: number }>;
-  backtestProgress: Record<string, { stage: string; pct: number; message: string; status?: string; error?: string; reportId?: string | null }>;
+  latestTicks: Record<string, { bid: number; ask: number; price?: number; time?: number; symbol?: string }>;
+  runtimeCandles: Record<string, RuntimeCandle[]>;
+  backtestProgress: Record<string, { stage: string; pct: number; message: string; status?: string; error?: string; reportId?: string | null; steps?: Array<{ stage: string; message: string; pct: number | null; ts: number }> }>;
   runtimes: Record<string, any>;
   orders: any[];
   positions: any[];
@@ -55,7 +65,6 @@ interface DataState {
   setRuntimes: (runtimes: any[]) => void;
   upsertRuntime: (runtime: any) => void;
   
-  fetchMt5Status: () => Promise<void>;
   connectWebSocket: () => void;
   disconnectWebSocket: () => void;
   ingestWsEvent: (data: any) => void;
@@ -92,10 +101,8 @@ export const useDataStore = create<DataState>((set) => ({
     resources: { cpuPct: 0, ramPct: 0 }
   },
   feedMetrics: { eventsPerSec: 0, latencyMs: 0 },
-  mt5Status: 'DISCONNECTED',
-  mt5Account: null,
-  mt5Positions: [],
   latestTicks: {},
+  runtimeCandles: {},
   backtestProgress: {},
   orders: [],
   positions: [],
@@ -166,24 +173,12 @@ export const useDataStore = create<DataState>((set) => ({
     return { runtimes: { ...state.runtimes, [key]: { ...state.runtimes[key], ...runtime } } };
   }),
 
-  fetchMt5Status: async () => {
-    try {
-      const res = await systemApi.getMt5Status();
-      if (res && res.success && res.payload) {
-        set({
-          mt5Status: res.payload.status,
-          mt5Account: res.payload.account,
-          mt5Positions: res.payload.positions || [],
-        });
-      }
-    } catch (e) {
-      console.error('Failed to fetch MT5 status fallback', e);
-    }
-  },
-
   connectWebSocket: () => {
     const currentWs = useDataStore.getState().ws;
-    if (currentWs && currentWs.readyState === WebSocket.OPEN) return;
+    // Components can request a connection during the same render cycle. Treat
+    // CONNECTING (and CLOSING) as owned states too; otherwise each caller can
+    // create another socket before the first onopen event fires.
+    if (currentWs && currentWs.readyState !== WebSocket.CLOSED) return;
 
     try {
       const apiUrl = new URL(API_BASE_URL);
@@ -207,10 +202,14 @@ export const useDataStore = create<DataState>((set) => ({
       const socket = new WebSocket(wsUrl);
 
       socket.onopen = () => {
+        if (useDataStore.getState().ws !== socket) return;
+        const reconnectTimer = useDataStore.getState().reconnectTimer;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        set({ reconnectTimer: null, reconnectAttempts: 0 });
         console.log('CoreX Live Bridge WebSocket established');
         useDataStore.getState().addActivityLog('INFO', 'WebSocket connected — subscribing to status/feed/system channels');
         try {
-          socket.send(JSON.stringify({ type: 'SUBSCRIBE', payload: { channels: ['status', 'feed', 'system'] } }));
+          socket.send(JSON.stringify({ type: 'SUBSCRIBE', payload: { channels: ['status', 'feed', 'system', 'strategy', 'market', 'execution', 'runtime'], symbols: ['*'] } }));
         } catch (e) {
           console.warn('CoreX WebSocket subscribe failed', e);
           useDataStore.getState().addActivityLog('WARN', `Subscribe message failed to send: ${e}`);
@@ -227,6 +226,9 @@ export const useDataStore = create<DataState>((set) => ({
       };
 
       socket.onclose = (event) => {
+        // Ignore late close events from a socket that has already been replaced
+        // or deliberately disconnected.
+        if (useDataStore.getState().ws !== socket) return;
         console.log('CoreX Live Bridge WebSocket disconnected', event.code, event.reason);
         useDataStore.getState().addActivityLog('WARN', `WebSocket disconnected (code ${event.code}${event.reason ? `: ${event.reason}` : ''})`);
         set({ ws: null });
@@ -265,12 +267,14 @@ export const useDataStore = create<DataState>((set) => ({
       };
 
       socket.onerror = (err) => {
-        console.error('CoreX WebSocket error:', err);
-        // Surface the failure in the terminal instead of only logging to
-        // console, so connection problems are visible (the "web socket error
-        // at initialization" symptom). The onclose handler below explains the
-        // most likely cause (auth/token/socket destroy at the server upgrade).
-        useDataStore.getState().addActivityLog('ERROR', 'WebSocket connection error — live feed unavailable. Check that you are authenticated and the server is reachable.');
+        console.warn('CoreX WebSocket transport error; waiting for close/reconnect details:', err);
+        // Browser WebSocket errors are intentionally opaque and are commonly
+        // followed by a close event (e.g. 1006) and a successful reconnect.
+        // Report the actionable close/auth result in onclose instead of marking
+        // the terminal ERROR while a later connection may already be healthy.
+        if (useDataStore.getState().ws === socket) {
+          useDataStore.getState().addActivityLog('WARN', 'WebSocket transport error — waiting for connection recovery details.');
+        }
       };
 
       set({ ws: socket, reconnectAttempts: 0 });
@@ -290,6 +294,7 @@ export const useDataStore = create<DataState>((set) => ({
       clearTimeout(timer);
       set({ reconnectTimer: null });
     }
+    set({ runtimeCandles: {} });
   },
 
   scheduleReconnect: () => {
@@ -332,63 +337,57 @@ export const useDataStore = create<DataState>((set) => ({
       case 'FEED_METRICS':
         set({ feedMetrics: data.payload });
         break;
-      case 'MT5_BRIDGE_STATUS':
-        set({
-          mt5Status: data.payload?.bridgeStatus || 'DISCONNECTED',
-          mt5Account: data.payload?.account || null,
-          mt5Positions: data.payload?.positions || [],
-        });
-        break;
-      case 'MT5_CONNECTED':
-        set({ mt5Status: 'CONNECTED' });
-        break;
-      case 'MT5_DISCONNECTED':
-        set({ mt5Status: 'DISCONNECTED' });
-        break;
-      case 'MT5_AUTHORIZED':
-        set({ mt5Status: 'CONNECTED' });
-        break;
-      case 'MT5_AUTH_FAILED':
-        set({ mt5Status: 'DISCONNECTED' });
-        break;
-      case 'MT5_HEARTBEAT':
-        break;
-      case 'MT5_ACCOUNT_SYNC':
-        if (data.payload) {
-          set({ mt5Account: data.payload?.payload || data.payload });
-        }
-        break;
-      case 'MT5_POSITIONS_SYNC':
-        if (data.payload) {
-          set({ mt5Positions: data.payload?.payload || data.payload });
-        }
-        break;
       case 'DATA_TICK':
         if (data.payload && data.payload.symbol) {
           set((state) => ({
             latestTicks: {
               ...state.latestTicks,
               [data.payload.symbol]: {
-                bid: data.payload.bid,
-                ask: data.payload.ask,
+                bid: Number(data.payload.bid ?? data.payload.price ?? 0),
+                ask: Number(data.payload.ask ?? data.payload.price ?? 0),
+                price: Number(data.payload.price ?? data.payload.close ?? data.payload.bid ?? data.payload.ask ?? 0),
+                time: Number(data.payload.time ?? data.payload.timestamp ?? Date.now()),
+                symbol: String(data.payload.symbol),
               },
             },
           }));
         }
         break;
-      case 'DATA_CANDLE':
-        if (data.payload && data.payload.symbol) {
-          set((state) => ({
-            latestTicks: {
-              ...state.latestTicks,
-              [data.payload.symbol]: {
-                bid: data.payload.bid,
-                ask: data.payload.ask,
-              },
+      case 'DATA_CANDLE': {
+        const payload = data.payload || {};
+        const runtimeId = String(payload.runtimeId || data.meta?.runtimeId || '');
+        const symbol = String(payload.symbol || '').trim().toUpperCase();
+        const time = Number(payload.time);
+        const values = [payload.open, payload.high, payload.low, payload.close].map(Number);
+        if (!runtimeId || !symbol || !Number.isFinite(time) || !values.every(Number.isFinite)) break;
+        const candle: RuntimeCandle = {
+          runtimeId,
+          symbol,
+          timeframe: String(payload.timeframe || '1m'),
+          time,
+          open: values[0],
+          high: values[1],
+          low: values[2],
+          close: values[3],
+          volume: Number(payload.volume || 0),
+          isClosed: payload.isClosed === true,
+        };
+        set((state) => {
+          const previous = state.runtimeCandles[runtimeId] || [];
+          const existingIndex = previous.findIndex((item) => item.time === candle.time);
+          const next = [...previous];
+          if (existingIndex >= 0) next[existingIndex] = candle;
+          else next.push(candle);
+          next.sort((a, b) => a.time - b.time);
+          return {
+            runtimeCandles: {
+              ...state.runtimeCandles,
+              [runtimeId]: next.slice(-600),
             },
-          }));
-        }
+          };
+        });
         break;
+      }
       case 'MARKET_LOST':
         break;
       case 'ORDER_CREATED':
@@ -436,12 +435,27 @@ export const useDataStore = create<DataState>((set) => ({
           ? String(data.payload.strategyId || data.payload.runtimeId || data.payload.id || '')
           : '';
         if (!sid) break;
-        const status =
-          data.type === 'STRATEGY_START'
-            ? 'running'
-            : data.type === 'STRATEGY_STOP'
-            ? 'stopped'
-            : (data.payload?.status as 'running' | 'stopped' | 'error') || 'stopped';
+        const rawState = String(
+          data.payload?.to ||
+          data.payload?.state ||
+          data.payload?.status ||
+          (data.type === 'STRATEGY_START' ? 'ACTIVE' : data.type === 'STRATEGY_STOP' ? 'STOPPED' : '')
+        ).toUpperCase();
+        const stateToStatus: Record<string, Strategy['status']> = {
+          STAGED: 'starting',
+          WARMING_UP: 'starting',
+          ACTIVE: 'running',
+          RUNNING: 'running',
+          PAUSED: 'paused',
+          STOPPING: 'stopping',
+          STOPPED: 'stopped',
+          OFFLINE: 'stopped',
+          DISABLED: 'stopped',
+          ERROR: 'error',
+          FAILED: 'error',
+        };
+        const status = stateToStatus[rawState];
+        if (!status) break;
         set((state) => {
           // Update the per-strategy status (scoped id match) and the runtime map
           // (keyed by strategy name). The engine emits the composite
@@ -560,19 +574,42 @@ export const useDataStore = create<DataState>((set) => ({
           const reportId = data.payload.resultMeta?.id
             ? String(data.payload.resultMeta.id)
             : (data.payload.reportId ? String(data.payload.reportId) : null);
-          set((state) => ({
-            backtestProgress: {
-              ...state.backtestProgress,
-              [jobId]: {
-                stage: prog.stage || data.payload.currentStage || data.payload.status || 'RUNNING',
-                pct: pctVal,
-                message: prog.message || data.payload.currentMessage || '',
-                status: data.payload.status,
-                error: data.payload.error || null,
-                reportId,
+          set((state) => {
+            const previous = state.backtestProgress[jobId];
+            const stage = String(prog.stage || data.payload.currentStage || data.payload.status || 'RUNNING');
+            const message = String(prog.message || data.payload.currentMessage || '');
+            const ts = Number(prog.ts || Date.now());
+            const incomingSteps = Array.isArray(prog.steps) ? prog.steps : [];
+            const lastStep = previous?.steps?.[previous.steps.length - 1];
+            const hasNewStep = !!(stage || message) && (
+              !lastStep || lastStep.stage !== stage || lastStep.message !== message
+            );
+            const eventStep = hasNewStep ? [{
+              stage,
+              message,
+              pct: Number.isFinite(Number(prog.pct)) ? Number(prog.pct) : null,
+              ts,
+            }] : [];
+            const steps = [
+              ...(previous?.steps || []),
+              ...incomingSteps,
+              ...eventStep,
+            ].slice(-80);
+            return {
+              backtestProgress: {
+                ...state.backtestProgress,
+                [jobId]: {
+                  stage,
+                  pct: pctVal,
+                  message,
+                  status: data.payload.status,
+                  error: data.payload.error || null,
+                  reportId,
+                  steps,
+                },
               },
-            },
-          }));
+            };
+          });
         }
         break;
       case 'SYSTEM_LOG':

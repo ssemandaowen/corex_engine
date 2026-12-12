@@ -94,8 +94,9 @@ export default function DataView() {
   const { 
     strategies, 
     setStrategies, 
-    selectedStrategyId, 
-    setSelectedStrategyId 
+    selectedStrategyId,
+    setSelectedStrategyId,
+    feedMetrics
   } = useDataStore();
 
   const [backtestsList, setBacktestsList] = useState<any[]>([]);
@@ -159,10 +160,9 @@ export default function DataView() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [stratRes, btRes, telemetryRes] = await Promise.all([
+      const [stratRes, btRes] = await Promise.all([
         strategiesApi.list().catch(() => ({ success: false, payload: [] })),
-        backtestApi.list().catch(() => ({ success: false, payload: [] })),
-        runApi.getOpsTelemetry().catch(() => ({ success: false, payload: { runtimes: [] } }))
+        backtestApi.list().catch(() => ({ success: false, payload: [] }))
       ]);
 
       if (stratRes && stratRes.success) {
@@ -171,10 +171,6 @@ export default function DataView() {
       
       if (btRes && btRes.success) {
         setBacktestsList(btRes.payload || []);
-      }
-      
-      if (telemetryRes && telemetryRes.success) {
-        setActiveRuntimes(telemetryRes.payload.runtimes || []);
       }
     } catch (e) {
       console.error('Data synchronization exception in DataView', e);
@@ -185,9 +181,22 @@ export default function DataView() {
 
   useEffect(() => {
     loadData();
-    const interval = setInterval(loadData, 8000);
-    return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    const entries = feedMetrics?.engine?.strategies || [];
+    setActiveRuntimes(entries.map((entry: any) => {
+      const scopedName = String(entry.strategyName || '');
+      const strategyId = scopedName.includes('::') ? scopedName.split('::').slice(1).join('::') : scopedName;
+      return {
+        ...entry,
+        id: entry.id,
+        strategyId,
+        name: strategyId || entry.strategyName || 'Active Instance',
+        status: String(entry.status || '').toLowerCase(),
+      };
+    }).filter((entry: any) => !!entry.strategyId));
+  }, [feedMetrics]);
 
   // Sync selectedStrategyId if none is selected yet
   useEffect(() => {

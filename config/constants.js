@@ -17,12 +17,6 @@ const MODES = {
     BACKTEST: "BACKTEST"
 };
 
-const BRIDGE_INTEGRATIONS = {
-    MQL5_RECEIVER: "mql5_receiver",
-    PYTHON_RECEIVER: "python_receiver",
-    METAAPI: "metaapi"
-};
-
 // ────────────────────────────────────────────────
 // STRATEGY SIGNALS & POSITION STATES
 // ────────────────────────────────────────────────
@@ -60,7 +54,10 @@ const EVENTS = {
     BACKTEST: {
         START: "backtest:start",
         END: "backtest:end",
-        ERROR: "backtest:error"
+        ERROR: "backtest:error",
+        UPLOAD_CREATED: "backtest:upload:created",
+        UPLOAD_DELETED: "backtest:upload:deleted",
+        UPLOAD_ARCHIVED: "backtest:upload:archived"
     },
     MARKET: {
         TICK: "market:tick",
@@ -76,11 +73,13 @@ const EVENTS = {
     },
     RUNTIME: {
         MEMORY_WARNING: "runtime:memory_warning",
+        FAILED: "runtime:failed",
         STOPPED: "runtime:stopped"
     },
     ORDER: {
         CREATE: "order:create",
         FILLED: "order:filled",
+        REJECTED: "order:rejected",
         CANCELLED: "order:cancelled",
         UPDATE: "order:update"
     },
@@ -111,11 +110,13 @@ const WS_EVENT_TYPES = {
     MARKET_LOST: "MARKET_LOST",
     ORDER_CREATED: "ORDER_CREATED",
     ORDER_FILLED: "ORDER_FILLED",
+    ORDER_REJECTED: "ORDER_REJECTED",
     ORDER_CANCELLED: "ORDER_CANCELLED",
     ORDER_UPDATED: "ORDER_UPDATED",
     POSITION_UPDATED: "POSITION_UPDATED",
     PORTFOLIO_UPDATED: "PORTFOLIO_UPDATED",
     STRATEGY_SIGNAL: "STRATEGY_SIGNAL",
+    STRATEGY_SIGNAL_EXECUTED: "STRATEGY_SIGNAL_EXECUTED",
     STRATEGY_LOADED: "STRATEGY_LOADED",
     STRATEGY_UNLOADED: "STRATEGY_UNLOADED",
     STRATEGY_START: "STRATEGY_START",
@@ -126,10 +127,16 @@ const WS_EVENT_TYPES = {
     STRATEGY_PLOT_UPDATE: "STRATEGY_PLOT_UPDATE",
     WORKER_STATE: "WORKER_STATE",
     BACKTEST_PROGRESS: "BACKTEST_PROGRESS",
+    BACKTEST_UPLOAD_CREATED: "BACKTEST_UPLOAD_CREATED",
+    BACKTEST_UPLOAD_DELETED: "BACKTEST_UPLOAD_DELETED",
+    BACKTEST_UPLOAD_ARCHIVED: "BACKTEST_UPLOAD_ARCHIVED",
+    RUNTIME_STOPPED: "RUNTIME_STOPPED",
+    RUNTIME_FAILED: "RUNTIME_FAILED",
     RUNTIME_MEMORY_WARNING: "RUNTIME_MEMORY_WARNING",
     SYSTEM_ERROR: "SYSTEM_ERROR",
     SYSTEM_LOG: "SYSTEM_LOG",
     PARAM_UPDATE: "PARAM_UPDATE",
+    CONFIG_UPDATE: "CONFIG_UPDATE",
     STATUS_UPDATE: "STATUS_UPDATE",
     FEED_METRICS: "FEED_METRICS",
     MT5_CONNECTED: "MT5_CONNECTED",
@@ -149,25 +156,38 @@ const BUS_EVENT_TO_WS = [
     { event: EVENTS.MARKET.CONNECTION_LOST, type: WS_EVENT_TYPES.MARKET_LOST, category: "market" },
     { event: EVENTS.ORDER.CREATE, type: WS_EVENT_TYPES.ORDER_CREATED, category: "execution" },
     { event: EVENTS.ORDER.FILLED, type: WS_EVENT_TYPES.ORDER_FILLED, category: "execution" },
+    { event: EVENTS.ORDER.REJECTED, type: WS_EVENT_TYPES.ORDER_REJECTED, category: "execution" },
     { event: EVENTS.ORDER.CANCELLED, type: WS_EVENT_TYPES.ORDER_CANCELLED, category: "execution" },
     { event: EVENTS.ORDER.UPDATE, type: WS_EVENT_TYPES.ORDER_UPDATED, category: "execution" },
     { event: EVENTS.POSITION.UPDATED, type: WS_EVENT_TYPES.POSITION_UPDATED, category: "execution" },
     { event: EVENTS.POSITION.PORTFOLIO_UPDATE, type: WS_EVENT_TYPES.PORTFOLIO_UPDATED, category: "execution" },
     { event: EVENTS.STRATEGY.SIGNAL, type: WS_EVENT_TYPES.STRATEGY_SIGNAL, category: "strategy" },
-    { event: EVENTS.SYSTEM.STRATEGY_LOADED, type: WS_EVENT_TYPES.STRATEGY_LOADED, category: "system" },
-    { event: EVENTS.SYSTEM.STRATEGY_UNLOADED, type: WS_EVENT_TYPES.STRATEGY_UNLOADED, category: "system" },
-    { event: EVENTS.SYSTEM.STRATEGY_START, type: WS_EVENT_TYPES.STRATEGY_START, category: "system" },
-    { event: EVENTS.SYSTEM.STRATEGY_STOP, type: WS_EVENT_TYPES.STRATEGY_STOP, category: "system" },
-    { event: EVENTS.SYSTEM.STATE_CHANGED, type: WS_EVENT_TYPES.STRATEGY_STATE, category: "system" },
+    { event: EVENTS.STRATEGY.SIGNAL_EXECUTED, type: WS_EVENT_TYPES.STRATEGY_SIGNAL_EXECUTED, category: "strategy" },
+    { event: EVENTS.SYSTEM.STRATEGY_LOADED, type: WS_EVENT_TYPES.STRATEGY_LOADED, category: "strategy" },
+    { event: EVENTS.RUNTIME.STOPPED, type: WS_EVENT_TYPES.RUNTIME_STOPPED, category: "runtime" },
+    { event: EVENTS.RUNTIME.FAILED, type: WS_EVENT_TYPES.RUNTIME_FAILED, category: "runtime" },
+
+    { event: EVENTS.SYSTEM.STRATEGY_UNLOADED, type: WS_EVENT_TYPES.STRATEGY_UNLOADED, category: "strategy" },
+
+    { event: EVENTS.SYSTEM.STRATEGY_START, type: WS_EVENT_TYPES.STRATEGY_START, category: "strategy" },
+
+    { event: EVENTS.SYSTEM.STRATEGY_STOP, type: WS_EVENT_TYPES.STRATEGY_STOP, category: "strategy" },
+
+    { event: EVENTS.SYSTEM.STATE_CHANGED, type: WS_EVENT_TYPES.STRATEGY_STATE, category: "strategy" },
+
     { event: EVENTS.SYSTEM.WORKER_STATE, type: WS_EVENT_TYPES.WORKER_STATE, category: "system" },
     { event: EVENTS.SYSTEM.JOB_PROGRESS, type: WS_EVENT_TYPES.BACKTEST_PROGRESS, category: "execution" },
     { event: EVENTS.SYSTEM.ERROR, type: WS_EVENT_TYPES.SYSTEM_ERROR, category: "system" },
     { event: EVENTS.SYSTEM.LOG, type: WS_EVENT_TYPES.SYSTEM_LOG, category: "system" },
     { event: EVENTS.SYSTEM.SETTINGS_UPDATED, type: WS_EVENT_TYPES.PARAM_UPDATE, category: "system" },
+    { event: EVENTS.SYSTEM.CONFIG_REFRESH, type: WS_EVENT_TYPES.CONFIG_UPDATE, category: "system" },
     { event: EVENTS.STRATEGY.PARAMS_UPDATED, type: WS_EVENT_TYPES.STRATEGY_PARAMS_UPDATED, category: "strategy" },
     { event: EVENTS.STRATEGY.METRICS_TICK, type: WS_EVENT_TYPES.STRATEGY_METRICS_TICK, category: "strategy" },
     { event: EVENTS.STRATEGY.PLOT_UPDATE, type: WS_EVENT_TYPES.STRATEGY_PLOT_UPDATE, category: "strategy" },
     { event: EVENTS.RUNTIME.MEMORY_WARNING, type: WS_EVENT_TYPES.RUNTIME_MEMORY_WARNING, category: "runtime" },
+    { event: EVENTS.BACKTEST.UPLOAD_CREATED, type: WS_EVENT_TYPES.BACKTEST_UPLOAD_CREATED, category: "execution" },
+    { event: EVENTS.BACKTEST.UPLOAD_DELETED, type: WS_EVENT_TYPES.BACKTEST_UPLOAD_DELETED, category: "execution" },
+    { event: EVENTS.BACKTEST.UPLOAD_ARCHIVED, type: WS_EVENT_TYPES.BACKTEST_UPLOAD_ARCHIVED, category: "execution" },
     { event: EVENTS.MT5.CONNECTED, type: WS_EVENT_TYPES.MT5_CONNECTED, category: "mt5" },
     { event: EVENTS.MT5.DISCONNECTED, type: WS_EVENT_TYPES.MT5_DISCONNECTED, category: "mt5" },
     { event: EVENTS.MT5.AUTHORIZED, type: WS_EVENT_TYPES.MT5_AUTHORIZED, category: "mt5" },
@@ -217,8 +237,6 @@ const RISK_DEFAULTS = {
 // ────────────────────────────────────────────────
 
 const NETWORK_TUNING = {
-    MT5_HOST: "127.0.0.1",
-    MT5_PORT: 8082,
     REST_REQUEST_TIMEOUT_MS: 4000,
     LIVE_CONNECTOR_TIMEOUT_MS: 3000
 };
@@ -313,7 +331,6 @@ const BACKTEST = {
 
 module.exports = Object.freeze({
     MODES,
-    BRIDGE_INTEGRATIONS,
     INTENTS,
     SIDES,
     EVENTS,

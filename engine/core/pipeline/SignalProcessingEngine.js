@@ -51,16 +51,26 @@ class SignalProcessingEngine {
             return null;
         }
 
-        const currentPosition = brokerInstance.getPositionSnapshot(intent.symbol);
+        const positionSnapshot = brokerInstance.getPositionSnapshot(intent.symbol) || {};
+        const currentPosition = Object.values(positionSnapshot.positions || {})[0] || null;
+        const normalizeSide = (side) => {
+            const value = String(side || "").toLowerCase();
+            if (value === "buy") return "long";
+            if (value === "sell") return "short";
+            return value;
+        };
 
-        if (intent.intent === "EXIT" && currentPosition.side === "FLAT") {
+        if (intent.intent === "EXIT" && !currentPosition) {
             return null;
         }
 
-        if (intent.intent === "ENTER" && currentPosition.side === intent.side) {
-            if (!intent.allowScaling) {
-                return null;
-            }
+        if (
+            intent.intent === "ENTER" &&
+            currentPosition &&
+            normalizeSide(currentPosition.side) === normalizeSide(intent.side) &&
+            !intent.allowScaling
+        ) {
+            return null;
         }
 
         return { accepted: true, signal: intent };

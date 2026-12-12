@@ -194,6 +194,10 @@ class BacktestDriver extends BaseBroker {
         const slipBps = Number(this.config?.slippageBps ?? 0);
         const halfSpread = Number(this.config?.spread ?? 0) / 2;
         const slipAdj = rawPrice * (slipBps / 10000);
+        // Opt-in contract behavior for the package execution path. The legacy
+        // manager never sends a partial quantity, so leaving this off keeps the
+        // historical whole-position delete intact.
+        const preservePartial = this.config?.partialExits === true;
 
         if (intent.intent === "ENTER") {
             const qty = Number(intent.quantity) || 0;
@@ -230,7 +234,11 @@ class BacktestDriver extends BaseBroker {
             if (!pos) return null;
 
             const side = String(pos.side || "long").toLowerCase();
-            const qtyToClose = Number(intent.quantity) || pos.quantity;
+            const requested = Number(intent.quantity) || pos.quantity;
+            const qtyToClose = preservePartial
+                ? Math.min(requested, Number(pos.quantity))
+                : requested;
+            if (qtyToClose <= 0) return null;
             const fillPrice = side === "long"
                 ? rawPrice - halfSpread - slipAdj
                 : rawPrice + halfSpread + slipAdj;
@@ -244,16 +252,33 @@ class BacktestDriver extends BaseBroker {
 
             this.balance += (pos.entryPrice * qtyToClose) + pnl - commission;
 
+            const entryCommission = Number(pos.commissionPaid ?? 0);
+            const isFullClose = qtyToClose >= Number(pos.quantity);
+            // Allocate the original entry commission pro-rata so partial exits
+            // do not charge the whole entry fee to the first close.
+            const entryCommissionClosed = preservePartial && !isFullClose
+                ? entryCommission * (qtyToClose / Number(pos.quantity))
+                : entryCommission;
+
             const exitRecord = {
                 type: "FILL_EXIT",
                 symbol,
                 quantity: qtyToClose,
                 price: fillPrice,
                 pnl,
-                timestamp: marketData.time || Date.now()
+                timestamp: marketData.time || Date.now(),
+                remaining: preservePartial ? Number(pos.quantity) - qtyToClose : 0
             };
 
-            this.positions.delete(symbol);
+            if (preservePartial && !isFullClose) {
+                this.positions.set(symbol, {
+                    ...pos,
+                    quantity: Number(pos.quantity) - qtyToClose,
+                    commissionPaid: entryCommission - entryCommissionClosed
+                });
+            } else {
+                this.positions.delete(symbol);
+            }
 
             this._metrics.recordTrade({
                 entryTime: pos.timestamp,
@@ -262,12 +287,12 @@ class BacktestDriver extends BaseBroker {
                 entryPrice: pos.entryPrice,
                 exitPrice: fillPrice,
                 quantity: qtyToClose,
-                profit: pnl - (pos.commissionPaid ?? 0) - commission,
+                profit: pnl - entryCommissionClosed - commission,
                 profitPct: pos.entryPrice > 0
                     ? (pnl / (pos.entryPrice * qtyToClose)) * 100
                     : 0,
                 symbol,
-                commissionPaid: (pos.commissionPaid ?? 0) + commission
+                commissionPaid: entryCommissionClosed + commission
             });
 
             return exitRecord;

@@ -1,0 +1,196 @@
+"use strict";
+
+const RuntimeDesiredStateRepository = require("../services/runtimeDesiredStateRepository");
+
+function buildDb({ configured = true, queryImpl } = {}) {
+    return {
+        hasDbConfig: jest.fn(() => configured),
+        query: jest.fn(queryImpl || (async () => ({ rows: [], rowCount: 1 })))
+    };
+}
+
+const runtime = {
+    runtimeId: "user::strategy::EURUSD::PAPER::ACCOUNT::acct",
+    strategyName: "strategy",
+    userId: "user",
+    accountId: "acct",
+    symbol: "EURUSD",
+    mode: "PAPER",
+    params: { period: 14 }
+};
+
+describe("RuntimeDesiredStateRepository", () => {
+    test("persists selected connection ID and pinned settings version without credentials", async () => {
+        const db = buildDb();
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await repository.save({
+            ...runtime,
+            dataConnectionId: "conn-1",
+            dataConnectionSettingsVersion: 9
+        });
+
+        const [sql, values] = db.query.mock.calls[0];
+        expect(sql).toContain("data_connection_id");
+        expect(sql).toContain("data_connection_settings_version");
+        expect(sql).toContain("data_connection_mode = 'PINNED'");
+        expect(values).toEqual([
+            runtime.runtimeId, "user", "acct", "strategy", "EURUSD", "PAPER",
+            JSON.stringify({ period: 14 }), "conn-1", 9
+        ]);
+        expect(JSON.stringify(values)).not.toMatch(/apiKey|token|secret/i);
+    });
+
+    test("rejects selected-connection persistence when the database is unavailable", async () => {
+        const db = buildDb({ configured: false });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.save({
+            ...runtime,
+            dataConnectionId: "conn-1",
+            dataConnectionSettingsVersion: 9
+        })).rejects.toMatchObject({ code: "RUNTIME_PERSISTENCE_REQUIRED" });
+        expect(db.query).not.toHaveBeenCalled();
+    });
+
+    test("records an explicit LEGACY mode when no provider connection is selected", async () => {
+        const db = buildDb();
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await repository.save(runtime);
+
+        const [sql, values] = db.query.mock.calls[0];
+        expect(sql).toContain("data_connection_mode = 'LEGACY'");
+        expect(sql).toContain("data_connection_id = NULL");
+        expect(values).toHaveLength(7);
+    });
+
+    test("falls back to the pre-036 legacy SQL only when the new columns are absent", async () => {
+        let attempts = 0;
+        const db = buildDb({
+            queryImpl: async () => {
+                attempts += 1;
+                if (attempts === 1) {
+                    const error = new Error('column "data_connection_mode" does not exist');
+                    error.code = "42703";
+                    throw error;
+                }
+                return { rows: [], rowCount: 1 };
+            }
+        });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await repository.save(runtime);
+
+        expect(db.query).toHaveBeenCalledTimes(2);
+        expect(db.query.mock.calls[0][0]).toContain("data_connection_mode");
+        expect(db.query.mock.calls[1][0]).not.toContain("data_connection_id");
+    });
+
+    test("requires a valid pinned settings version for explicit connections", async () => {
+        const db = buildDb();
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.save({
+            ...runtime,
+            dataConnectionId: "conn-1",
+            dataConnectionSettingsVersion: null
+        })).rejects.toMatchObject({ code: "DATA_CONNECTION_SETTINGS_VERSION_REQUIRED" });
+        expect(db.query).not.toHaveBeenCalled();
+    });
+
+    test("turns a missing migration column into an explicit fail-closed error", async () => {
+        const db = buildDb({
+            queryImpl: async () => {
+                const error = new Error('column "data_connection_id" does not exist');
+                error.code = "42703";
+                throw error;
+            }
+        });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.save({
+            ...runtime,
+            dataConnectionId: "conn-1",
+            dataConnectionSettingsVersion: 9
+        })).rejects.toMatchObject({ code: "RUNTIME_CONNECTION_PERSISTENCE_SCHEMA_REQUIRED" });
+    });
+
+    test("reads active runtime connection metadata compatibly before the new columns exist", async () => {
+        const db = buildDb({
+            queryImpl: async () => ({
+                rows: [{
+                    runtime_id: runtime.runtimeId,
+                    data_connection_id: "conn-1",
+                    data_connection_settings_version: "9",
+                    data_connection_mode: "PINNED"
+                }]
+            })
+        });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        const rows = await repository.listActive();
+
+        expect(db.query.mock.calls[0][0]).toContain("to_jsonb(runtime_row)");
+        expect(rows[0]).toMatchObject({
+            data_connection_id: "conn-1",
+            data_connection_settings_version: 9,
+            data_connection_mode: "PINNED"
+        });
+    });
+
+    test("keeps legacy runtime rows explicitly unbound", async () => {
+        const db = buildDb({
+            queryImpl: async () => ({ rows: [{ runtime_id: runtime.runtimeId }] })
+        });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        const rows = await repository.listActive();
+
+        expect(rows[0].data_connection_id).toBeNull();
+        expect(rows[0].data_connection_settings_version).toBeNull();
+        expect(rows[0].data_connection_mode).toBeNull();
+    });
+
+    test("marks the desired runtime state stopped", async () => {
+        const db = buildDb();
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await repository.markStopped(runtime.runtimeId);
+
+        expect(db.query).toHaveBeenCalledWith(
+            expect.stringContaining("actual_state = 'STOPPED'"),
+            [runtime.runtimeId]
+        );
+    });
+
+    test.each(["UNRESOLVED", "LEGACY"])("reconciles only active %s rows", async (mode) => {
+        const db = buildDb({ queryImpl: async () => ({ rowCount: 1 }) });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.markUnpinnedActiveStopped(runtime.runtimeId, mode)).resolves.toBe(true);
+
+        const [sql, values] = db.query.mock.calls[0];
+        expect(sql).toContain("actual_state = 'STOPPED'");
+        expect(sql).toContain("actual_state = 'ACTIVE'");
+        expect(sql).toContain("data_connection_mode = $2");
+        expect(values).toEqual([runtime.runtimeId, mode]);
+    });
+
+    test("does not reconcile pinned or unknown modes", async () => {
+        const db = buildDb();
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.markUnpinnedActiveStopped(runtime.runtimeId, "PINNED"))
+            .rejects.toThrow("Only UNRESOLVED or LEGACY runtime rows can be reconciled");
+        expect(db.query).not.toHaveBeenCalled();
+    });
+
+    test("reports when an unpinned row was already changed", async () => {
+        const db = buildDb({ queryImpl: async () => ({ rowCount: 0 }) });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.markUnpinnedActiveStopped(runtime.runtimeId, "UNRESOLVED"))
+            .resolves.toBe(false);
+    });
+});

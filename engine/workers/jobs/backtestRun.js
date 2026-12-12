@@ -4,13 +4,23 @@ const db = require("@core/services/postgres");
 const logger = require("@utils/logger");
 const { bindSymbol, rescopeStrategy } = require("@core/core/runtime/SymbolBinder");
 const { resolveParams, ParamResolutionError } = require("corex-strategy-engine");
+const { sha256Hex } = require("@core/adapters/backtest/packageStrategyPort");
 const log = logger.createModuleLogger("JOB:backtestRun");
 
+/**
+ * Queue/worker bootstrap only.
+ *
+ * Strategy loading/compilation remains engine infrastructure (database,
+ * module loader, parameter resolution, symbol binding). Simulation, execution,
+ * accounting, lifecycle and reporting are delegated to the single package
+ * composition root.
+ */
 module.exports = {
     type: "backtest.run",
 
     async run(job, ctx) {
-        const backtestManager = require("@core/backtestManager");
+        const { runEngineBacktest } = require("@core/services/backtestRunner");
+        let dataProvider = null;
 
         const payload = job?.payload || {};
         const userId = job.userId || payload.userId;
@@ -24,7 +34,7 @@ module.exports = {
             await ctx.emitProgress({ stage: "LOADING", message: `Loading strategy ${strategyId}...`, pct: 5 });
 
             const { rows } = await db.query(
-                "SELECT script_body, runtime_params FROM strategies WHERE name = $1 LIMIT 1",
+                "SELECT name, script_body, script_hash, runtime_params FROM strategies WHERE name = $1 LIMIT 1",
                 [strategyId]
             );
             const record = rows[0];
@@ -33,10 +43,19 @@ module.exports = {
                 throw new Error(`STRATEGY_NOT_FOUND: ${strategyId}`);
             }
 
+            // Pin the exact source before compiling. The composition root passes
+            // this hash into the package spec; the strategy port re-checks the
+            // instantiated source against it.
+            const sourceHash = sha256Hex(record.script_body);
+            const storedHash = String(record.script_hash || "").trim().toLowerCase();
+            if (storedHash && storedHash !== sourceHash) {
+                throw new Error(`STRATEGY_PIN_MISMATCH: stored source hash does not match the loaded script for ${strategyId}`);
+            }
+
             await ctx.emitProgress({ stage: "COMPILING", message: "Compiling source code...", pct: 15 });
             const loaderFacade = require("@core/core/loader/StrategyLoader");
             const instance = await loaderFacade.instantiateFromSource(record.script_body, strategyId);
-            
+
             if (!instance) {
                 throw new Error(`COMPILE_FAILED: unable to instantiate ${strategyId}`);
             }
@@ -58,8 +77,9 @@ module.exports = {
 
             const options = {
                 ...(payload.options || {}),
+                strategyId,
                 userId,
-                onProgress: (evt) => ctx.emitProgress(evt).catch(() => {}),
+                signal: ctx.signal,
                 shouldAbort: () => ctx.isAbortRequested()
             };
 
@@ -79,7 +99,44 @@ module.exports = {
             // formats it for the upstream source.
             options.symbol = binding.canonical;
 
-            const report = await backtestManager.run(instance, options);
+            // Resolve the exact account-owned provider revision only when the
+            // enqueue request carried a secret-free pin. Never fall back to the
+            // process-wide provider if this resolution or construction fails.
+            if (options.providerPin) {
+                const ConnectionRuntimeResolver = require("@core/services/connectionRuntimeResolver");
+                const { resolvePinnedProvider } = require("../../adapters/backtest/backtestSelection");
+                const { providerPluginRegistry } = require("@data");
+                const pin = options.providerPin;
+                const resolved = await resolvePinnedProvider({
+                    resolver: new ConnectionRuntimeResolver(),
+                    pin
+                });
+                const descriptor = providerPluginRegistry.getDescriptor(pin.providerId);
+                if (!descriptor?.capabilities?.historical?.supported) {
+                    throw new Error("BACKTEST_PROVIDER_HISTORY_UNSUPPORTED");
+                }
+                dataProvider = await providerPluginRegistry.create(pin.providerId, {
+                    ...resolved.snapshot.config,
+                    ...resolved.credentials,
+                    sourceId: `backtest:${String(job.id || payload.clientJobId || "job")}`
+                });
+                await dataProvider.connect();
+                options.dataProvider = dataProvider;
+                options.providerId = pin.providerId;
+                options.dataConnectionId = pin.connectionId;
+                options.dataConnectionSettingsVersion = pin.settingsVersion;
+                options.providerSettingsHash = pin.settingsHash;
+            }
+
+            const { report } = await runEngineBacktest({
+                instance,
+                options,
+                datasetRef: payload.datasetRef || options.datasetRef || null,
+                sourceHash,
+                strategyName: instance.name || record.name || strategyId,
+                strategyVersion: instance.version || instance.versionTag || null,
+                onProgress: (evt) => ctx.emitProgress(evt).catch(() => {})
+            });
 
             return {
                 report: {
@@ -95,6 +152,11 @@ module.exports = {
             log.error(`Backtest job failed: ${err.message}`, { strategyId, userId });
             await ctx.emitProgress({ stage: "FAILED", message: err.message, pct: 100 }).catch(() => {});
             throw err;
+        } finally {
+            if (dataProvider && typeof dataProvider.cleanup === "function") {
+                try { await dataProvider.cleanup(); }
+                catch (cleanupError) { log.warn(`Provider cleanup failed after backtest: ${cleanupError.message}`); }
+            }
         }
     }
 };

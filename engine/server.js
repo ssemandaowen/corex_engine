@@ -7,15 +7,14 @@ const cors = require("cors");
 const logger = require("@utils/logger");
 const configService = require("@core/services/configService");
 const pgStore = require("@core/services/pgStore");
-const { verifyToken } = require("@core/services/authService");
+const wsTicketService = require("@core/services/wsTicketService");
+const { createWsUpgradeAuthenticator } = require("@core/services/wsUpgradeAuthenticator");
 
 // 1. Core Domain Routes
 const strategyRoutes = require("@core/routes/strategyController");
 const executionRoutes = require("@core/routes/executionController");
 const backtestRoutes = require("@core/routes/backtestController");
 const systemRoutes = require("@core/routes/systemController");
-const bridgeRoutes = require("@core/routes/bridgeController");
-const mt5Routes = require("@core/routes/mt5Controller");
 const authRoutes = require("@core/routes/authController");
 const authGuard = require("@core/middleware/authGuard");
 const rateLimit = require("@core/middleware/rateLimit");
@@ -25,7 +24,8 @@ const dataRoutes     = require("@core/routes/dataController");
 
 // 2. Services
 const broadcaster = require("@core/services/broadcaster");
-const { mt5Bridge } = require("corex-broker-contract");
+const accountingExecutionService = require("@core/services/accountingExecutionService");
+const { RuntimeBrokerFactory } = require("corex-broker-contract");
 
 const app = express();
 const server = http.createServer(app);
@@ -66,8 +66,6 @@ function registerRoutes() {
     app.use("/api/run", authGuard, userLimiter, executionRoutes);
     app.use("/api/backtest", authGuard, userLimiter, backtestRoutes);
     app.use("/api/system", authGuard, userLimiter, systemRoutes);
-    app.use("/api/bridge", bridgeRoutes);
-    app.use("/api/mt5", mt5Routes);
     app.use("/api/settings", authGuard, userLimiter, settingsRoutes);
     app.use("/api/accounts", authGuard, userLimiter, accountConnectorRouter);
     app.use("/api/data",     authGuard, userLimiter, dataRoutes);
@@ -89,20 +87,12 @@ function start() {
         if (server.listening) return resolve(server);
         applyRuntimeConfig();
         registerRoutes();
-        const authenticateUpgrade = async (request) => {
-            const url = new URL(request.url, `http://${request.headers.host}`);
-            const authHeader = String(request.headers.authorization || "");
-            const [scheme, token] = authHeader.split(" ");
-            const bearer = (scheme === "Bearer" && token) ? token : String(url.searchParams.get("token") || "").trim();
-            if (bearer) {
-                try {
-                    return verifyToken(bearer);
-                } catch {
-                    return null;
-                }
-            }
-            return null;
-        };
+        RuntimeBrokerFactory.setExecutionFillHandler(accountingExecutionService.handleFill);
+        accountingExecutionService.start();
+        const authenticateUpgrade = createWsUpgradeAuthenticator({
+            ticketService: wsTicketService,
+            validateToken: (token) => authGuard.validateTokenForWs(token),
+        });
 
         // Traffic controller for WebSocket upgrades
         server.on("upgrade", async (request, socket, head) => {
@@ -118,26 +108,6 @@ function start() {
                     });
                     return;
                 }
-                if (pathname === "/mt5") {
-                    if (!mt5Bridge.wss) return socket.destroy();
-                    const token = String(process.env.MT5_BRIDGE_TOKEN || "").trim();
-                    if (!token) {
-                        logger.warn("[MT5] Rejected upgrade on /mt5 — MT5_BRIDGE_TOKEN not configured");
-                        return socket.destroy();
-                    }
-                    
-                    const url = new URL(request.url, `http://${request.headers.host}`);
-                    const providedToken = url.searchParams.get("token");
-                    if (providedToken !== token) {
-                        logger.warn(`[MT5] Unauthorized WS upgrade attempt from ${request.socket.remoteAddress}`);
-                        return socket.destroy();
-                    }
-
-                    mt5Bridge.wss.handleUpgrade(request, socket, head, (ws) => {
-                        mt5Bridge.wss.emit("connection", ws, request);
-                    });
-                    return;
-                }
                 socket.destroy();
             } catch {
                 socket.destroy();
@@ -147,7 +117,6 @@ function start() {
         const port = getPort();
 
         broadcaster.initServer(server);
-        mt5Bridge.initServer(server);
 
         server.listen(port, () => {
             logger.info(`CoreX Hub READY on port ${port}`);
@@ -157,13 +126,12 @@ function start() {
     });
 }
 
-function stop() {
-    return new Promise((resolve) => {
-        if (!server.listening) return resolve();
-        broadcaster.stop();
-        mt5Bridge.stop();
-        server.close(() => resolve());
-    });
+async function stop() {
+    await accountingExecutionService.stop();
+    RuntimeBrokerFactory.setExecutionFillHandler(null);
+    if (!server.listening) return;
+    broadcaster.stop();
+    await new Promise((resolve) => server.close(() => resolve()));
 }
 
 module.exports = {

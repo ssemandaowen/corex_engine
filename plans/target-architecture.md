@@ -237,3 +237,16 @@ packages/corex-{name}/
 ## 10. Core Principle
 
 > **Understand the target before moving. Extract toward a clear architecture, not away from a messy monolith. Each package should own a complete, testable, replaceable business capability.**
+
+---
+
+## 11. Accounting Engine (Approved 2026-11-26)
+
+- Add `packages/corex-accounting/` as the pure accounting domain package with injected ports. It owns immutable double-entry journal rules, decimal-safe posting, idempotency contracts, position lots/cost basis, balance classifications and valuation/margin domain contracts.
+- Scope: LIVE, PAPER and BACKTEST; FX, Crypto and Equities; real-time multi-currency cash, equity, exposure, margin and PnL.
+- The journal is the financial source of truth. PostgreSQL persistence, transaction/locking strategy, migrations, event adapters, broker/paper/backtest adapters and reconciliation infrastructure remain outside the pure package.
+- `corex-portfolio` remains reporting/projection, `corex-accounts` remains account/connection ownership, `corex-broker-contract` remains execution contracts and `corex-backtest` remains simulation orchestration. None owns a competing ledger.
+- LIVE, PAPER and every BACKTEST run have isolated ledger books. Posted journals are immutable; corrections are linked reversal/adjustment postings. Decimal strings and asset-specific precision are required; floating-point values are not authoritative.
+- A0 repository discovery is required before migrations or source integration. Preserve legacy data and use an additive, evidence-led strangler migration; no frontend-driven server contracts or big-bang cutover.
+- Detailed authoritative contract: `plans/architecture/ACCOUNTING_ENGINE_ARCHITECTURE.md`. Locked decision and delivery sequence: `plans/decisions.md` entry dated 2026-11-26.
+

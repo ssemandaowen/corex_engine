@@ -46,17 +46,21 @@ interface BacktestJob {
 
 export default function BacktestSubTab() {
   const { showToast } = useToast();
-  const { strategies, backtestProgress } = useDataStore();
+  const { strategies, setStrategies, backtestProgress } = useDataStore();
   const handledJobRef = useRef<Set<string>>(new Set());
+  const fetchCompleteNotifiedRef = useRef<Set<string>>(new Set());
+  const pendingTransportParamsRef = useRef<Record<string, any> | null>(null);
 
   // Selected config states
   const [selectedStratId, setSelectedStratId] = useState('');
-  const [symbol, setSymbol] = useState('EURUSD');
-  const [interval, setIntervalVal] = useState('15m');
-  const [initialCapital, setInitialCapital] = useState(100000);
+  const [scriptLoadError, setScriptLoadError] = useState<string | null>(null);
+  const [symbol, setSymbol] = useState('EUR/USD');
+  const [interval, setIntervalVal] = useState('1m');
+  const [initialCapital, setInitialCapital] = useState(10000);
   const [dataSource, setDataSource] = useState<'ONLINE' | 'OFFLINE'>('ONLINE');
-  const [rangeMode, setRangeMode] = useState<'points' | 'dates'>('points');
   const [rangePoints, setRangePoints] = useState(1000);
+  const [includeTrades, setIncludeTrades] = useState(true);
+  const [settingsReady, setSettingsReady] = useState(false);
   const MAX_RANGE_POINTS = 5000; // mirrors backend MAX_BARS_LIMIT (Twelve Data single-request cap)
   
   // Custom Strategy-Specific Parameters (matrix)
@@ -79,7 +83,7 @@ export default function BacktestSubTab() {
 
   // Backtest processing state
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
-  const [progress, setProgress] = useState({ stage: 'LOADING', pct: 0, message: '' });
+  const [progress, setProgress] = useState<{ stage: string; pct: number; message: string; steps: Array<{ stage: string; message: string; pct: number | null; ts: number }> }>({ stage: 'LOADING', pct: 0, message: '', steps: [] });
   const [report, setReport] = useState<any | null>(null);
   
   // Server uploads & past backtests
@@ -96,6 +100,59 @@ export default function BacktestSubTab() {
   // Sync / Load default parameters on strategy change
   const selectedStrat = strategies.find(s => s.id === selectedStratId);
 
+  // Backtest Lab must be independently usable when opened before the Strategy
+  // Library or Workspace has populated the shared store.
+  useEffect(() => {
+    if (strategies.length > 0) {
+      setScriptLoadError(null);
+      return;
+    }
+    let cancelled = false;
+    strategiesApi.list()
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.success && Array.isArray(res.payload)) {
+          setStrategies(res.payload);
+          setScriptLoadError(res.payload.length ? null : 'No saved strategies were returned by the Strategy Library.');
+        } else {
+          setScriptLoadError(res?.message || res?.error || 'Strategy Library request failed.');
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setScriptLoadError(error?.response?.data?.message || error?.message || 'Could not load scripts. Check the database connection.');
+        console.error('Failed to load scripts for Backtest Lab', error);
+      });
+    return () => { cancelled = true; };
+  }, [strategies.length, setStrategies]);
+
+  // Server-owned defaults are authoritative; the view only maps the server's
+  // `timeframe` setting to the run endpoint's `interval` field.
+  useEffect(() => {
+    let cancelled = false;
+    const loadSettings = async () => {
+      try {
+        const res = await backtestApi.getSettings();
+        const settings = res?.success ? res.payload : null;
+        if (!cancelled && settings) {
+          if (settings.symbol) setSymbol(String(settings.symbol).toUpperCase());
+          if (settings.timeframe) setIntervalVal(String(settings.timeframe).toLowerCase());
+          if (Number.isFinite(Number(settings.initialCapital))) setInitialCapital(Number(settings.initialCapital));
+          if (Number.isFinite(Number(settings.rangePoints))) {
+            setRangePoints(Math.max(1, Math.min(MAX_RANGE_POINTS, Number(settings.rangePoints))));
+          }
+          if (typeof settings.includeTrades === 'boolean') setIncludeTrades(settings.includeTrades);
+        }
+      } catch (error) {
+        console.warn('Backtest settings could not be loaded; using local defaults.', error);
+      } finally {
+        if (!cancelled) setSettingsReady(true);
+      }
+    };
+    loadSettings();
+    return () => { cancelled = true; };
+  }, []);
+
   useEffect(() => {
     if (strategies.length > 0 && !selectedStratId) {
       setSelectedStratId(strategies[0].id);
@@ -104,16 +161,22 @@ export default function BacktestSubTab() {
   }, [strategies]);
 
   useEffect(() => {
+    if (settingsReady && selectedStrat?.symbols?.length) {
+      const declared = selectedStrat.symbols.map((value: string) => String(value).toUpperCase());
+      if (!declared.includes(String(symbol).toUpperCase())) setSymbol(declared[0]);
+    }
     if (selectedStrat && selectedStrat.schema) {
       const defaults: Record<string, any> = {};
       Object.entries(selectedStrat.schema).forEach(([key, config]: [string, any]) => {
         defaults[key] = config.default !== undefined ? config.default : '';
       });
-      setCustomParams(defaults);
+      setCustomParams({ ...defaults, ...(pendingTransportParamsRef.current || {}) });
+      pendingTransportParamsRef.current = null;
     } else {
-      setCustomParams({});
+      setCustomParams(pendingTransportParamsRef.current || {});
+      pendingTransportParamsRef.current = null;
     }
-  }, [selectedStratId]);
+  }, [selectedStratId, strategies, settingsReady, symbol]);
 
   // Read Transported Parameters from Workspace Control
   useEffect(() => {
@@ -130,7 +193,8 @@ export default function BacktestSubTab() {
           if (transportSymbol) {
             setSymbol(transportSymbol);
           }
-          if (transportParams) {
+          if (transportParams && typeof transportParams === 'object' && !Array.isArray(transportParams)) {
+            pendingTransportParamsRef.current = transportParams;
             setCustomParams(transportParams);
           }
           // Remove from local storage to prevent duplicate alerts
@@ -170,8 +234,15 @@ export default function BacktestSubTab() {
       showToast('Please select a strategy assembly to test', 'warning');
       return;
     }
+    if (!settingsReady) {
+      showToast('Backtest settings are still loading from the server.', 'warning');
+      return;
+    }
 
     const isOffline = dataSource === 'OFFLINE';
+    const strategyParams = Object.fromEntries(
+      Object.keys(selectedStrat?.schema || {}).map((key) => [key, customParams[key]])
+    );
     if (isOffline && !selectedUploadId) {
       showToast('Offline mode needs a CSV dataset. Upload a file or pick an existing one.', 'warning');
       setActiveAccordion('data');
@@ -179,20 +250,21 @@ export default function BacktestSubTab() {
     }
 
     setReport(null);
-    setProgress({ stage: 'LOADING', pct: 0, message: 'Registering job in queue...' });
+    setProgress({ stage: 'LOADING', pct: 0, message: 'Registering job in queue...', steps: [] });
 
     // Auto collapse registry menu upward on mobile when backtest starts so user can see progress!
     setIsRegistryCollapsed(true);
 
     try {
-      const res = await backtestApi.run(selectedStratId, {
-        symbol,
+      const request = {
+        symbol: symbol.trim().toUpperCase(),
         interval,
         initialCapital,
         dataSource,
-        uploadId: isOffline ? selectedUploadId : undefined,
-        rangeMode,
+        uploadId: isOffline ? selectedUploadId || undefined : undefined,
+        rangeMode: 'points' as const,
         rangePoints,
+        includeTrades,
         stopLossPct: stopLoss,
         takeProfitPct: takeProfit,
         trailingStopLossPct: trailingStop,
@@ -200,18 +272,39 @@ export default function BacktestSubTab() {
         slippageBps: slippage,
         spread,
         barBudgetMs: 100,
+        barBudgetStrikes: 5,
         batchSize: 500,
-        params: customParams
-      });
+        params: strategyParams
+      };
+
+      // Persist user preferences separately from the execution request. These
+      // settings contain no provider credentials or other secrets.
+      await backtestApi.updateSettings({
+        symbol: request.symbol,
+        timeframe: request.interval,
+        initialCapital: request.initialCapital,
+        rangePoints: request.rangePoints,
+        includeTrades: request.includeTrades
+      }).catch((error) => console.warn('Backtest settings were not persisted.', error));
+
+      const res = await backtestApi.run(selectedStratId, request);
 
       if (res.success) {
         const { jobId } = res.payload;
         setActiveJobId(jobId);
         handledJobRef.current.delete(jobId);
+        fetchCompleteNotifiedRef.current.delete(jobId);
         showToast('Backtest job started on container worker', 'success');
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setActiveJobId(null);
+      setProgress({
+        stage: 'FAILED',
+        pct: 0,
+        message: e?.response?.data?.message || e?.message || 'Could not submit the backtest job.',
+        steps: [],
+      });
       showToast('Error allocating container thread', 'error');
     }
   };
@@ -225,10 +318,19 @@ export default function BacktestSubTab() {
       stage: jobProgress.stage || 'RUNNING',
       pct: jobProgress.pct || 0,
       message: jobProgress.message || '',
+      steps: Array.isArray(jobProgress.steps) ? jobProgress.steps : [],
     });
 
+    const fetchCompleted = (jobProgress.steps || []).some((step: any) =>
+      String(step.stage || '').toUpperCase() === 'FETCH_COMPLETE'
+    );
+    if (fetchCompleted && !fetchCompleteNotifiedRef.current.has(activeJobId)) {
+      fetchCompleteNotifiedRef.current.add(activeJobId);
+      showToast('Historical candles received. Validating the dataset and preparing the simulation.', 'success');
+    }
+
     if (
-      (jobProgress.status === 'DONE' || jobProgress.pct === 100) &&
+      ['DONE', 'SUCCEEDED', 'COMPLETED'].includes(String(jobProgress.status || '').toUpperCase()) &&
       !handledJobRef.current.has(activeJobId)
     ) {
       handledJobRef.current.add(activeJobId);
@@ -237,7 +339,7 @@ export default function BacktestSubTab() {
       // the real report id in resultMeta.id. Fall back to jobId only if absent.
       fetchReport(jobProgress.reportId || activeJobId);
     } else if (
-      (jobProgress.status === 'ERROR' || jobProgress.status === 'CANCELLED') &&
+      (['ERROR', 'FAILED', 'CANCELLED', 'NOT_FOUND'].includes(String(jobProgress.status || '').toUpperCase())) &&
       !handledJobRef.current.has(activeJobId)
     ) {
       handledJobRef.current.add(activeJobId);
@@ -246,77 +348,31 @@ export default function BacktestSubTab() {
         stage: 'FAILED',
         pct: jobProgress.pct || 0,
         message: jobProgress.error || 'Backtest execution aborted or encountered a runtime error.',
+        steps: Array.isArray(jobProgress.steps) ? jobProgress.steps : [],
       });
       showToast(`Backtest job finished with status: ${jobProgress.status}`, 'error');
     }
   }, [activeJobId, backtestProgress]);
 
-  // REST progress polling FALLBACK. The loader is driven primarily by WS
-  // BACKTEST_PROGRESS events, but if the socket drops, the tab unmounts, or the
-  // worker is delayed, we must still resolve the loader instead of spinning
-  // forever. Polls GET /api/backtest/progress/:jobId and reconciles the same
-  // completion/error logic. Also clears the loader if the job can't be found
-  // (e.g. DB queue not configured) so the user gets a real error, not a
-  // permanent spinner.
+  // Backtest progress and completion are delivered by BACKTEST_PROGRESS over
+  // the authenticated WebSocket. This one-shot watchdog is not a poll: it only
+  // prevents an abandoned loader if the worker/socket never reports completion.
   useEffect(() => {
     if (!activeJobId) return;
-    let cancelled = false;
-
-    const finish = (stage: string, pct: number, message: string) => {
+    const timeout = window.setTimeout(() => {
       if (handledJobRef.current.has(activeJobId)) return;
       handledJobRef.current.add(activeJobId);
       setActiveJobId(null);
-      setProgress({ stage, pct, message });
-    };
-
-    const poll = async () => {
-      if (cancelled) return;
-      try {
-        const res = await backtestApi.getProgress(activeJobId);
-        if (cancelled) return;
-        if (res && res.success && res.payload) {
-          const p = res.payload;
-          const status = String(p.status || '').toUpperCase();
-          const pct = typeof p.pct === 'number' ? p.pct
-            : (typeof p.progress?.pct === 'number' ? p.progress.pct : 0);
-          setProgress({
-            stage: p.currentStage || p.stage || 'RUNNING',
-            pct,
-            message: p.message || p.currentMessage || '',
-          });
-          if (status === 'DONE' || status === 'SUCCEEDED' || pct >= 100) {
-            finish('DONE', pct, p.message || 'Backtest complete');
-            fetchReport(p.resultMeta?.id || p.reportId || activeJobId);
-          } else if (status === 'ERROR' || status === 'CANCELLED' || status === 'FAILED') {
-            finish('FAILED', pct, p.error || p.message || 'Backtest execution failed.');
-            showToast(`Backtest job finished with status: ${status}`, 'error');
-          } else if (status === 'NOT_FOUND') {
-            finish('FAILED', 0, 'Backtest job not found on server. The job queue may be offline (check DATABASE_URL / PGHOST and that the worker process started).');
-            showToast('Backtest job not found — queue may be offline', 'error');
-          }
-        }
-      } catch (e) {
-        // Swallow transient poll errors; the interval keeps retrying.
-      }
-    };
-
-    poll();
-    const interval = setInterval(poll, 1500);
-    // Hard safety timeout: if nothing resolves in 5 minutes, free the loader.
-    const timeout = setTimeout(() => {
-      if (cancelled) return;
-      if (!handledJobRef.current.has(activeJobId)) {
-        finish('FAILED', 0, 'Backtest timed out waiting for progress from the server.');
-        showToast('Backtest timed out — no progress received', 'error');
-      }
+      setProgress({
+        stage: 'FAILED',
+        pct: 0,
+        message: 'Timed out waiting for the backtest worker event. Check the worker and WebSocket connection.',
+        steps: [],
+      });
+      showToast('Backtest timed out — no progress event received', 'error');
     }, 5 * 60 * 1000);
-
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-      clearTimeout(timeout);
-    };
-  }, [activeJobId]);
+    return () => window.clearTimeout(timeout);
+  }, [activeJobId, showToast]);
 
   const fetchReport = async (jobId: string) => {
     try {
@@ -326,11 +382,16 @@ export default function BacktestSubTab() {
         setActiveJobId(null);
         setSelectedPastJobId(jobId);
         fetchUploadsAndPast();
+        setProgress({ stage: 'DONE', pct: 100, message: 'Report loaded and ready.', steps: progress.steps });
         showToast('Report generated successfully', 'success');
+      } else {
+        setProgress({ stage: 'FAILED', pct: progress.pct, message: res.message || res.error || 'The completed job did not return a report.', steps: progress.steps });
+        showToast(res.message || 'The completed job did not return a report.', 'error');
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      showToast('Error compiling analytics report', 'error');
+      setProgress({ stage: 'FAILED', pct: progress.pct, message: e?.response?.data?.message || 'The completed report could not be retrieved.', steps: progress.steps });
+      showToast('Error retrieving the completed analytics report', 'error');
     }
   };
 
@@ -393,24 +454,45 @@ export default function BacktestSubTab() {
     if (file) await handleDatasetFile(file);
   };
 
-  // Format equity curve for recharts
-  const chartData = report ? report.equityCurve.map((c: any) => ({
-    date: new Date(c.time * 1000).toLocaleDateString(),
-    equity: c.equity,
-    drawdown: parseFloat(((c.equity - initialCapital) / initialCapital * 100).toFixed(2))
-  })) : [];
+  // Reports store epoch timestamps in milliseconds (the fallback is Date.now()).
+  // Some older reports contain seconds, so normalize both without multiplying
+  // millisecond timestamps a second time. Drawdown is peak-relative, not
+  // relative to the initial bankroll.
+  const reportEquityCurve = Array.isArray(report?.equityCurve) ? report.equityCurve : [];
+  const reportDrawdownCurve = Array.isArray(report?.analytics?.drawdownCurve)
+    ? report.analytics.drawdownCurve
+    : [];
+  let runningEquityPeak = 0;
+  const chartData = reportEquityCurve.map((point: any, index: number) => {
+    const rawTime = Number(point?.time);
+    const timeMs = Number.isFinite(rawTime) ? (rawTime > 0 && rawTime < 100000000000 ? rawTime * 1000 : rawTime) : NaN;
+    const equity = Number(point?.equity);
+    runningEquityPeak = Math.max(runningEquityPeak, Number.isFinite(equity) ? equity : 0);
+    const drawdownPoint = reportDrawdownCurve[index];
+    const fallbackDrawdown = runningEquityPeak > 0 ? ((equity / runningEquityPeak) - 1) * 100 : 0;
+    return {
+      timestamp: timeMs,
+      date: Number.isFinite(timeMs)
+        ? new Date(timeMs).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+        : `Point ${index + 1}`,
+      equity: Number.isFinite(equity) ? equity : 0,
+      drawdown: Number.isFinite(Number(drawdownPoint?.drawdown)) ? Number(drawdownPoint.drawdown) : fallbackDrawdown
+    };
+  });
 
-  // Trade Win/Loss Distribution data
-  const profitDistribution = report ? report.trades.slice(0, 15).map((t: any, i: number) => ({
-    name: `#${i+1}`,
-    PnL: t.profit
-  })) : [];
+  // The current chart is a per-trade P&L sequence, not a statistical histogram.
+  const reportTrades = Array.isArray(report?.trades) ? report.trades : [];
+  const recentTrades = reportTrades.slice(-15);
+  const profitDistribution = recentTrades.map((trade: any, index: number) => ({
+    name: `#${Math.max(1, reportTrades.length - recentTrades.length + index + 1)}`,
+    PnL: Number(trade?.profit ?? trade?.netProfit ?? 0)
+  }));
 
   // Paginated trades
-  const paginatedTrades = report ? report.trades.slice(
+  const paginatedTrades = reportTrades.slice(
     (currentPage - 1) * rowsPerPage,
     currentPage * rowsPerPage
-  ) : [];
+  );
 
   return (
     <div className="flex flex-col lg:flex-row h-full w-full overflow-y-auto lg:overflow-hidden select-none bg-[var(--ui-bg)]">
@@ -563,22 +645,34 @@ export default function BacktestSubTab() {
                   <select
                     value={selectedStratId}
                     onChange={(e) => setSelectedStratId(e.target.value)}
-                    className="w-full text-xs p-2 rounded border text-white focus:outline-none bg-[var(--ui-input-bg)] pr-8 cursor-pointer border-[var(--ui-border)]"
+                    disabled={strategies.length === 0}
+                    className="w-full text-xs p-2 rounded border text-white focus:outline-none bg-[var(--ui-input-bg)] pr-8 cursor-pointer border-[var(--ui-border)] disabled:opacity-60"
                   >
+                    {strategies.length === 0 && (
+                      <option value="">{scriptLoadError || 'Loading saved scripts…'}</option>
+                    )}
                     {strategies.map(s => (
                       <option key={s.id} value={s.id}>{s.name}</option>
                     ))}
                   </select>
+                  {scriptLoadError && (
+                    <p className="mt-1 text-[10px] text-amber-400">{scriptLoadError}</p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-[9px] uppercase tracking-wider font-bold text-[var(--ui-muted)] mb-1">Initial Bankroll</label>
                   <input 
                     type="number"
+                    min={1}
                     value={initialCapital}
-                    onChange={(e) => setInitialCapital(parseInt(e.target.value))}
+                    onChange={(e) => setInitialCapital(Math.max(1, Number(e.target.value) || 1))}
                     className="w-full text-xs p-2 rounded border text-white focus:outline-none bg-[var(--ui-input-bg)] border-[var(--ui-border)] font-mono"
                   />
                 </div>
+                <label className="flex items-center gap-2 text-[9px] uppercase tracking-wider font-bold text-[var(--ui-muted)] cursor-pointer">
+                  <input type="checkbox" checked={includeTrades} onChange={(e) => setIncludeTrades(e.target.checked)} />
+                  Include trade ledger in report
+                </label>
               </div>
             )}
           </div>
@@ -948,9 +1042,38 @@ export default function BacktestSubTab() {
               />
             </div>
 
-            <p className="text-[10px] font-mono text-[var(--ui-muted)] mt-2">
+            <p className="text-[10px] font-mono text-[var(--ui-muted)] mt-2 max-w-xl">
               {progress.message}
             </p>
+
+            {progress.steps.length > 0 && (
+              <div className="mt-4 w-full max-w-xl max-h-44 overflow-y-auto rounded-lg border border-[var(--ui-border)] bg-[var(--ui-panel)] p-3 text-left space-y-2">
+                {progress.steps.slice(-12).map((step, index) => (
+                  <div key={`${step.stage}-${step.ts}-${index}`} className="flex items-start gap-2">
+                    <CheckCircle2 size={11} className="mt-0.5 shrink-0 text-[var(--ui-positive)]" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[9px] font-bold uppercase tracking-wider text-[var(--ui-text)]">{step.stage.replace(/_/g, ' ')}</span>
+                        {step.pct !== null && <span className="text-[9px] font-mono text-[var(--ui-muted)]">{Math.round(step.pct)}%</span>}
+                      </div>
+                      <p className="text-[10px] text-[var(--ui-muted)] break-words">{step.message}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : progress.stage === 'FAILED' ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <AlertTriangle size={28} className="mb-3 text-[var(--ui-negative)]" />
+            <h3 className="text-sm font-black uppercase tracking-wider text-[var(--ui-text)]">Backtest did not complete</h3>
+            <p className="mt-2 max-w-xl text-xs text-[var(--ui-muted)]">{progress.message}</p>
+            <button
+              onClick={() => setProgress({ stage: 'IDLE', pct: 0, message: '', steps: [] })}
+              className="mt-4 rounded border border-[var(--ui-border)] px-3 py-2 text-[10px] font-bold uppercase text-[var(--ui-text)]"
+            >
+              Dismiss
+            </button>
           </div>
         ) : report ? (
           /* REPORT COMPLETED PANEL */
@@ -963,7 +1086,7 @@ export default function BacktestSubTab() {
                   Simulated Backtest Report
                 </h2>
                 <p className="text-[10px] text-[var(--ui-muted)] uppercase tracking-wider mt-1 leading-none font-semibold">
-                  Script: {report.meta?.strategyName || 'Core Strategy'} · Feed: {report.meta?.symbol || 'EURUSD'} {report.meta?.interval || '15m'}
+                  Script: {report.meta?.strategyName || 'Core Strategy'} · Feed: {report.meta?.symbol || symbol} {report.meta?.timeframe || report.meta?.interval || interval}
                 </p>
               </div>
 
@@ -1006,7 +1129,7 @@ export default function BacktestSubTab() {
               <div className="p-3 bg-[var(--ui-panel)] rounded-lg border border-[var(--ui-border)] flex flex-col justify-between">
                 <span className="text-[9px] uppercase font-black tracking-wider text-[var(--ui-muted)] mb-1 leading-none">Max Drawdown</span>
                 <span className="text-lg font-mono font-black mt-2 leading-none text-[var(--ui-negative)]">
-                  -{report.performance?.maxDrawdownPct || 0}%
+                  -{Number(report.performance?.maxDrawdownPercent ?? report.performance?.maxDrawdownPct ?? 0).toFixed(2)}%
                 </span>
               </div>
 
@@ -1033,7 +1156,7 @@ export default function BacktestSubTab() {
                 <span className="section-label">PORTFOLIO EQUITY VALUE CURVE</span>
               </div>
               <div className="h-[220px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                {chartData.length > 0 ? <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={chartData} margin={{ left: -10, top: 10, right: 10, bottom: 0 }}>
                     <defs>
                       <linearGradient id="colorEquity" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -1043,7 +1166,7 @@ export default function BacktestSubTab() {
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" opacity={0.3} />
                     <XAxis dataKey="date" stroke="#64748b" fontSize={10} tickLine={false} />
-                    <YAxis stroke="#64748b" fontSize={10} tickLine={false} domain={['dataMin - 1000', 'dataMax + 1000']} />
+                    <YAxis stroke="#64748b" fontSize={10} tickLine={false} domain={['auto', 'auto']} />
                     <Tooltip 
                       contentStyle={{ backgroundColor: 'var(--ui-panel-strong)', borderColor: 'var(--ui-border-strong)', color: 'var(--ui-text)' }} 
                       labelStyle={{ fontSize: '10px', fontWeight: 'bold' }}
@@ -1051,7 +1174,7 @@ export default function BacktestSubTab() {
                     />
                     <Area type="monotone" dataKey="equity" stroke="var(--ui-accent)" strokeWidth={2} fillOpacity={1} fill="url(#colorEquity)" />
                   </AreaChart>
-                </ResponsiveContainer>
+                </ResponsiveContainer> : <div className="h-full flex items-center justify-center text-xs text-[var(--ui-muted)] border border-dashed border-[var(--ui-border)] rounded-lg">No equity curve was included in this report.</div>}
               </div>
             </div>
 
@@ -1061,7 +1184,7 @@ export default function BacktestSubTab() {
                 <span className="section-label">DRAWDOWN EXPOSURE (%)</span>
               </div>
               <div className="h-[100px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                {chartData.length > 0 ? <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={chartData} margin={{ left: -10, top: 0, right: 10, bottom: 0 }}>
                     <defs>
                       <linearGradient id="colorDd" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -1071,35 +1194,41 @@ export default function BacktestSubTab() {
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" opacity={0.3} />
                     <XAxis dataKey="date" hide />
-                    <YAxis stroke="#64748b" fontSize={9} tickLine={false} domain={['-10', '0']} />
+                    <YAxis stroke="#64748b" fontSize={9} tickLine={false} domain={['dataMin', 0]} />
                     <Tooltip 
                       contentStyle={{ backgroundColor: 'var(--ui-panel-strong)', borderColor: 'var(--ui-border-strong)', color: 'var(--ui-text)' }} 
                       itemStyle={{ fontSize: '10px', fontFamily: 'var(--font-mono)' }}
                     />
                     <Area type="monotone" dataKey="drawdown" stroke="var(--ui-negative)" strokeWidth={1} fillOpacity={1} fill="url(#colorDd)" />
                   </AreaChart>
-                </ResponsiveContainer>
+                </ResponsiveContainer> : <div className="h-full flex items-center justify-center text-[10px] text-[var(--ui-muted)]">Drawdown data unavailable.</div>}
               </div>
             </div>
 
-            {/* HISTOGRAM AND SHARPE LINE */}
+            {/* TRADE P&L AND EXTENDED METRICS */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* Left: Trade Profit Histogram */}
               <div className="p-3 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-panel)]">
-                <span className="section-label block mb-3">Profit Distribution Histogram</span>
+                <span className="section-label block mb-3">Recent Trade P&amp;L</span>
                 <div className="h-[140px] w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={profitDistribution}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" opacity={0.3} />
-                      <XAxis dataKey="name" stroke="#64748b" fontSize={8} tickLine={false} />
-                      <YAxis stroke="#64748b" fontSize={9} tickLine={false} />
-                      <Tooltip 
-                        contentStyle={{ backgroundColor: 'var(--ui-panel-strong)', borderColor: 'var(--ui-border-strong)' }}
-                        itemStyle={{ fontSize: '10px', color: 'var(--ui-accent)' }}
-                      />
-                      <Bar dataKey="PnL" fill="var(--ui-accent)" radius={[2, 2, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  {profitDistribution.length > 0 ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={profitDistribution}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" opacity={0.3} />
+                        <XAxis dataKey="name" stroke="#64748b" fontSize={8} tickLine={false} />
+                        <YAxis stroke="#64748b" fontSize={9} tickLine={false} />
+                        <Tooltip
+                          contentStyle={{ backgroundColor: 'var(--ui-panel-strong)', borderColor: 'var(--ui-border-strong)' }}
+                          itemStyle={{ fontSize: '10px', color: 'var(--ui-accent)' }}
+                        />
+                        <Bar dataKey="PnL" fill="var(--ui-accent)" radius={[2, 2, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div className="h-full flex items-center justify-center text-center text-[10px] text-[var(--ui-muted)] px-3">
+                      {includeTrades ? 'No closed trades were produced in this run.' : 'Trade details were excluded by the run settings.'}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1146,7 +1275,8 @@ export default function BacktestSubTab() {
                   <tbody>
                     {paginatedTrades.map((t, idx) => {
                       const absoluteIdx = (currentPage - 1) * rowsPerPage + idx + 1;
-                      const isProfit = t.profit >= 0;
+                      const tradeProfit = Number(t.profit ?? t.netProfit ?? 0);
+                      const isProfit = tradeProfit >= 0;
                       return (
                         <tr 
                           key={idx} 
@@ -1162,13 +1292,10 @@ export default function BacktestSubTab() {
                           </td>
                           <td className="py-2 px-3 font-mono text-[var(--ui-muted)]">{new Date(t.entryTime).toLocaleString()}</td>
                           <td className="py-2 px-3 font-mono text-[var(--ui-muted)]">{new Date(t.exitTime).toLocaleString()}</td>
-                          <td className="py-2 px-3 font-mono text-[var(--ui-text)]">{t.entryPrice.toFixed(5)}</td>
-                          <td className="py-2 px-3 font-mono text-[var(--ui-text)]">{t.exitPrice.toFixed(5)}</td>
+                          <td className="py-2 px-3 font-mono text-[var(--ui-text)]">{Number(t.entryPrice ?? 0).toFixed(5)}</td>
+                          <td className="py-2 px-3 font-mono text-[var(--ui-text)]">{Number(t.exitPrice ?? 0).toFixed(5)}</td>
                           <td className={`py-2 px-3 font-mono font-bold ${isProfit ? 'text-emerald-400' : 'text-red-400'}`}>
-                            {t.profit !== undefined 
-                              ? `${isProfit ? '+' : ''}$${t.profit.toLocaleString()}`
-                              : '$0.00'
-                            }
+                            {`${isProfit ? '+' : ''}$${tradeProfit.toLocaleString()}`}
                           </td>
                         </tr>
                       );
@@ -1178,10 +1305,12 @@ export default function BacktestSubTab() {
               </div>
 
               {/* Table Pagination */}
-              {report.trades.length > rowsPerPage && (
+              {reportTrades.length === 0 ? (
+                <div className="py-6 text-center text-xs text-[var(--ui-muted)]">No trade records were included in this report.</div>
+              ) : reportTrades.length > rowsPerPage && (
                 <div className="flex items-center justify-between mt-3 pt-3 border-t border-[var(--ui-border)]/50">
                   <span className="text-[10px] text-[var(--ui-muted)] uppercase tracking-wider font-bold">
-                    Showing {(currentPage - 1) * rowsPerPage + 1} - {Math.min(currentPage * rowsPerPage, report.trades.length)} of {report.trades.length} trades
+                    Showing {(currentPage - 1) * rowsPerPage + 1} - {Math.min(currentPage * rowsPerPage, reportTrades.length)} of {reportTrades.length} trades
                   </span>
                   <div className="flex gap-2">
                     <button
@@ -1192,8 +1321,8 @@ export default function BacktestSubTab() {
                       &larr; PREV
                     </button>
                     <button
-                      onClick={() => setCurrentPage(prev => Math.min(prev + 1, Math.ceil(report.trades.length / rowsPerPage)))}
-                      disabled={currentPage === Math.ceil(report.trades.length / rowsPerPage)}
+                      onClick={() => setCurrentPage(prev => Math.min(prev + 1, Math.ceil(reportTrades.length / rowsPerPage)))}
+                      disabled={currentPage === Math.ceil(reportTrades.length / rowsPerPage)}
                       className="px-2 py-0.5 rounded text-[10px] font-bold border border-[var(--ui-border)] text-[var(--ui-muted)] hover:text-white disabled:opacity-30 cursor-pointer"
                     >
                       NEXT &rarr;

@@ -1,0 +1,1660 @@
+{
+  "schemaVersion": 1,
+  "fixture": "deterministic-240-bar-EURUSD-1m",
+  "strategyEngineSource": {
+    "sha256": "60893a47986600b4e74cffdeec99dfc9554f2ca4c4c79a4cc90d0026943806a5",
+    "fileCount": 93
+  },
+  "settings": {
+    "bars": 240,
+    "timeframe": "1m",
+    "indicators": [
+      "SMA",
+      "EMA",
+      "RSI",
+      "ATR"
+    ],
+    "period": 14,
+    "costs": {
+      "commissionPct": 0,
+      "slippageBps": 0,
+      "spread": 0
+    },
+    "captureEveryBars": 5,
+    "tolerance": 1e-9
+  },
+  "observations": [
+    {
+      "index": 4,
+      "time": 1767571440000,
+      "indicators": {
+        "sma": {
+          "count": 5,
+          "period": 14,
+          "prev": "NaN",
+          "ready": false,
+          "value": "NaN"
+        },
+        "ema": {
+          "count": 5,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": "NaN",
+          "ready": false,
+          "value": "NaN"
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 0,
+          "ready": false,
+          "value": 0
+        },
+        "atr": {
+          "count": 5,
+          "period": 14,
+          "prev": "NaN",
+          "ready": false,
+          "value": "NaN"
+        }
+      }
+    },
+    {
+      "index": 9,
+      "time": 1767571740000,
+      "indicators": {
+        "sma": {
+          "count": 10,
+          "period": 14,
+          "prev": "NaN",
+          "ready": false,
+          "value": "NaN"
+        },
+        "ema": {
+          "count": 10,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": "NaN",
+          "ready": false,
+          "value": "NaN"
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 0,
+          "ready": false,
+          "value": 0
+        },
+        "atr": {
+          "count": 10,
+          "period": 14,
+          "prev": "NaN",
+          "ready": false,
+          "value": "NaN"
+        }
+      }
+    },
+    {
+      "index": 14,
+      "time": 1767572040000,
+      "indicators": {
+        "sma": {
+          "count": 15,
+          "period": 14,
+          "prev": 1.097969140416321,
+          "ready": true,
+          "value": 1.0982281640164566
+        },
+        "ema": {
+          "count": 15,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.097969140416321,
+          "ready": true,
+          "value": 1.0980967657477312
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 0,
+          "ready": true,
+          "value": 86.82959693393248
+        },
+        "atr": {
+          "count": 15,
+          "period": 14,
+          "prev": "NaN",
+          "ready": true,
+          "value": 0.0007443657042733388
+        }
+      }
+    },
+    {
+      "index": 19,
+      "time": 1767572340000,
+      "indicators": {
+        "sma": {
+          "count": 20,
+          "period": 14,
+          "prev": 1.0987624283278712,
+          "ready": true,
+          "value": 1.0987640401654395
+        },
+        "ema": {
+          "count": 20,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0981143861554374,
+          "ready": true,
+          "value": 1.0980587881334614
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 68.68806318739334,
+          "ready": true,
+          "value": 66.608757640964
+        },
+        "atr": {
+          "count": 20,
+          "period": 14,
+          "prev": 0.0007205705720436333,
+          "ready": true,
+          "value": 0.000709609749413461
+        }
+      }
+    },
+    {
+      "index": 24,
+      "time": 1767572640000,
+      "indicators": {
+        "sma": {
+          "count": 25,
+          "period": 14,
+          "prev": 1.0984891819297404,
+          "ready": true,
+          "value": 1.0984204719663941
+        },
+        "ema": {
+          "count": 25,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0980135133702056,
+          "ready": true,
+          "value": 1.09809227534
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 71.11877150769172,
+          "ready": true,
+          "value": 73.64534562002083
+        },
+        "atr": {
+          "count": 25,
+          "period": 14,
+          "prev": 0.0006656350266489307,
+          "ready": true,
+          "value": 0.0006723244664475946
+        }
+      }
+    },
+    {
+      "index": 29,
+      "time": 1767572940000,
+      "indicators": {
+        "sma": {
+          "count": 30,
+          "period": 14,
+          "prev": 1.0984552105847833,
+          "ready": true,
+          "value": 1.0985466415919132
+        },
+        "ema": {
+          "count": 30,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.098691204812572,
+          "ready": true,
+          "value": 1.0988476091625847
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 80.58941513840628,
+          "ready": true,
+          "value": 80.96501502229229
+        },
+        "atr": {
+          "count": 30,
+          "period": 14,
+          "prev": 0.0006751538750365591,
+          "ready": true,
+          "value": 0.0006604850382560633
+        }
+      }
+    },
+    {
+      "index": 34,
+      "time": 1767573240000,
+      "indicators": {
+        "sma": {
+          "count": 35,
+          "period": 14,
+          "prev": 1.0989488507080107,
+          "ready": true,
+          "value": 1.0990005467480104
+        },
+        "ema": {
+          "count": 35,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0990477182116192,
+          "ready": true,
+          "value": 1.0989613278954984
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 59.789526819443545,
+          "ready": true,
+          "value": 53.55963258538306
+        },
+        "atr": {
+          "count": 35,
+          "period": 14,
+          "prev": 0.0006622166575151579,
+          "ready": true,
+          "value": 0.0006757048477105185
+        }
+      }
+    },
+    {
+      "index": 39,
+      "time": 1767573540000,
+      "indicators": {
+        "sma": {
+          "count": 40,
+          "period": 14,
+          "prev": 1.0986657692168855,
+          "ready": true,
+          "value": 1.0984400679016562
+        },
+        "ema": {
+          "count": 40,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0980558252440495,
+          "ready": true,
+          "value": 1.0977561967586456
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 31.974791563266066,
+          "ready": true,
+          "value": 29.477744702423692
+        },
+        "atr": {
+          "count": 40,
+          "period": 14,
+          "prev": 0.0007388975241121436,
+          "ready": true,
+          "value": 0.0007438732268869694
+        }
+      }
+    },
+    {
+      "index": 44,
+      "time": 1767573840000,
+      "indicators": {
+        "sma": {
+          "count": 45,
+          "period": 14,
+          "prev": 1.0972424073523015,
+          "ready": true,
+          "value": 1.0969448300855882
+        },
+        "ema": {
+          "count": 45,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0967495218496226,
+          "ready": true,
+          "value": 1.0966008695239933
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 28.438048597982572,
+          "ready": true,
+          "value": 31.397972278922182
+        },
+        "atr": {
+          "count": 45,
+          "period": 14,
+          "prev": 0.0006829210294298865,
+          "ready": true,
+          "value": 0.0006748683172607266
+        }
+      }
+    },
+    {
+      "index": 49,
+      "time": 1767574140000,
+      "indicators": {
+        "sma": {
+          "count": 50,
+          "period": 14,
+          "prev": 1.0961174549840995,
+          "ready": true,
+          "value": 1.0960132928477913
+        },
+        "ema": {
+          "count": 50,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.096404405699327,
+          "ready": true,
+          "value": 1.096398547444879
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 43.44277108686169,
+          "ready": true,
+          "value": 43.6742418892396
+        },
+        "atr": {
+          "count": 50,
+          "period": 14,
+          "prev": 0.0006493613793898528,
+          "ready": true,
+          "value": 0.0006316684099917387
+        }
+      }
+    },
+    {
+      "index": 54,
+      "time": 1767574440000,
+      "indicators": {
+        "sma": {
+          "count": 55,
+          "period": 14,
+          "prev": 1.095847573016368,
+          "ready": true,
+          "value": 1.0957975630827566
+        },
+        "ema": {
+          "count": 55,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0961563211276237,
+          "ready": true,
+          "value": 1.0959811442442284
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 31.701605923469884,
+          "ready": true,
+          "value": 27.226552327649415
+        },
+        "atr": {
+          "count": 55,
+          "period": 14,
+          "prev": 0.0006346723573290235,
+          "ready": true,
+          "value": 0.0006575350737754564
+        }
+      }
+    },
+    {
+      "index": 59,
+      "time": 1767574740000,
+      "indicators": {
+        "sma": {
+          "count": 60,
+          "period": 14,
+          "prev": 1.0952308102108672,
+          "ready": true,
+          "value": 1.0949866395093975
+        },
+        "ema": {
+          "count": 60,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.094855815669172,
+          "ready": true,
+          "value": 1.0945315969584495
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 16.239970994218766,
+          "ready": true,
+          "value": 15.067423723174215
+        },
+        "atr": {
+          "count": 60,
+          "period": 14,
+          "prev": 0.0007187370894860475,
+          "ready": true,
+          "value": 0.0007208205569708429
+        }
+      }
+    },
+    {
+      "index": 64,
+      "time": 1767575040000,
+      "indicators": {
+        "sma": {
+          "count": 65,
+          "period": 14,
+          "prev": 1.0938489152494024,
+          "ready": true,
+          "value": 1.0935983318437705
+        },
+        "ema": {
+          "count": 65,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0935510007965037,
+          "ready": true,
+          "value": 1.0934441532367567
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 20.261415639942072,
+          "ready": true,
+          "value": 26.41613890125845
+        },
+        "atr": {
+          "count": 65,
+          "period": 14,
+          "prev": 0.0006715241316746778,
+          "ready": true,
+          "value": 0.0006736574287499167
+        }
+      }
+    },
+    {
+      "index": 69,
+      "time": 1767575340000,
+      "indicators": {
+        "sma": {
+          "count": 70,
+          "period": 14,
+          "prev": 1.0930803354819636,
+          "ready": true,
+          "value": 1.0931052690421834
+        },
+        "ema": {
+          "count": 70,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0936011946074646,
+          "ready": true,
+          "value": 1.0937383998552541
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 50.944626476554184,
+          "ready": true,
+          "value": 53.85747798517313
+        },
+        "atr": {
+          "count": 70,
+          "period": 14,
+          "prev": 0.0007059745630061772,
+          "ready": true,
+          "value": 0.0007055334150772337
+        }
+      }
+    },
+    {
+      "index": 74,
+      "time": 1767575640000,
+      "indicators": {
+        "sma": {
+          "count": 75,
+          "period": 14,
+          "prev": 1.093592319973633,
+          "ready": true,
+          "value": 1.0937413057386336
+        },
+        "ema": {
+          "count": 75,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0941645985212394,
+          "ready": true,
+          "value": 1.0941837447420053
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 52.13068052792112,
+          "ready": true,
+          "value": 48.423293568045814
+        },
+        "atr": {
+          "count": 75,
+          "period": 14,
+          "prev": 0.0006494058825333674,
+          "ready": true,
+          "value": 0.0006517629931466406
+        }
+      }
+    },
+    {
+      "index": 79,
+      "time": 1767575940000,
+      "indicators": {
+        "sma": {
+          "count": 80,
+          "period": 14,
+          "prev": 1.094075595150763,
+          "ready": true,
+          "value": 1.094071720531025
+        },
+        "ema": {
+          "count": 80,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0938949274630014,
+          "ready": true,
+          "value": 1.0937844930069072
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 35.3545897355673,
+          "ready": true,
+          "value": 34.17762262838251
+        },
+        "atr": {
+          "count": 80,
+          "period": 14,
+          "prev": 0.0006545556629573141,
+          "ready": true,
+          "value": 0.0006452526589752959
+        }
+      }
+    },
+    {
+      "index": 84,
+      "time": 1767576240000,
+      "indicators": {
+        "sma": {
+          "count": 85,
+          "period": 14,
+          "prev": 1.0938727684939402,
+          "ready": true,
+          "value": 1.0938437166901198
+        },
+        "ema": {
+          "count": 85,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.093643240308846,
+          "ready": true,
+          "value": 1.0937411385798501
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 49.10413413849105,
+          "ready": true,
+          "value": 55.98783354286573
+        },
+        "atr": {
+          "count": 85,
+          "period": 14,
+          "prev": 0.0006378015138561158,
+          "ready": true,
+          "value": 0.0006554076251679083
+        }
+      }
+    },
+    {
+      "index": 89,
+      "time": 1767576540000,
+      "indicators": {
+        "sma": {
+          "count": 90,
+          "period": 14,
+          "prev": 1.0942208269242162,
+          "ready": true,
+          "value": 1.0944494763367472
+        },
+        "ema": {
+          "count": 90,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0947393174526125,
+          "ready": true,
+          "value": 1.0950679161745853
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 75.26388331879258,
+          "ready": true,
+          "value": 77.46562225933168
+        },
+        "atr": {
+          "count": 90,
+          "period": 14,
+          "prev": 0.0007372322982698552,
+          "ready": true,
+          "value": 0.0007469574272783399
+        }
+      }
+    },
+    {
+      "index": 94,
+      "time": 1767576840000,
+      "indicators": {
+        "sma": {
+          "count": 95,
+          "period": 14,
+          "prev": 1.0956964776769578,
+          "ready": true,
+          "value": 1.096018691930498
+        },
+        "ema": {
+          "count": 95,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0962201826957907,
+          "ready": true,
+          "value": 1.0964017520809421
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 79.07881977733211,
+          "ready": true,
+          "value": 75.99954730251424
+        },
+        "atr": {
+          "count": 95,
+          "period": 14,
+          "prev": 0.0006918756022646735,
+          "ready": true,
+          "value": 0.0006834678875597168
+        }
+      }
+    },
+    {
+      "index": 99,
+      "time": 1767577140000,
+      "indicators": {
+        "sma": {
+          "count": 100,
+          "period": 14,
+          "prev": 1.0969380564863531,
+          "ready": true,
+          "value": 1.097035460926331
+        },
+        "ema": {
+          "count": 100,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0966234910645587,
+          "ready": true,
+          "value": 1.0965976045845132
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 58.6988982664565,
+          "ready": true,
+          "value": 56.32117035394688
+        },
+        "atr": {
+          "count": 100,
+          "period": 14,
+          "prev": 0.0006726493388233807,
+          "ready": true,
+          "value": 0.0006639776953677749
+        }
+      }
+    },
+    {
+      "index": 104,
+      "time": 1767577440000,
+      "indicators": {
+        "sma": {
+          "count": 105,
+          "period": 14,
+          "prev": 1.0970866976542089,
+          "ready": true,
+          "value": 1.097077901172128
+        },
+        "ema": {
+          "count": 105,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.096635890964029,
+          "ready": true,
+          "value": 1.0967388586165558
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 63.40791888793455,
+          "ready": true,
+          "value": 67.23322572978236
+        },
+        "atr": {
+          "count": 105,
+          "period": 14,
+          "prev": 0.0006417645789465289,
+          "ready": true,
+          "value": 0.0006545879063143129
+        }
+      }
+    },
+    {
+      "index": 109,
+      "time": 1767577740000,
+      "indicators": {
+        "sma": {
+          "count": 110,
+          "period": 14,
+          "prev": 1.0973072268341328,
+          "ready": true,
+          "value": 1.0974569204637576
+        },
+        "ema": {
+          "count": 110,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0975466814767687,
+          "ready": true,
+          "value": 1.0977998070151251
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 79.21666500368153,
+          "ready": true,
+          "value": 80.67690791345397
+        },
+        "atr": {
+          "count": 110,
+          "period": 14,
+          "prev": 0.0006935591972164121,
+          "ready": true,
+          "value": 0.0006956211320895694
+        }
+      }
+    },
+    {
+      "index": 114,
+      "time": 1767578040000,
+      "indicators": {
+        "sma": {
+          "count": 115,
+          "period": 14,
+          "prev": 1.0982623156481486,
+          "ready": true,
+          "value": 1.0984476706328243
+        },
+        "ema": {
+          "count": 115,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0985523514476951,
+          "ready": true,
+          "value": 1.0986079952953713
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 74.31188331623301,
+          "ready": true,
+          "value": 67.27689270839768
+        },
+        "atr": {
+          "count": 115,
+          "period": 14,
+          "prev": 0.0006523707158935273,
+          "ready": true,
+          "value": 0.0006602216693621721
+        }
+      }
+    },
+    {
+      "index": 119,
+      "time": 1767578340000,
+      "indicators": {
+        "sma": {
+          "count": 120,
+          "period": 14,
+          "prev": 1.0986953449335795,
+          "ready": true,
+          "value": 1.0986149087566552
+        },
+        "ema": {
+          "count": 120,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0982037854686046,
+          "ready": true,
+          "value": 1.098006138476945
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 41.35975544768125,
+          "ready": true,
+          "value": 38.61465443595301
+        },
+        "atr": {
+          "count": 120,
+          "period": 14,
+          "prev": 0.0007188167272878531,
+          "ready": true,
+          "value": 0.0007166471643179044
+        }
+      }
+    },
+    {
+      "index": 124,
+      "time": 1767578640000,
+      "indicators": {
+        "sma": {
+          "count": 125,
+          "period": 14,
+          "prev": 1.0978319762757522,
+          "ready": true,
+          "value": 1.097586882034599
+        },
+        "ema": {
+          "count": 125,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.097200108419886,
+          "ready": true,
+          "value": 1.097065784824394
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 33.40887378704544,
+          "ready": true,
+          "value": 35.423788307220505
+        },
+        "atr": {
+          "count": 125,
+          "period": 14,
+          "prev": 0.0006713851355385043,
+          "ready": true,
+          "value": 0.0006624951475258398
+        }
+      }
+    },
+    {
+      "index": 129,
+      "time": 1767578940000,
+      "indicators": {
+        "sma": {
+          "count": 130,
+          "period": 14,
+          "prev": 1.0968243575668184,
+          "ready": true,
+          "value": 1.0967258137796014
+        },
+        "ema": {
+          "count": 130,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0969285714163883,
+          "ready": true,
+          "value": 1.0969573029431277
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 49.05497284966949,
+          "ready": true,
+          "value": 50.80785218397062
+        },
+        "atr": {
+          "count": 130,
+          "period": 14,
+          "prev": 0.0006431364053174916,
+          "ready": true,
+          "value": 0.0006352269597321289
+        }
+      }
+    },
+    {
+      "index": 134,
+      "time": 1767579240000,
+      "indicators": {
+        "sma": {
+          "count": 135,
+          "period": 14,
+          "prev": 1.096596924560256,
+          "ready": true,
+          "value": 1.0965673786749985
+        },
+        "ema": {
+          "count": 135,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.096899795831396,
+          "ready": true,
+          "value": 1.0967764051761668
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 40.311467962607026,
+          "ready": true,
+          "value": 34.79947711956447
+        },
+        "atr": {
+          "count": 135,
+          "period": 14,
+          "prev": 0.0006220850662981395,
+          "ready": true,
+          "value": 0.0006399067973207434
+        }
+      }
+    },
+    {
+      "index": 139,
+      "time": 1767579540000,
+      "indicators": {
+        "sma": {
+          "count": 140,
+          "period": 14,
+          "prev": 1.0961318390359442,
+          "ready": true,
+          "value": 1.09590622781696
+        },
+        "ema": {
+          "count": 140,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0957844170442697,
+          "ready": true,
+          "value": 1.0954427115583398
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 19.529655122584785,
+          "ready": true,
+          "value": 17.432899415302643
+        },
+        "atr": {
+          "count": 140,
+          "period": 14,
+          "prev": 0.0007202827775289108,
+          "ready": true,
+          "value": 0.0007370865886049508
+        }
+      }
+    },
+    {
+      "index": 144,
+      "time": 1767579840000,
+      "indicators": {
+        "sma": {
+          "count": 145,
+          "period": 14,
+          "prev": 1.0946530731629804,
+          "ready": true,
+          "value": 1.0943181601217746
+        },
+        "ema": {
+          "count": 145,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.094156464607318,
+          "ready": true,
+          "value": 1.0939316105146124
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 14.468094158326622,
+          "ready": true,
+          "value": 16.754190723671314
+        },
+        "atr": {
+          "count": 145,
+          "period": 14,
+          "prev": 0.0006958513726018017,
+          "ready": true,
+          "value": 0.0006842381276428824
+        }
+      }
+    },
+    {
+      "index": 149,
+      "time": 1767580140000,
+      "indicators": {
+        "sma": {
+          "count": 150,
+          "period": 14,
+          "prev": 1.0933291471963493,
+          "ready": true,
+          "value": 1.0932135166966406
+        },
+        "ema": {
+          "count": 150,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0935964057851943,
+          "ready": true,
+          "value": 1.093623213086942
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 37.05807816447225,
+          "ready": true,
+          "value": 40.94643500113518
+        },
+        "atr": {
+          "count": 150,
+          "period": 14,
+          "prev": 0.000677405043290436,
+          "ready": true,
+          "value": 0.0006755743117067777
+        }
+      }
+    },
+    {
+      "index": 154,
+      "time": 1767580440000,
+      "indicators": {
+        "sma": {
+          "count": 155,
+          "period": 14,
+          "prev": 1.09319122167755,
+          "ready": true,
+          "value": 1.0932521827417196
+        },
+        "ema": {
+          "count": 155,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0937751064002512,
+          "ready": true,
+          "value": 1.0937602614797626
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 43.23071617178004,
+          "ready": true,
+          "value": 39.672783647085524
+        },
+        "atr": {
+          "count": 155,
+          "period": 14,
+          "prev": 0.0006247891564088925,
+          "ready": true,
+          "value": 0.0006271181452652786
+        }
+      }
+    },
+    {
+      "index": 159,
+      "time": 1767580740000,
+      "indicators": {
+        "sma": {
+          "count": 160,
+          "period": 14,
+          "prev": 1.0933344820395188,
+          "ready": true,
+          "value": 1.0932737560060157
+        },
+        "ema": {
+          "count": 160,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0932765226258432,
+          "ready": true,
+          "value": 1.093083428319779
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 25.353290206711264,
+          "ready": true,
+          "value": 23.32313987017079
+        },
+        "atr": {
+          "count": 160,
+          "period": 14,
+          "prev": 0.0006625277785795727,
+          "ready": true,
+          "value": 0.0006681182339366806
+        }
+      }
+    },
+    {
+      "index": 164,
+      "time": 1767581040000,
+      "indicators": {
+        "sma": {
+          "count": 165,
+          "period": 14,
+          "prev": 1.0927735841818043,
+          "ready": true,
+          "value": 1.0926422829855182
+        },
+        "ema": {
+          "count": 165,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.09245900064923,
+          "ready": true,
+          "value": 1.092414500072342
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 27.468519876552165,
+          "ready": true,
+          "value": 34.3950704246318
+        },
+        "atr": {
+          "count": 165,
+          "period": 14,
+          "prev": 0.0006286560596139851,
+          "ready": true,
+          "value": 0.0006368226048255078
+        }
+      }
+    },
+    {
+      "index": 169,
+      "time": 1767581340000,
+      "indicators": {
+        "sma": {
+          "count": 170,
+          "period": 14,
+          "prev": 1.0924863276330372,
+          "ready": true,
+          "value": 1.0925829012334143
+        },
+        "ema": {
+          "count": 170,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0928654456524,
+          "ready": true,
+          "value": 1.0931056381816888
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 61.896140724520194,
+          "ready": true,
+          "value": 66.07210572225739
+        },
+        "atr": {
+          "count": 170,
+          "period": 14,
+          "prev": 0.0007056297882234439,
+          "ready": true,
+          "value": 0.0007194755984771834
+        }
+      }
+    },
+    {
+      "index": 174,
+      "time": 1767581640000,
+      "indicators": {
+        "sma": {
+          "count": 175,
+          "period": 14,
+          "prev": 1.0935048727773775,
+          "ready": true,
+          "value": 1.0938011024442282
+        },
+        "ema": {
+          "count": 175,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0941972629429024,
+          "ready": true,
+          "value": 1.0944068178617516
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 73.62816295533898,
+          "ready": true,
+          "value": 72.8649648523912
+        },
+        "atr": {
+          "count": 175,
+          "period": 14,
+          "prev": 0.0007050847725432382,
+          "ready": true,
+          "value": 0.0006893395426421549
+        }
+      }
+    },
+    {
+      "index": 179,
+      "time": 1767581940000,
+      "indicators": {
+        "sma": {
+          "count": 180,
+          "period": 14,
+          "prev": 1.094808379547879,
+          "ready": true,
+          "value": 1.0949645385401294
+        },
+        "ema": {
+          "count": 180,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0947742228908044,
+          "ready": true,
+          "value": 1.0947705383960384
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 58.43964627036124,
+          "ready": true,
+          "value": 55.41908228643623
+        },
+        "atr": {
+          "count": 180,
+          "period": 14,
+          "prev": 0.0006622389690549334,
+          "ready": true,
+          "value": 0.0006590108111947023
+        }
+      }
+    },
+    {
+      "index": 184,
+      "time": 1767582240000,
+      "indicators": {
+        "sma": {
+          "count": 185,
+          "period": 14,
+          "prev": 1.095209042831539,
+          "ready": true,
+          "value": 1.0952159432759785
+        },
+        "ema": {
+          "count": 185,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0947643881131746,
+          "ready": true,
+          "value": 1.094837590156458
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 58.31353491644963,
+          "ready": true,
+          "value": 62.69087387450396
+        },
+        "atr": {
+          "count": 185,
+          "period": 14,
+          "prev": 0.000619823824865142,
+          "ready": true,
+          "value": 0.0006295587342541894
+        }
+      }
+    },
+    {
+      "index": 189,
+      "time": 1767582540000,
+      "indicators": {
+        "sma": {
+          "count": 190,
+          "period": 14,
+          "prev": 1.0954731358158225,
+          "ready": true,
+          "value": 1.0956398334436648
+        },
+        "ema": {
+          "count": 190,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0956568991766409,
+          "ready": true,
+          "value": 1.09596427627694
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 79.14975356236894,
+          "ready": true,
+          "value": 81.34374798757135
+        },
+        "atr": {
+          "count": 190,
+          "period": 14,
+          "prev": 0.0007105529397378116,
+          "ready": true,
+          "value": 0.0007221118532175433
+        }
+      }
+    },
+    {
+      "index": 194,
+      "time": 1767582840000,
+      "indicators": {
+        "sma": {
+          "count": 195,
+          "period": 14,
+          "prev": 1.096661922452317,
+          "ready": true,
+          "value": 1.0969501956427596
+        },
+        "ema": {
+          "count": 195,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0971448451983643,
+          "ready": true,
+          "value": 1.0973478279891298
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 84.53512918559589,
+          "ready": true,
+          "value": 81.76065420660946
+        },
+        "atr": {
+          "count": 195,
+          "period": 14,
+          "prev": 0.0006854210085155691,
+          "ready": true,
+          "value": 0.000676683230527658
+        }
+      }
+    },
+    {
+      "index": 199,
+      "time": 1767583140000,
+      "indicators": {
+        "sma": {
+          "count": 200,
+          "period": 14,
+          "prev": 1.0977933467422492,
+          "ready": true,
+          "value": 1.0978722367094316
+        },
+        "ema": {
+          "count": 200,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.097539947153539,
+          "ready": true,
+          "value": 1.0974499066887633
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 56.97670097872808,
+          "ready": true,
+          "value": 51.76433534558307
+        },
+        "atr": {
+          "count": 200,
+          "period": 14,
+          "prev": 0.0006917475646105239,
+          "ready": true,
+          "value": 0.0007002226472151943
+        }
+      }
+    },
+    {
+      "index": 204,
+      "time": 1767583440000,
+      "indicators": {
+        "sma": {
+          "count": 205,
+          "period": 14,
+          "prev": 1.0976145815339644,
+          "ready": true,
+          "value": 1.0974690026929501
+        },
+        "ema": {
+          "count": 205,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0969218813729593,
+          "ready": true,
+          "value": 1.0968419112488055
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 43.13484461146537,
+          "ready": true,
+          "value": 46.31502115735932
+        },
+        "atr": {
+          "count": 205,
+          "period": 14,
+          "prev": 0.0006670461981654544,
+          "ready": true,
+          "value": 0.0006629083858111468
+        }
+      }
+    },
+    {
+      "index": 209,
+      "time": 1767583740000,
+      "indicators": {
+        "sma": {
+          "count": 210,
+          "period": 14,
+          "prev": 1.0969526348751846,
+          "ready": true,
+          "value": 1.0968940499747273
+        },
+        "ema": {
+          "count": 210,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0968965887120332,
+          "ready": true,
+          "value": 1.0969900415673515
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 59.643633734809235,
+          "ready": true,
+          "value": 62.358373330963104
+        },
+        "atr": {
+          "count": 210,
+          "period": 14,
+          "prev": 0.0006597918559563083,
+          "ready": true,
+          "value": 0.000662179291961328
+        }
+      }
+    },
+    {
+      "index": 214,
+      "time": 1767584040000,
+      "indicators": {
+        "sma": {
+          "count": 215,
+          "period": 14,
+          "prev": 1.096972179999369,
+          "ready": true,
+          "value": 1.0970238582106138
+        },
+        "ema": {
+          "count": 215,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0973129755299695,
+          "ready": true,
+          "value": 1.0973046791000003
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 59.772880795181614,
+          "ready": true,
+          "value": 53.827665604644274
+        },
+        "atr": {
+          "count": 215,
+          "period": 14,
+          "prev": 0.000620303611571648,
+          "ready": true,
+          "value": 0.0006299234151314521
+        }
+      }
+    },
+    {
+      "index": 219,
+      "time": 1767584340000,
+      "indicators": {
+        "sma": {
+          "count": 220,
+          "period": 14,
+          "prev": 1.0969460723283875,
+          "ready": true,
+          "value": 1.0967985134940617
+        },
+        "ema": {
+          "count": 220,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0966637619317592,
+          "ready": true,
+          "value": 1.0963673322550898
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 29.730630909204606,
+          "ready": true,
+          "value": 25.994798617356153
+        },
+        "atr": {
+          "count": 220,
+          "period": 14,
+          "prev": 0.0007102222153268211,
+          "ready": true,
+          "value": 0.0007311883700233241
+        }
+      }
+    },
+    {
+      "index": 224,
+      "time": 1767584640000,
+      "indicators": {
+        "sma": {
+          "count": 225,
+          "period": 14,
+          "prev": 1.0957303616306802,
+          "ready": true,
+          "value": 1.0953890323897693
+        },
+        "ema": {
+          "count": 225,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0950745233638204,
+          "ready": true,
+          "value": 1.0947970100612179
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 19.38570020619069,
+          "ready": true,
+          "value": 19.094038703636443
+        },
+        "atr": {
+          "count": 225,
+          "period": 14,
+          "prev": 0.0007324658256190739,
+          "ready": true,
+          "value": 0.0007126658648230857
+        }
+      }
+    },
+    {
+      "index": 229,
+      "time": 1767584940000,
+      "indicators": {
+        "sma": {
+          "count": 230,
+          "period": 14,
+          "prev": 1.0941619133173124,
+          "ready": true,
+          "value": 1.0939518610659937
+        },
+        "ema": {
+          "count": 230,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0941677878833562,
+          "ready": true,
+          "value": 1.0941268018109453
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 31.431951464778905,
+          "ready": true,
+          "value": 35.40228820664517
+        },
+        "atr": {
+          "count": 230,
+          "period": 14,
+          "prev": 0.0006706745768033531,
+          "ready": true,
+          "value": 0.0006696866957821378
+        }
+      }
+    },
+    {
+      "index": 234,
+      "time": 1767585240000,
+      "indicators": {
+        "sma": {
+          "count": 235,
+          "period": 14,
+          "prev": 1.0935846235420865,
+          "ready": true,
+          "value": 1.0935723587661885
+        },
+        "ema": {
+          "count": 235,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0940976638461182,
+          "ready": true,
+          "value": 1.0940488661293997
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 38.1883245564257,
+          "ready": true,
+          "value": 35.259393675054724
+        },
+        "atr": {
+          "count": 235,
+          "period": 14,
+          "prev": 0.0006208584294620326,
+          "ready": true,
+          "value": 0.000623985245932459
+        }
+      }
+    },
+    {
+      "index": 239,
+      "time": 1767585540000,
+      "indicators": {
+        "sma": {
+          "count": 240,
+          "period": 14,
+          "prev": 1.0934240857418724,
+          "ready": true,
+          "value": 1.0933199220283452
+        },
+        "ema": {
+          "count": 240,
+          "multiplier": 0.13333333333333333,
+          "period": 14,
+          "prev": 1.0934289327319533,
+          "ready": true,
+          "value": 1.0931831733466502
+        },
+        "rsi": {
+          "period": 14,
+          "prev": 21.762559400709506,
+          "ready": true,
+          "value": 19.234348789243057
+        },
+        "atr": {
+          "count": 240,
+          "period": 14,
+          "prev": 0.0006716441336351218,
+          "ready": true,
+          "value": 0.0006862068604897225
+        }
+      }
+    }
+  ]
+}

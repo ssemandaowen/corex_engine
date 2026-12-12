@@ -2,14 +2,12 @@ import React, { useState, useEffect } from 'react';
 import BacktestSubTab from '../components/run/BacktestSubTab';
 import MonitorSubTab from '../components/run/MonitorSubTab';
 import RuntimesSubTab from '../components/run/RuntimesSubTab';
-import LiveBridgeSubTab from '../components/run/LiveBridgeSubTab';
 import WorkspaceView from './WorkspaceView';
 import { useToast } from '../context/ToastContext';
 import { useDataStore } from '../store/dataStore';
 import { useUiStore } from '../store/uiStore';
 import { runApi } from '../api/run';
 import { strategiesApi } from '../api/strategies';
-import { systemApi } from '../api/system';
 import { 
   Play, 
   Square,
@@ -42,7 +40,7 @@ interface RuntimeInstance {
 
 export default function RunView() {
   const { showToast } = useToast();
-  const { strategies, setStrategies, updateStrategyStatus } = useDataStore();
+  const { strategies, setStrategies, updateStrategyStatus, feedMetrics } = useDataStore();
   const { engineStatus } = useUiStore();
 
   const [activeTab, setActiveTab] = useState<'workspace' | 'backtest' | 'monitor'>('workspace');
@@ -62,15 +60,6 @@ export default function RunView() {
   const [activeRuntimes, setActiveRuntimes] = useState<RuntimeInstance[]>([]);
   const [loadingRuntimes, setLoadingRuntimes] = useState(false);
 
-  // Live Connector Credentials Settings (Inline Live mode settings)
-  const [connectorType, setConnectorType] = useState<'mt5' | 'metaapi'>('mt5');
-  const [liveAccountId, setLiveAccountId] = useState('');
-  const [liveServer, setLiveServer] = useState('');
-  const [livePlatform, setLivePlatform] = useState('MT5');
-  const [liveToken, setLiveToken] = useState('');
-  const [isSavingConnector, setIsSavingConnector] = useState(false);
-  const [connectorSaved, setConnectorSaved] = useState(false);
-
   // Sync strategies from database
   const syncStrategies = async () => {
     try {
@@ -86,66 +75,29 @@ export default function RunView() {
     }
   };
 
-  // Sync live runtime instances telemetry
-  const fetchActiveRuntimes = async () => {
-    try {
-      const res = await runApi.getOpsTelemetry();
-      if (res.success) {
-        const rawList = res.payload.runtimes || [];
-        const mapped = rawList.map((r: any) => ({
-          id: r.id,
-          name: r.name || r.strategyName || 'Unnamed Strategy',
-          symbol: r.symbol || 'EURUSD',
-          mode: r.mode || 'PAPER',
-          status: (r.status || 'running').toLowerCase() as any,
-          position: r.position?.side || 'FLAT',
-          unrealizedPnl: r.pnl !== undefined ? r.pnl : (r.position?.unrealizedPnl || 0),
-          uptime: typeof r.uptime === 'number' ? `${r.uptime}s` : (r.uptime || '4h 12m')
-        }));
-        setActiveRuntimes(mapped);
-      }
-    } catch (e) {
-      console.error('Failed to fetch runtime telemetry', e);
-    }
-  };
-
-  // Sync Live Connection Settings
-  const fetchLiveConnectorSettings = async () => {
-    try {
-      const res = await systemApi.getAccountSettings('live');
-      if (res.success && res.payload) {
-        setLiveAccountId(res.payload.accountId || '');
-        setLiveServer(res.payload.server || '');
-        setLivePlatform(res.payload.platform || 'MT5');
-        setLiveToken(res.payload.token || '');
-        if (res.payload.token) {
-          setConnectorType('metaapi');
-        } else {
-          setConnectorType('mt5');
-        }
-        setConnectorSaved(true);
-      }
-    } catch (e) {
-      console.error('Failed to load connector credentials settings', e);
-    }
-  };
+  useEffect(() => {
+    void syncStrategies();
+  }, []);
 
   useEffect(() => {
-    setLoadingRuntimes(true);
-    Promise.all([
-      syncStrategies(),
-      fetchActiveRuntimes(),
-      fetchLiveConnectorSettings()
-    ]).finally(() => setLoadingRuntimes(false));
-
-    // Dynamic telemetry updates
-    const timer = setInterval(() => {
-      if (!document.hidden) {
-        fetchActiveRuntimes();
-      }
-    }, 4000);
-    return () => clearInterval(timer);
-  }, []);
+    const entries = feedMetrics?.engine?.strategies || [];
+    const mapped = entries.map((entry: any) => {
+      const scopedName = String(entry.strategyName || '');
+      const strategyId = scopedName.includes('::') ? scopedName.split('::').slice(1).join('::') : scopedName;
+      return {
+        id: strategyId,
+        name: strategyId || 'Unnamed Strategy',
+        runtimeId: entry.id,
+        symbol: entry.symbol || 'EURUSD',
+        mode: entry.mode || 'PAPER',
+        status: (['ACTIVE', 'RUNNING', 'STAGED', 'STARTING', 'WARMING_UP', 'STOPPING'].includes(String(entry.status || '').toUpperCase()) ? 'running' : ['ERROR', 'FAILED', 'CRASHED'].includes(String(entry.status || '').toUpperCase()) ? 'error' : 'stopped') as any,
+        position: 'FLAT' as const,
+        unrealizedPnl: 0,
+        uptime: '',
+      };
+    }).filter((entry: any) => !!entry.id);
+    setActiveRuntimes(mapped);
+  }, [feedMetrics]);
 
   // Update selected strategy parameter controls on load
   useEffect(() => {
@@ -163,36 +115,6 @@ export default function RunView() {
     }
   }, [selectedStratId, strategies]);
 
-  // Handle saving live connector config
-  const handleSaveConnector = async () => {
-    setIsSavingConnector(true);
-    try {
-      const payload: Record<string, any> = {
-        accountId: liveAccountId,
-        platform: livePlatform
-      };
-      if (connectorType === 'mt5') {
-        payload.server = liveServer;
-      } else {
-        payload.token = liveToken;
-      }
-
-      const res = await systemApi.patchAccountSettings('live', payload);
-      if (res.success) {
-        showToast('Successfully verified and updated live exchange connector configuration', 'success');
-        setConnectorSaved(true);
-        fetchLiveConnectorSettings();
-      } else {
-        showToast(res.error || 'Failed to update live credentials', 'error');
-      }
-    } catch (e: any) {
-      console.error(e);
-      showToast(e.response?.data?.error || 'Failed to update live credentials', 'error');
-    } finally {
-      setIsSavingConnector(false);
-    }
-  };
-
   // Launch Active Runtime Thread (Paper or Live)
   const handleStartRuntime = async () => {
     if (!selectedStratId) {
@@ -202,8 +124,8 @@ export default function RunView() {
     const currentStrat = strategies.find(s => s.id === selectedStratId);
     if (!currentStrat) return;
 
-    if (launchMode === 'LIVE' && !connectorSaved) {
-      showToast('Please save and verify live exchange connector credentials first', 'warning');
+    if (launchMode === 'LIVE') {
+      showToast('Live execution is temporarily disabled while the account-bound broker adapter is being implemented. Configure a live account under Accounts first.', 'warning');
       return;
     }
 
@@ -219,7 +141,6 @@ export default function RunView() {
       if (res.success) {
         showToast(`Successfully booted active runtime engine thread for '${currentStrat.name}'`, 'success');
         updateStrategyStatus(selectedStratId, 'running');
-        fetchActiveRuntimes();
       } else {
         showToast(res.error || 'Failed to boot sandbox engine thread', 'error');
       }
@@ -238,7 +159,6 @@ export default function RunView() {
       if (res.success) {
         showToast(`Halted sandbox container thread for '${name}'`, 'warning');
         updateStrategyStatus(id, 'stopped');
-        fetchActiveRuntimes();
       }
     } catch (e) {
       console.error(e);

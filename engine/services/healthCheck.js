@@ -2,14 +2,12 @@
 
 const crypto = require("crypto");
 const db = require("@core/services/postgres");
-const { mt5Bridge } = require("corex-broker-contract");
 const { bus, EVENTS } = require("@events/bus");
 const logger = require("@utils/logger");
 
 // FIX 4: Make health check interval configurable for dev vs production
 const CHECK_INTERVAL = Math.max(5000, Number(process.env.COREX_HEALTH_CHECK_INTERVAL || 15000));
 const TIMEOUT_MS = 4000;
-const MT5_MAX_HEARTBEAT_AGE = 20000; // 20s
 
 const log = logger.createModuleLogger("HEALTH", {
     category: "system",
@@ -143,24 +141,6 @@ async function checkStrategyHashes(enforceHash) {
     }
 }
 
-function checkMt5() {
-    const bridgeStatus = mt5Bridge.getStatus();
-    const tokenConfigured = !!String(
-        process.env.MT5_BRIDGE_TOKEN || process.env.ADMIN_SECRET || ""
-    ).trim();
-
-    const heartbeatAge = Date.now() - (bridgeStatus.lastHeartbeat || 0);
-    const alive = bridgeStatus.authorized && heartbeatAge < MT5_MAX_HEARTBEAT_AGE;
-
-    return {
-        ok: alive || !tokenConfigured,
-        severity: alive ? "ok" : "critical",
-        tokenConfigured,
-        heartbeatAge,
-        authorized: bridgeStatus.authorized
-    };
-}
-
 /* ---------------- Core Engine ---------------- */
 
 async function runHealthCheck() {
@@ -183,12 +163,9 @@ async function runHealthCheck() {
         checkStrategyHashes(enforceHash)
     ]);
 
-    const mt5Status = checkMt5();
-
     const gates = {
         connectivity: {
-            db: dbStatus,
-            mt5: mt5Status
+            db: dbStatus
         },
         safety: quotaStatus,
         integrity: hashStatus

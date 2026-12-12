@@ -618,10 +618,17 @@ router.post("/start/:id", async (req, res) => {
             }
         });
     } catch (err) {
-        const status = (err.message.includes("not supported") || err.message.includes("declares no symbols")) ? 400
+        const code = String(err?.code || "");
+        const status = (code === "DATA_CONNECTION_REQUIRED" ||
+            code === "DATA_CONNECTION_SELECTION_REQUIRED" ||
+            code === "DATA_CONNECTION_NOT_FOUND" ||
+            code === "DATA_CONNECTION_AXIS_MISMATCH" ||
+            code === "DATA_CONNECTION_LOOKUP_FAILED" ||
+            code.startsWith("CONNECTION_")) ? 400
+            : err.message.includes("not supported") || err.message.includes("declares no symbols") ? 400
             : err.message.includes("not found") ? 404
             : 500;
-        res.status(status).json({ success: false, error: "START_FAILED", message: err.message });
+        res.status(status).json({ success: false, error: "START_FAILED", message: err.message, ...(code ? { reason: code } : {}) });
     }
 });
 
@@ -634,7 +641,13 @@ router.post("/stop/:id", async (req, res) => {
         // Allow an explicit runtimeId to be passed in the body (composite
         // userId::strategy::SYMBOL::MODE) for surgical single-instance stops.
         const explicitRuntimeId = req.body && req.body.runtimeId ? String(req.body.runtimeId) : null;
-        const ok = await runtimeService.stopStrategy(id, explicitRuntimeId ? { runtimeId: explicitRuntimeId } : {});
+        // Only an explicit stop request reaches this route. Logout, account
+        // switching and WebSocket disconnects never call stop.
+        const ok = await runtimeService.stopStrategy(id, {
+            ...(explicitRuntimeId ? { runtimeId: explicitRuntimeId } : {}),
+            userId: getUserId(req) || undefined,
+            source: "api_explicit_stop"
+        });
         if (!ok) return res.status(404).json({ success: false, error: "STRATEGY_NOT_RUNNING", message: `No active runtime found for ${rawId}` });
         res.json({ success: true, message: `Stop signal processed for ${rawId}. Connections closing.` });
     } catch (err) {

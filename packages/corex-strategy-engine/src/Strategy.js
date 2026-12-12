@@ -19,6 +19,23 @@ const Frame = require("./kernel/Frame");
  * disagree on the limit.
  */
 const MAX_ALLOWED_LOOKBACK = 100000;
+const STRATEGY_ASYNC_HOOK = "STRATEGY_ASYNC_HOOK";
+const STATE_FLUSH_TIMEOUT_MS = 2000;
+
+/**
+ * Strategy hooks are synchronous by contract. A thenable return means the
+ * strategy is doing async work, which the runtime cannot safely sequence.
+ */
+const assertSyncHook = (hook, result) => {
+    if (result && typeof result.then === "function") {
+        const err = new Error(
+            `${STRATEGY_ASYNC_HOOK}: ${hook} returned a Promise; strategy hooks must be synchronous`
+        );
+        err.code = STRATEGY_ASYNC_HOOK;
+        throw err;
+    }
+    return result;
+};
 
 let _sharedMath = null;
 const getSharedMath = () => {
@@ -138,9 +155,9 @@ class Strategy {
         this.__corexStandardized = true;
 
         this.symbols = Array.isArray(config.symbols) ? [...config.symbols] : [];
-        if (this.symbols.length === 0) {
-            throw new Error("Strategy requires at least one symbol");
-        }
+        // An empty universe is allowed for dynamic symbol registration:
+        // strategies that declare no symbols are bound at start time via
+        // the global symbol registry instead of the script-declared list.
 
         const rawLookback = config.lookback !== undefined ? config.lookback : (this.constructor.lookback !== undefined ? this.constructor.lookback : 100);
         if (!Number.isFinite(Number(rawLookback)) || Number(rawLookback) <= 0) {
@@ -213,6 +230,8 @@ class Strategy {
 
         this._declarativeInitialized = false;
         this._started = false;
+        this._destroyed = false;
+        this._destroyPromise = null;
         this._userHooks = {};
         this._indicatorManager = null;
         this._ctxBuilder = null;
@@ -278,11 +297,18 @@ class Strategy {
                     this.onTick = (packet) => this._processData(packet, { source: "tick" });
                 } else if (hook === "onFill") {
                     this.onFill = (fill) => {
+                        if (this._destroyed) return null;
                         this._ensureInitialized();
                         const ctx = this._ctxBuilder.buildContext(
-                            { symbol: fill.symbol, time: fill.filled_at || Date.now(), close: fill.fill_price }, false
+                            {
+                                symbol: fill.symbol,
+                                time: fill.filled_at || Date.now(),
+                                price: fill.fill_price,
+                                close: fill.fill_price
+                            },
+                            false
                         );
-                        return this._userHooks.onFill(ctx, fill);
+                        return assertSyncHook("onFill", this._userHooks.onFill(ctx, fill));
                     };
                 }
             }
@@ -305,6 +331,14 @@ class Strategy {
         return window.map(b => b[field]);
     }
 
+    getActiveCandle(symbol = this.symbols[0]) {
+        return this.dataManager.getActiveCandle(symbol);
+    }
+
+    getLatestCandle(symbol = this.symbols[0]) {
+        return this.dataManager.getLatest(symbol);
+    }
+
     getPlotDelta() {
         return this.plotBuffer ? this.plotBuffer.getPlotDelta() : { series: {}, marks: [] };
     }
@@ -323,22 +357,51 @@ class Strategy {
     }
 
     destroy() {
+        if (this._destroyed) return this._destroyPromise || Promise.resolve();
+        this._destroyed = true;
+        this._started = false;
+
         this._ensureInitialized();
         if (this._userHooks.onStop) {
             try {
                 const ctx = this._ctxBuilder.buildContext(
                     { symbol: this.symbols[0], time: Date.now(), close: 0 }, false
                 );
-                this._userHooks.onStop(ctx);
-            } catch (_) {}
+                assertSyncHook("onStop", this._userHooks.onStop(ctx));
+            } catch (err) {
+                this.log?.error?.(`[${this.id}] onStop failed: ${err?.message || err}`);
+            }
         }
+
+        let flush = null;
         if (this.state && typeof this.state.flush === "function") {
-            this.state.flush().catch(() => {});
+            try {
+                flush = this.state.flush();
+            } catch (_) {
+                flush = null;
+            }
         }
+
         this.resetState();
+
+        const flushSettled = flush && typeof flush.then === "function"
+            ? flush.catch(() => {})
+            : Promise.resolve();
+        const bounded = new Promise((resolve) => {
+            const timer = setTimeout(resolve, STATE_FLUSH_TIMEOUT_MS);
+            if (typeof timer.unref === "function") timer.unref();
+            flushSettled.then(() => {
+                clearTimeout(timer);
+                resolve();
+            });
+        });
+
+        this._destroyPromise = bounded;
+        return bounded;
     }
 
     _processData(packet, meta = {}) {
+        if (this._destroyed) return null;
         this._ensureInitialized();
 
         const isBar = (meta.source || meta.type || "tick") === "bar";
@@ -349,6 +412,8 @@ class Strategy {
         const frame = this._packetFrame;
         const normalizedPacket = frame.toPacket();
         let indicatorFrame = null;
+        let hookPacket = normalizedPacket;
+        let hookIsBar = isBar;
 
         if (isBar) {
             this.currentBar = this.dataManager.ingestBar(frame);
@@ -363,29 +428,51 @@ class Strategy {
                     this._indicatorFrame.symbol = symbol;
                     indicatorFrame = this._indicatorFrame;
                 }
+                // Candle-based strategies receive the completed candle through onBar().
+                // The incoming packet is a tick; only a timeframe rollover closes a bar.
+                if (this.candleBased) {
+                    hookPacket = { ...result.candle, symbol };
+                    hookIsBar = true;
+                }
             }
             if (this.candleBased && !result.closed) return null;
         }
 
         // One normalisation at Frame.load(); indicators advance only on closed bars.
         // ctx.price remains the current tick for intrabar risk/stop logic.
-        const ctx = this._ctxBuilder.buildContext(normalizedPacket, isBar, indicatorFrame);
+        const ctx = this._ctxBuilder.buildContext(hookPacket, hookIsBar, indicatorFrame);
         if (!this._started) {
-            if (typeof this._userHooks.onStart === "function") this._userHooks.onStart(ctx);
+            // Mark started before invoking onStart so a re-entrant packet or a
+            // throwing hook can never fire onStart twice.
             this._started = true;
+            if (typeof this._userHooks.onStart === "function") {
+                assertSyncHook("onStart", this._userHooks.onStart(ctx));
+            }
         }
 
         let signal = null;
-        if (isBar && typeof this._userHooks.onBar === "function") {
-            signal = this._userHooks.onBar(ctx, normalizedPacket);
-        } else if (!isBar && typeof this._userHooks.onTick === "function") {
-            signal = this._userHooks.onTick(ctx, normalizedPacket);
+        if (hookIsBar && typeof this._userHooks.onBar === "function") {
+            signal = assertSyncHook("onBar", this._userHooks.onBar(ctx, hookPacket));
+        } else if (typeof this._userHooks.onTick === "function") {
+            // The bar packet already advanced indicators above. The tick-facing
+            // context must reuse it rather than advancing the same bar twice.
+            const tickContext = hookIsBar
+                ? this._ctxBuilder.buildContext(normalizedPacket, false, null)
+                : ctx;
+            signal = assertSyncHook("onTick", this._userHooks.onTick(tickContext, normalizedPacket));
         } else if (typeof this.generateSignal === "function" && this.generateSignal !== Strategy.prototype.generateSignal) {
-            signal = this.generateSignal(normalizedPacket, { isWarmup: false });
+            signal = assertSyncHook(
+                "generateSignal",
+                this.generateSignal(normalizedPacket, { isWarmup: false })
+            );
         }
 
         if (!signal && this._flipNext) signal = this.applyFlip(symbol);
         if (signal) {
+            if (typeof signal !== "object" || Array.isArray(signal)) {
+                this.log?.warn?.(`[${this.id}] discarded non-object signal`);
+                return null;
+            }
             signal.symbol = symbol;
             signal.time = normalizedPacket.time;
             signal.barTime = this.currentBar?.time;

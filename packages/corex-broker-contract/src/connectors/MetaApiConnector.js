@@ -1,8 +1,8 @@
 "use strict";
 
 /**
- * Phase 20: MetaApiConnector Structural Skeleton
- * Designed for future library-agnostic MetaApi cloud synchronization.
+ * Explicitly unavailable until a verified MetaApi transport is configured.
+ * This adapter must never manufacture broker acknowledgements or snapshots.
  */
 class MetaApiConnector {
     constructor(config = {}) {
@@ -12,51 +12,34 @@ class MetaApiConnector {
         this.mode = config.mode || null;
     }
 
-    /**
-     * Executes an order intent.
-     * @param {Object} intent 
-     */
-    async executeOrder(intent) {
-        console.log("[MetaApiConnector:Skeleton] Executing order payload:", JSON.stringify(intent));
-        try { if (this.userId && this.mode) require("@events/bus").bus.emit(require("@config/constants").EVENTS.BROKER.STATE_CHANGED, { userId: this.userId, mode: this.mode, payload: {} }); } catch (e) {}
-        return {
-            success: true,
-            orderId: "metaapi_skel_" + Date.now(),
-            executionPrice: intent.price || 0
-        };
+    async executeOrder() {
+        return this._notImplemented("Broker order execution");
     }
 
-    /**
-     * Dispatches complete liquidation directives.
-     * @param {string} symbol 
-     * @param {string} runtimeId 
-     */
-    async liquidatePosition(symbol, runtimeId) {
-        console.log(`[MetaApiConnector:Skeleton] Liquidating position: ${symbol} for ${runtimeId}`);
-        try { if (this.userId && this.mode) require("@events/bus").bus.emit(require("@config/constants").EVENTS.BROKER.STATE_CHANGED, { userId: this.userId, mode: this.mode, payload: {} }); } catch (e) {}
-        return {
-            success: true,
-            message: "Skeleton placeholder position clear executed."
-        };
+    async liquidatePosition() {
+        return this._notImplemented("Broker position liquidation");
     }
 
-    /**
-     * Retrieves structural position snapshot.
-     * @param {string} symbol 
-     */
-    async getPositionSnapshot(symbol) {
-        return {
-            positions: {},
-            openCount: 0,
-            totalUnrealized: 0
-        };
+    async getPositionSnapshot() {
+        throw this._unavailableError("Broker position snapshot");
     }
 
-    /**
-     * Retrieves structural account equity.
-     */
     async getEquity() {
-        return 0;
+        throw this._unavailableError("Broker equity snapshot");
+    }
+
+    _unavailableError(operation) {
+        const error = new Error(`${operation} requires a verified MetaApi transport.`);
+        error.code = "LIVE_CONNECTOR_NOT_IMPLEMENTED";
+        return error;
+    }
+
+    _notImplemented(operation) {
+        return {
+            success: false,
+            code: "LIVE_CONNECTOR_NOT_IMPLEMENTED",
+            message: `${operation} requires a verified MetaApi transport and broker acknowledgement.`,
+        };
     }
 }
 

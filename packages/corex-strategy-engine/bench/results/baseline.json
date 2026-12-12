@@ -1,0 +1,85 @@
+{
+  "benchmark": "tick-throughput",
+  "node": "v22.20.0",
+  "platform": "win32",
+  "arch": "x64",
+  "indicators": [
+    "ema",
+    "sma",
+    "rsi",
+    "atr",
+    "macd",
+    "bollingerbands",
+    "stochastic",
+    "adx",
+    "wma",
+    "zscore"
+  ],
+  "indicatorCount": 10,
+  "fixtureSizeBars": 200000,
+  "warmupBars": 2000,
+  "measuredBars": 200000,
+  "runs": [
+    {
+      "run": 1,
+      "elapsedMs": 1506.255,
+      "barsPerSecond": 132780,
+      "msPerBar": 0.007531,
+      "gcCount": 137,
+      "gcDurationMs": 94.514,
+      "heapGrowthBytes": 1605408,
+      "checksum": 236.42843946
+    },
+    {
+      "run": 2,
+      "elapsedMs": 1509.888,
+      "barsPerSecond": 132460,
+      "msPerBar": 0.007549,
+      "gcCount": 73,
+      "gcDurationMs": 45.584,
+      "heapGrowthBytes": 820016,
+      "checksum": 148.4086916
+    },
+    {
+      "run": 3,
+      "elapsedMs": 1168.318,
+      "barsPerSecond": 171186,
+      "msPerBar": 0.005842,
+      "gcCount": 37,
+      "gcDurationMs": 30.72,
+      "heapGrowthBytes": 418912,
+      "checksum": 162.67900652
+    }
+  ],
+  "timing": {
+    "minMs": 1168.318,
+    "medianMs": 1506.255,
+    "maxMs": 1509.888,
+    "barsPerSecond": 132780,
+    "msPerBar": 0.007531
+  },
+  "gc": {
+    "count": 247,
+    "totalGcPauseMs": 170.818,
+    "perRun": [
+      {
+        "run": 1,
+        "gcCount": 137,
+        "gcDurationMs": 94.514
+      },
+      {
+        "run": 2,
+        "gcCount": 73,
+        "gcDurationMs": 45.584
+      },
+      {
+        "run": 3,
+        "gcCount": 37,
+        "gcDurationMs": 30.72
+      }
+    ]
+  },
+  "memory": {
+    "medianHeapGrowthBytes": 820016
+  }
+}

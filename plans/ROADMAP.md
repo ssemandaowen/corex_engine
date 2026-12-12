@@ -98,6 +98,13 @@ Baseline statuses, branches, PR numbers and SHAs were refreshed against Git and 
 | P5 | Delete legacy strategy path | LATER | P3, P4 |
 | P6 | Risk single-source + dead pipeline removal | LATER | P5 |
 
+### STRATEGY-API — R2 runtime correctness and security
+
+| ID | Title | Status | Depends on |
+|---|---|---|---|
+| R2 | Lifecycle dispatch, warmup, shutdown/restart, state consistency, isolation and worker security (`plans/tasks/R2-runtime-correctness-and-security.md`) | DONE (evidence `19ec013`, PR #86) | R1 `1.0.0` (APPROVED) |
+| R3 | Contract classification (M1) and generated four-view contract (M2) (`plans/tasks/R3-contract-classification-and-generation.md`) | READY | R2 DONE |
+
 ### ENGINE-02B — engine coordination cleanup
 
 | ID | Title | Status | Depends on |
@@ -180,6 +187,27 @@ Owen approved the complete `Refined proposal v2.md` as the planning baseline. Th
 - P3 was selected and started after P2 completion. P4 remains the next strategy-engine workstream after P3, subject to its dependencies and Owen's approval. STAGE-3 and STAGE-4 status still require Owen confirmation.
 - D1, D2, D4, D5, D6, D9 remain open. D3 and D8 remain governed by their existing roadmap entries. D7 stays unchanged. The separate live-session decision, terminal-protocol decision, StrategyHost decision and SH-3 cap values are deferred to their own gates.
 - Before any stage starts, verify Claude's snapshot findings against the current dirty checkout, complete the applicable unknowns U-1 to U-12, preserve all pre-existing modifications, and create one bounded task/PR with explicit tests, migration, rollback and stop conditions.
+
+## 4B. Strategy API standardization — R1 approved; R2 complete; R3 ready (2026-12-12)
+
+Owen approved **R0 architectural reconciliation** and **R1 contract design** on 2026-12-12. The target specification is **APPROVED at `1.0.0`** and is the implementation authority for R2–R7. **R2 (runtime correctness and security) is COMPLETE** with evidence on commit `19ec013` (branch `r2/runtime-correctness-and-security`, PR #86); P3 remains `IN PROGRESS`. **R3 (contract classification and generated contract) is READY** and is the next stage. R4–R7 remain blocked until R3 acceptance.
+
+- **R0 deliverable:** `plans/reports/R0_STRATEGY_API_RECONCILIATION.md`.
+- **R1 deliverable:** `plans/architecture/STRATEGY_API_TARGET_ARCHITECTURE.md` (`1.0.0`, **APPROVED**).
+- **R2 task/evidence:** `plans/tasks/R2-runtime-correctness-and-security.md` (ACCEPTED; RC/SEC/VAL evidence + regression baseline).
+- **R3 task:** `plans/tasks/R3-contract-classification-and-generation.md` (READY; M1 classification first, then M2 generated contract).
+- **Research evidence:** `plans/reports/STRATEGY_API_STANDARDIZATION_RESEARCH.md` is preserved unchanged. The OpenCode report is referenced by Owen but is not committed; it must be preserved (OD-10).
+
+**Verified baseline (R0):** branch `engine/s0-safety-net`, HEAD `de33ad8`, `origin/main` `a4083ce`, merge base `1f39d1f`, divergence 5/3 (origin-only/branch-only), 255-entry dirty worktree. Legacy strategy paths: **0 on HEAD, 19 on `origin/main`**. `front_end_next/` is untracked. Key runtime and `Strategy.js` files are modified vs HEAD, so findings describe the worktree, not a clean commit.
+
+**Status rules for this gate:**
+- P3 remains `IN PROGRESS`. R2 is `DONE`; R3 is `READY`. P4/P5 remain `LATER`.
+- The deletions already present on `engine/s0-safety-net` are **quarantined, unaccepted work**. P4/P5 may not be marked DONE, merged or extended without a merged PR and evidence that every stored strategy still compiles.
+- No new strategy methods, context fields, commands or lifecycle hooks may be introduced during R3. Existing-surface classification (TAS §5) is the first R3 deliverable and gates contract generation.
+- Runtime correctness (RC-01..RC-14) and security (SEC-01..SEC-07) are release acceptance requirements; R2 evidence is recorded on `19ec013`. PR #86 CI note: Kilo Code Review is `action_required` for account credits (not a code failure); Graphify checks are neutral/advisory.
+- R3 acceptance requires classification evidence plus generated-contract drift tests; code alone does not close it.
+
+**Next gate:** R3 M1 classification on a named branch, then M2 generated contract. R4–R7 remain blocked until R3 acceptance.
 
 ## 5. Open decisions (D1–D9 remain OPEN; proposal approval does not silently close them)
 

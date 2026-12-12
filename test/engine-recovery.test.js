@@ -23,7 +23,8 @@ jest.mock("@data", () => ({
         getMetrics: jest.fn(() => ({ symbols: [], totalTicks: 0, lastTickAt: 0, startedAt: null }))
     },
     DataProviderFactory: { fetchHistorical: jest.fn(async () => []) },
-    legacyMarketData: { cleanup: jest.fn() }
+    registerAccountConnectorSchemas: jest.fn(),
+    stop: jest.fn()
 }));
 
 jest.mock("@core/services/postgres", () => ({

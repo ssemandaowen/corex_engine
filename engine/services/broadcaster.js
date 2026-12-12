@@ -9,7 +9,6 @@ const { BUS_EVENT_TO_WS, WS_EVENT_TYPES } = require("@config/constants");
 const logger = require("@utils/logger");
 const engine = require("@core/core/engine");
 const loader = require("@core/strategyLoader");
-const { mt5Bridge } = require("corex-broker-contract");
 const { getMarketStatus, marketConnectivityLabel } = require("@core/services/marketStatus");
 const { parseScopedId, fromScopedId } = require("@core/services/userScope");
 const db = require("@core/services/postgres");
@@ -17,8 +16,8 @@ const jobWorkerSupervisor = require("@core/services/jobWorkerSupervisor");
 
 let lastCpuUsage = process.cpuUsage();
 let lastCpuTime = Date.now();
-// Cached once per statusInterval tick (server-side, shared by every client) so
-// adding this to the WS payload never means "N clients = N DB round trips".
+// Cached by one shared health probe so adding this to the WS payload never means
+// "N clients = N DB round trips".
 let lastDbStatus = "DISABLED";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -35,10 +34,8 @@ const WS_MAX_BUFFERED_BYTES = Math.max(
     256 * 1024,
     Number(process.env.COREX_WS_MAX_BUFFERED_BYTES || 5 * 1024 * 1024)
 );
-const WS_STATUS_INTERVAL_MS  = Math.max(1000, Number(process.env.COREX_WS_STATUS_INTERVAL_MS  || 8000));
-const WS_FEED_INTERVAL_MS    = Math.max(1000, Number(process.env.COREX_WS_FEED_INTERVAL_MS    || 8000));
-const WS_MT5_INTERVAL_MS     = Math.max(1000, Number(process.env.COREX_WS_MT5_INTERVAL_MS     || 5000));
 const WS_TICK_INTERVAL_MS    = Math.max(0,    Number(process.env.COREX_WS_TICK_INTERVAL_MS    || 0));
+const WS_STATUS_INTERVAL_MS  = Math.max(2_000, Number(process.env.COREX_WS_STATUS_INTERVAL_MS  || 10_000));
 
 /**
  * How many consecutive back-pressure misses before we force-disconnect a client.
@@ -66,46 +63,54 @@ const WS_SYSTEM_LOGS_ADMIN_ONLY = ["1", "true", "yes", "on"].includes(
 
 const WS_GLOBAL_EVENT_TYPES = new Set([
     WS_EVENT_TYPES.DATA_TICK,
-    WS_EVENT_TYPES.DATA_CANDLE,
     WS_EVENT_TYPES.STATUS_UPDATE,
     WS_EVENT_TYPES.FEED_METRICS,
-    WS_EVENT_TYPES.MT5_CONNECTED,
-    WS_EVENT_TYPES.MT5_DISCONNECTED,
-    WS_EVENT_TYPES.MT5_AUTHORIZED,
-    WS_EVENT_TYPES.MT5_AUTH_FAILED,
-    WS_EVENT_TYPES.MT5_HEARTBEAT,
-    WS_EVENT_TYPES.MT5_ACCOUNT_SYNC,
-    WS_EVENT_TYPES.MT5_POSITIONS_SYNC,
-    WS_EVENT_TYPES.MT5_ORDER_REQUEST,
-    WS_EVENT_TYPES.MT5_ORDER_RESULT,
 ]);
 
-const WS_USER_SCOPED_EVENT_TYPES = new Set([ 
+const WS_USER_SCOPED_EVENT_TYPES = new Set([
+    WS_EVENT_TYPES.DATA_CANDLE,
     WS_EVENT_TYPES.ORDER_CREATED, 
     WS_EVENT_TYPES.ORDER_FILLED, 
+    WS_EVENT_TYPES.ORDER_REJECTED,
     WS_EVENT_TYPES.ORDER_CANCELLED, 
     WS_EVENT_TYPES.ORDER_UPDATED, 
     WS_EVENT_TYPES.POSITION_UPDATED, 
     WS_EVENT_TYPES.PORTFOLIO_UPDATED, 
-    WS_EVENT_TYPES.STRATEGY_SIGNAL, 
+    WS_EVENT_TYPES.STRATEGY_SIGNAL,
+    WS_EVENT_TYPES.STRATEGY_SIGNAL_EXECUTED,
     WS_EVENT_TYPES.STRATEGY_LOADED, 
     WS_EVENT_TYPES.STRATEGY_UNLOADED, 
     WS_EVENT_TYPES.STRATEGY_START, 
     WS_EVENT_TYPES.STRATEGY_STOP, 
-    WS_EVENT_TYPES.STRATEGY_STATE, 
+    WS_EVENT_TYPES.STRATEGY_STATE,
+    WS_EVENT_TYPES.STRATEGY_PARAMS_UPDATED,
+    WS_EVENT_TYPES.STRATEGY_METRICS_TICK,
     WS_EVENT_TYPES.STRATEGY_PLOT_UPDATE,
+    WS_EVENT_TYPES.RUNTIME_MEMORY_WARNING,
+    WS_EVENT_TYPES.RUNTIME_FAILED,
+    WS_EVENT_TYPES.RUNTIME_STOPPED,
     WS_EVENT_TYPES.WORKER_STATE, 
     WS_EVENT_TYPES.BACKTEST_PROGRESS, 
     WS_EVENT_TYPES.BACKTEST_UPLOAD_CREATED, 
     WS_EVENT_TYPES.BACKTEST_UPLOAD_DELETED, 
     WS_EVENT_TYPES.BACKTEST_UPLOAD_ARCHIVED 
-]); 
+]);
+
+const WS_NON_REPLAYABLE_EVENT_TYPES = new Set([
+    WS_EVENT_TYPES.DATA_TICK,
+    WS_EVENT_TYPES.DATA_CANDLE,
+    WS_EVENT_TYPES.STATUS_UPDATE,
+    WS_EVENT_TYPES.FEED_METRICS,
+    WS_EVENT_TYPES.STRATEGY_METRICS_TICK,
+    WS_EVENT_TYPES.STRATEGY_PLOT_UPDATE,
+    WS_EVENT_TYPES.BACKTEST_PROGRESS
+]);
 
 // Production-safe defaults: status-only unless the client explicitly subscribes.
 const DEFAULT_CHANNELS_RAW = String(process.env.COREX_WS_DEFAULT_CHANNELS || "status").trim().toLowerCase();
 const DEFAULT_CHANNELS = new Set(
     DEFAULT_CHANNELS_RAW === "all"
-        ? ["status", "feed", "system", "strategy", "execution", "market", "mt5"]
+        ? ["status", "feed", "system", "strategy", "runtime", "execution", "market"]
         : parseCsv(DEFAULT_CHANNELS_RAW)
 );
 
@@ -128,13 +133,15 @@ class Broadcaster {
         this.isInitialized     = false;
         this.heartbeatInterval = null;
         this.statusInterval    = null;
-        this.feedInterval      = null;
-        this.mt5Interval       = null;
+        this.feedMetricsTimer = null;
         this.tickFlushInterval = null;
         this.dbHealthInterval  = null;
 
         /** symbol → { payload, meta }  (tick aggregation) */
         this.latestTickBySymbol = new Map();
+
+        /** Recent low-volume operational events replayed to newly subscribed clients. */
+        this.recentEvents = [];
 
         /** Registered bus listeners — kept so we can cleanly remove them on stop(). */
         this._listeners = [];
@@ -160,19 +167,13 @@ class Broadcaster {
         this._bindInternalEvents();
 
         this.heartbeatInterval = setInterval(() => this._heartbeat(), 30_000);
-        this.statusInterval    = setInterval(() => this._emitStatusUpdate(),  WS_STATUS_INTERVAL_MS);
-        this.feedInterval      = setInterval(() => this._emitFeedMetrics(),   WS_FEED_INTERVAL_MS);
-        // One lightweight DB ping shared by every client, on its own slow cadence —
-        // NOT per-client polling. _emitStatusUpdate just reads the cached result.
+        // One shared server-side telemetry snapshot replaces per-browser polling.
+        this.statusInterval = setInterval(() => this._emitStatusUpdate(), WS_STATUS_INTERVAL_MS);
+        // Runtime, market-feed and bridge state are pushed by their source events.
+        // The only recurring task here is the shared database health probe; it
+        // does not refresh runtime membership or strategy state in connected UIs.
         this._refreshDbHealth();
-        this.dbHealthInterval  = setInterval(() => this._refreshDbHealth(), 10_000);
-        // FIX 3: Gate MT5 interval behind isConnected check — no MT5 = no broadcast
-        this.mt5Interval       = setInterval(() => {
-            const bridgeStatus = mt5Bridge.getStatus();
-            if (bridgeStatus?.connected || bridgeStatus?.authorized) {
-                this._emitMt5Status();
-            }
-        }, WS_MT5_INTERVAL_MS);
+        this.dbHealthInterval = setInterval(() => this._refreshDbHealth(), 10_000);
 
         if (WS_TICK_INTERVAL_MS > 0) {
             this.tickFlushInterval = setInterval(() => this._flushTickAggregation(), WS_TICK_INTERVAL_MS);
@@ -187,14 +188,13 @@ class Broadcaster {
     _bindInternalEvents() {
         BUS_EVENT_TO_WS.forEach(({ event, type, category }) => {
             const handler = (payload, meta) => {
-            // Standardize the envelope IMMEDIATELY
                 const envelope = {
                     type,
                     payload,
-                    meta: { 
-                        ...meta, 
-                        category, 
-                        userId: this._resolveScopedUserId(meta, payload) 
+                    meta: {
+                        ...meta,
+                        category,
+                        userId: this._resolveScopedUserId(meta, payload)
                     }
                 };
                 this.transmit(envelope.type, envelope.payload, envelope.meta);
@@ -202,6 +202,42 @@ class Broadcaster {
             bus.on(event, handler);
             this._listeners.push({ event, handler });
         });
+
+        const bindRefresh = (event, handler) => {
+            bus.on(event, handler);
+            this._listeners.push({ event, handler });
+        };
+        const publishStatus = () => this._emitStatusUpdate();
+        [
+            EVENTS.SYSTEM.STRATEGY_LOADED,
+            EVENTS.SYSTEM.STRATEGY_UNLOADED,
+            EVENTS.SYSTEM.STRATEGY_START,
+            EVENTS.SYSTEM.STRATEGY_STOP,
+            EVENTS.SYSTEM.STATE_CHANGED,
+            EVENTS.SYSTEM.WORKER_STATE,
+            EVENTS.SYSTEM.SETTINGS_UPDATED,
+            EVENTS.BROKER.STATE_CHANGED,
+        ].forEach((event) => bindRefresh(event, publishStatus));
+
+        const publishFeed = () => this._scheduleFeedMetrics();
+        [
+            EVENTS.MARKET.TICK,
+            EVENTS.MARKET.CANDLE,
+            EVENTS.MARKET.CONNECTION_LOST,
+            EVENTS.BROKER.STATE_CHANGED
+        ].forEach((event) => bindRefresh(event, publishFeed));
+
+    }
+
+    _scheduleFeedMetrics() {
+        if (this.feedMetricsTimer) return;
+        this.feedMetricsTimer = setTimeout(() => {
+            this.feedMetricsTimer = null;
+            this._emitFeedMetrics();
+        }, 250);
+        if (this.feedMetricsTimer && typeof this.feedMetricsTimer.unref === "function") {
+            this.feedMetricsTimer.unref();
+        }
     }
 
     _unbindInternalEvents() {
@@ -254,10 +290,24 @@ class Broadcaster {
         }
 
         // ── Stringify ONCE ───────────────────────────────────────────────────
-        const message = this._stringifyWsMessage(type, payload, {
+        const routedMeta = {
             ...(meta && typeof meta === "object" ? meta : {}),
             ...(routedUserId ? { userId: routedUserId } : {})
-        });
+        };
+        const message = this._stringifyWsMessage(type, payload, routedMeta);
+
+        // Keep a bounded, in-memory replay window for operational activity.
+        // High-volume market and telemetry streams remain live-only.
+        const replayable = !WS_NON_REPLAYABLE_EVENT_TYPES.has(type);
+        if (replayable) {
+            this.recentEvents.push({
+                type,
+                channel: channel || this._channelForType(type),
+                userId: routedUserId || null,
+                message
+            });
+            if (this.recentEvents.length > 200) this.recentEvents.splice(0, this.recentEvents.length - 200);
+        }
 
         // ── Fan-out ──────────────────────────────────────────────────────────
         this.wss.clients.forEach((client) => {
@@ -288,7 +338,6 @@ class Broadcaster {
         if (type === WS_EVENT_TYPES.STATUS_UPDATE) return "status";
         if (type === WS_EVENT_TYPES.FEED_METRICS)  return "feed";
         if (type === WS_EVENT_TYPES.WORKER_STATE)  return "system";
-        if (String(type || "").startsWith("MT5"))  return "mt5";
         return "";
     }
 
@@ -375,12 +424,14 @@ class Broadcaster {
      * frequently in production logs, fix the event source.
      */
     _resolveScopedUserId(meta = {}, payload = {}) {
-        const direct = String(meta?.userId || "").trim();
+        const direct = String(meta?.userId || payload?.userId || "").trim();
         if (direct) return direct;
 
         const candidates = [
             meta?.strategyId,
+            meta?.runtimeId,
             payload?.strategyId,
+            payload?.runtimeId,
             payload?.strategy_id,
             payload?.strategyName,
             payload?.strategy_name,
@@ -413,6 +464,9 @@ class Broadcaster {
                 eventId: meta.eventId || this._newEventId(type, meta.ts),
                 // Explicitly map required fields instead of ...meta
                 userId: meta.userId,
+                accountId: meta.accountId ?? payload?.accountId ?? null,
+                runtimeId: meta.runtimeId || payload?.runtimeId,
+                strategyId: meta.strategyId || payload?.strategyId,
                 channel: meta.channel,
                 category: meta.category
             }
@@ -460,6 +514,20 @@ class Broadcaster {
         });
     }
 
+    _replayRecentEvents(ws) {
+        if (!ws || ws.readyState !== WebSocket.OPEN || !Array.isArray(this.recentEvents)) return;
+        for (const event of this.recentEvents) {
+            if (event.userId && ws.userId !== event.userId) continue;
+            if (
+                WS_SYSTEM_LOGS_ADMIN_ONLY && !event.userId &&
+                (event.type === WS_EVENT_TYPES.SYSTEM_LOG || event.type === WS_EVENT_TYPES.SYSTEM_ERROR) &&
+                String(ws.role || "").toLowerCase() !== "admin"
+            ) continue;
+            if (!this._isSubscribed(ws, event.channel, event.type, {})) continue;
+            this._safeSend(ws, event.message);
+        }
+    }
+
     _handleClientMessage(ws, msg) {
         if (!ws) return;
         let parsed;
@@ -496,6 +564,7 @@ class Broadcaster {
                     else                      ws.subscriptions.symbols.delete(sym);
                 }
             }
+            if (type === "SUBSCRIBE") this._replayRecentEvents(ws);
             return;
         }
 
@@ -568,7 +637,6 @@ class Broadcaster {
             const usedMem  = totalMem - freeMem;
             const ramPct   = totalMem > 0 ? (usedMem / totalMem) * 100 : 0;
 
-            const bridgeStatus  = mt5Bridge.getStatus();
             const marketStatus  = getMarketStatus();
             const rawStrategies = typeof loader.listStrategies === "function"
                 ? loader.listStrategies()
@@ -576,6 +644,7 @@ class Broadcaster {
 
             const sharedSystemStatus = {
                 status: "OPERATIONAL",
+                uptimeSeconds: Math.floor(uptime),
                 uptime: `${Math.floor(uptime / 3600)}h ${Math.floor((uptime % 3600) / 60)}m`,
                 // FIX (Owen, Jul 2026): these two used to only be available via
                 // REST /status, which HomeView polled every 5s per client. `db`
@@ -595,10 +664,6 @@ class Broadcaster {
                 connectivity: {
                     marketData:       marketConnectivityLabel(marketStatus),
                     marketDataDetail: marketStatus,
-                    bridge:           bridgeStatus.authorized
-                        ? "CONNECTED"
-                        : bridgeStatus.connected ? "PENDING_AUTH" : "DISCONNECTED",
-                    bridgeDetail: bridgeStatus,
                     latency:      marketStatus.lastLatency || 0
                 }
             };
@@ -660,6 +725,8 @@ class Broadcaster {
         try {
             const marketStatus = getMarketStatus();
             const brokerInfo   = {
+                provider: marketStatus.provider || "No active runtime provider",
+                source: marketStatus.source || "runtime-provider-instances",
                 connected:            !!marketStatus.connected,
                 websocketEnabled:     !!marketStatus.websocketEnabled,
                 state:                marketConnectivityLabel(marketStatus),
@@ -678,70 +745,33 @@ class Broadcaster {
             }
 
             const engineMetrics = engine.getFeedMetrics();
+            const buildMessage = (userId) => {
+                // Feed health is global, but runtime rows are account-owned.
+                // Never fan another user's runtime/account identifiers to this client.
+                const scopedEngineMetrics = {
+                    ...engineMetrics,
+                    strategies: (engineMetrics.strategies || []).filter((runtime) => runtime.userId === userId),
+                };
+                return this._stringifyWsMessage(
+                    WS_EVENT_TYPES.FEED_METRICS,
+                    { broker: brokerInfo, engine: scopedEngineMetrics },
+                    { category: "feed", channel: "feed", userId }
+                );
+            };
 
-            // Stringify once — sent to all eligible clients.
-            const message = this._stringifyWsMessage(
-                WS_EVENT_TYPES.FEED_METRICS,
-                { broker: brokerInfo, engine: engineMetrics },
-                { category: "feed", channel: "feed" }
-            );
+            if (target) return void this._safeSend(target, buildMessage(target.userId));
 
-            if (target) return void this._safeSend(target, message);
-
+            const messagesByUser = new Map();
             this.wss.clients.forEach((ws) => {
                 if (!this._isSubscribed(ws, "feed", WS_EVENT_TYPES.FEED_METRICS, null)) return;
-                this._safeSend(ws, message);
+                const userId = String(ws.userId || "");
+                if (!messagesByUser.has(userId)) messagesByUser.set(userId, buildMessage(userId));
+                this._safeSend(ws, messagesByUser.get(userId));
             });
 
         } catch (err) {
             // Do not flood logs — surface as warn and keep service alive
             logger.warn(`[WS] FEED_METRICS failed: ${err && err.message ? err.message : String(err)}`);
-        }
-    }
-
-    _emitMt5Status(target = null) {
-        try {
-            if (!this.wss?.clients) return;
-
-            const bridge  = mt5Bridge.getStatus();
-            const status  = bridge.authorized
-                ? "CONNECTED"
-                : bridge.connected ? "PENDING_AUTH" : "DISCONNECTED";
-
-            const publicPayload = { bridgeStatus: status, bridge, account: null, positions: [] };
-            const adminPayload  = {
-                bridgeStatus: status,
-                bridge,
-                account:   mt5Bridge.getAccountSnapshot(),
-                positions: mt5Bridge.getPositions()
-            };
-
-            // Stringify each privilege tier once.
-            const publicMsg = this._stringifyWsMessage(
-                WS_EVENT_TYPES.MT5_BRIDGE_STATUS,
-                publicPayload,
-                { category: "mt5", channel: "mt5" }
-            );
-            const adminMsg = this._stringifyWsMessage(
-                WS_EVENT_TYPES.MT5_BRIDGE_STATUS,
-                adminPayload,
-                { category: "mt5", channel: "mt5" }
-            );
-
-            const sendTo = (ws) => {
-                const isAdmin = String(ws?.role || "").toLowerCase() === "admin";
-                this._safeSend(ws, isAdmin ? adminMsg : publicMsg);
-            };
-
-            if (target) return void sendTo(target);
-
-            this.wss.clients.forEach((ws) => {
-                if (!this._isSubscribed(ws, "mt5", "MT5_BRIDGE_STATUS", null)) return;
-                sendTo(ws);
-            });
-
-        } catch (err) {
-            logger.warn(`[WS] MT5_BRIDGE_STATUS failed: ${err.message}`);
         }
     }
 
@@ -764,10 +794,12 @@ class Broadcaster {
         };
         clearIfSet("heartbeatInterval");
         clearIfSet("statusInterval");
-        clearIfSet("feedInterval");
-        clearIfSet("mt5Interval");
         clearIfSet("tickFlushInterval");
         clearIfSet("dbHealthInterval");
+        if (this.feedMetricsTimer) {
+            clearTimeout(this.feedMetricsTimer);
+            this.feedMetricsTimer = null;
+        }
 
         this.latestTickBySymbol.clear();
         this._unbindInternalEvents();

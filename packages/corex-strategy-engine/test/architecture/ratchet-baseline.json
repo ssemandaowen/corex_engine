@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-11-23",
+  "sourceRoot": "src",
+  "sourceFileCount": 93,
+  "patterns": {
+    "shiftCalls": "\\.shift\\s*\\(",
+    "dateNowCalls": "Date\\.now\\s*\\(",
+    "toFixedCalls": "\\.toFixed\\s*\\(",
+    "aliasRequires": "require\\(\\s*[\"']@"
+  },
+  "counts": {
+    "shiftCalls": 37,
+    "dateNowCalls": 18,
+    "toFixedCalls": 3,
+    "aliasRequires": 4
+  },
+  "note": "Measured from the current S0 branch baseline. Counts are a ceiling; future changes may reduce them but must not increase them."
+}

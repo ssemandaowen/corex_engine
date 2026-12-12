@@ -6,7 +6,6 @@ const BacktestDriver = require("../src/drivers/BacktestDriver");
 const CoreXPaperDriver = require("../src/drivers/CoreXPaperDriver");
 const MetaApiDriver = require("../src/drivers/MetaApiDriver");
 const MetaApiConnector = require("../src/connectors/MetaApiConnector");
-const MT5MQL5Connector = require("../src/connectors/MT5MQL5Connector");
 
 describe("RuntimeBrokerFactory", () => {
     beforeEach(() => {
@@ -39,6 +38,26 @@ describe("RuntimeBrokerFactory", () => {
         expect(broker.initialCash).toBe(PAPER_BROKER_DEFAULTS.INITIAL_CASH);
     });
 
+    test("isolates paper broker identity by trading account", () => {
+        const first = factory.createBroker(MODES.PAPER, {
+            runtimeId: "u1::strat::EURUSD::PAPER::ACCOUNT::cx_pap_first",
+            symbol: "EURUSD",
+            userId: "u1",
+            accountId: "cx_pap_first"
+        });
+        const second = factory.createBroker(MODES.PAPER, {
+            runtimeId: "u1::strat::EURUSD::PAPER::ACCOUNT::cx_pap_second",
+            symbol: "EURUSD",
+            userId: "u1",
+            accountId: "cx_pap_second"
+        });
+        expect(first).not.toBe(second);
+        expect(first.accountId).toBe("cx_pap_first");
+        expect(second.accountId).toBe("cx_pap_second");
+        expect(first.getAccountSnapshot().accountId).toBe("cx_pap_first");
+        expect(second.getAccountSnapshot().accountId).toBe("cx_pap_second");
+    });
+
     test("creates MetaApiDriver for LIVE mode with metaapi connector", () => {
         const broker = factory.createBroker(MODES.LIVE, {
             runtimeId: "u1::strat::EURUSD::LIVE",
@@ -61,15 +80,9 @@ describe("RuntimeBrokerFactory", () => {
         expect(broker.connector).toBeInstanceOf(MetaApiConnector);
     });
 
-    test("selects MT5MQL5Connector when connectorType is mt5", () => {
-        const broker = factory.createBroker(MODES.LIVE, {
-            runtimeId: "u1::strat::EURUSD::LIVE",
-            symbol: "EURUSD",
-            userId: "u1",
-            connectorType: "mt5"
-        });
-        expect(broker).toBeInstanceOf(MetaApiDriver);
-        expect(broker.connector).toBeInstanceOf(MT5MQL5Connector);
+    test("rejects the retired MT5 bridge connector", () => {
+        expect(() => new MetaApiDriver({ runtimeId: "u1::s::EURUSD::LIVE", connectorType: "mt5" }))
+            .toThrow(/Unsupported live connector 'mt5'/);
     });
 
     test("normalizes lowercase mode strings", () => {

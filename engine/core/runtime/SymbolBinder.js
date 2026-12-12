@@ -24,6 +24,7 @@
  */
 
 const { resolveInstrument } = require("corex-broker-contract");
+const symbolRegistry = require("@config/symbols");
 
 const SYMBOL_NOT_SUPPORTED_BY_STRATEGY = "SYMBOL_NOT_SUPPORTED_BY_STRATEGY";
 
@@ -67,7 +68,7 @@ function _instrumentWith(identitySymbol, declaredSymbol, instrument, extra = {})
  *
  * @param {string[]} declaredSymbols
  * @param {string} requestedSymbol
- * @param {{ allowOutsideUniverse?: boolean }} [opts]
+ * @param {{ allowOutsideUniverse?: boolean, base?: string, quote?: string }} [opts]
  * @returns {{ canonical: string, assetClass: string, base: string|null, quote: string|null,
  *             pipScale: number, identitySymbol: string, declaredSymbol: string|null,
  *             outsideUniverse?: boolean }}
@@ -79,14 +80,41 @@ function bindSymbol(declaredSymbols, requestedSymbol, opts = {}) {
     const declared = _toDeclaredList(declaredSymbols);
     const requestedRaw = requestedSymbol == null ? "" : String(requestedSymbol).trim();
 
+    // ── Dynamic registration: no declared universe ──────────────────────────
+    // A strategy that declares no symbols can bind any symbol resolvable
+    // through the global symbol registry (base/quote or canonical spelling).
+    // This is the "not defined in script → dynamic registration" path.
     if (declared.length === 0) {
-        // Defensive fallback for missing/legacy metadata only. Authorable
-        // strategies cannot reach this branch (constructors/compiler reject []).
-        const instrument = resolveInstrument(requestedRaw);
-        if (!instrument.canonical) {
-            throw new SymbolBindingError({ requested: requestedRaw, declared });
+        let resolved = null;
+
+        // Prefer explicit base/quote registration when provided.
+        if (opts.base && opts.quote) {
+            resolved = symbolRegistry.resolveByBaseQuote(opts.base, opts.quote);
         }
-        return _instrumentWith(instrument.canonical, null, instrument);
+        // Fall back to canonical symbol lookup through the registry.
+        if (!resolved && requestedRaw) {
+            resolved = symbolRegistry.resolve(requestedRaw);
+        }
+
+        if (resolved) {
+            return _instrumentWith(
+                resolved.canonical,
+                null,
+                resolved,
+                { outsideUniverse: true }
+            );
+        }
+
+        // No registry entry and no resolvable instrument: reject.
+        if (!allowOutsideUniverse) {
+            const instrument = resolveInstrument(requestedRaw);
+            if (!instrument.canonical) {
+                throw new SymbolBindingError({ requested: requestedRaw, declared });
+            }
+            return _instrumentWith(instrument.canonical, null, instrument);
+        }
+
+        throw new SymbolBindingError({ requested: requestedRaw, declared });
     }
 
     const effectiveRequested = requestedRaw || declared[0];
@@ -121,8 +149,10 @@ function bindSymbol(declaredSymbols, requestedSymbol, opts = {}) {
  * Build the composite runtime identity. Unchanged from the historical scheme:
  * `<strategyId>::<symbol>::<mode>`.
  */
-function runtimeIdFor(strategyId, identitySymbol, mode) {
-    return `${strategyId}::${identitySymbol}::${mode}`;
+function runtimeIdFor(strategyId, identitySymbol, mode, accountId = null) {
+    const base = `${strategyId}::${identitySymbol}::${mode}`;
+    const account = String(accountId || "").trim();
+    return account ? `${base}::ACCOUNT::${account}` : base;
 }
 
 /**

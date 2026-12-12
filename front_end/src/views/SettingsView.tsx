@@ -56,60 +56,7 @@ const CONFIG_SCHEMAS = {
       }
     }
   },
-  connectors: {
-    type: 'object',
-    properties: {
-      mt5AccountId: {
-        type: 'string',
-        title: 'MetaTrader 5 Account ID',
-        description: 'Primary identifier for MT5 broker login',
-        default: '842210',
-      },
-      mt5Server: {
-        type: 'string',
-        title: 'Broker Server Name',
-        description: 'The target Metatrader server address',
-        minLength: 3,
-        default: 'MetaQuotes-Demo',
-      },
-      apiSecretKey: {
-        type: 'string',
-        title: 'Connector API Secret Key',
-        description: 'Credentials hash for secure engine transactions',
-        minLength: 8,
-        default: '',
-      }
-    }
-  },
-  account: {
-    type: 'object',
-    properties: {
-      initialCapital: {
-        type: 'number',
-        title: 'Initial Allocation Capital ($)',
-        description: 'Base dollar equity for paper portfolio start',
-        minimum: 1000,
-        maximum: 10000000,
-        default: 100000,
-      },
-      commissionPct: {
-        type: 'number',
-        title: 'Brokerage Commission (%)',
-        description: 'Fixed transactional tax calculated per side trade',
-        minimum: 0,
-        maximum: 5,
-        default: 0.02,
-      },
-      slippageBps: {
-        type: 'number',
-        title: 'Slippage Threshold (BPS)',
-        description: 'Estimated order execution spread in basis points',
-        minimum: 0,
-        maximum: 50,
-        default: 1.5,
-      }
-    }
-  }
+
 };
 
 const validateWithSchema = (field: string, value: any, schema: any) => {
@@ -153,11 +100,9 @@ export default function SettingsView() {
   const { authUser, theme, setTheme } = uiStore;
 
   const [activeTab, setActiveTab] = useState<'system' | 'connectivity' | 'account' | 'editor' | 'appearance' | 'admin'>('system');
-  const [connSubTab, setConnSubTab] = useState<'mt5' | 'metaapi'>('mt5');
+
 
   // Form states
-  const [dbConnStr, setDbConnStr] = useState('postgresql://corex_master:••••••••••••@cloud-postgres.gcp.internal:5432/corex');
-  const [realtimeMode, setRealtimeMode] = useState<'websocket' | 'polling'>('websocket');
   const [dbRequired, setDbRequired] = useState(true);
   const [logLevel, setLogLevel] = useState('INFO');
 
@@ -169,11 +114,7 @@ export default function SettingsView() {
   // Schema validation error feedback
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
-  // Connectivity states
-  const [mt5Config, setMt5Config] = useState({ accountId: '500342119', server: 'ICMarkets-Demo03', platform: 'MT5' });
-  const [metaApiConfig, setMetaApiConfig] = useState({ accountId: '', token: '' });
-  const [apiSecretKey, setApiSecretKey] = useState('');
-  const [testingConnection, setTestingConnection] = useState(false);
+
 
   // Editor states
   const [fontSize, setFontSize] = useState(uiStore.editorFontSize);
@@ -188,10 +129,7 @@ export default function SettingsView() {
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [density, setDensity] = useState<'compact' | 'comfortable'>('compact');
 
-  // Paper Sandbox Account Context states
-  const [initialCapital, setInitialCapital] = useState(100000);
-  const [commissionPct, setCommissionPct] = useState(0.02);
-  const [slippageBps, setSlippageBps] = useState(1.5);
+
 
   // Diagnostics states
   const [diagnostics, setDiagnostics] = useState<any>(null);
@@ -229,8 +167,6 @@ export default function SettingsView() {
       try {
         const sysRes = await systemApi.getSystemSettings();
         if (sysRes.success) {
-          setDbConnStr(sysRes.payload.dbUrl || '');
-          setRealtimeMode(sysRes.payload.realtimeMode?.toLowerCase() === 'poll' ? 'polling' : 'websocket');
           setDbRequired(!!sysRes.payload.dbRequired);
           setLogLevel(sysRes.payload.logLevel || 'INFO');
           if (sysRes.payload.heartbeatInterval !== undefined) {
@@ -244,28 +180,6 @@ export default function SettingsView() {
           }
         }
 
-        const liveRes = await systemApi.getAccountSettings('live');
-        if (liveRes.success) {
-          setMt5Config({
-            accountId: liveRes.payload.accountId || '500342119',
-            server: liveRes.payload.server || 'ICMarkets-Demo03',
-            platform: liveRes.payload.platform || 'MT5'
-          });
-          setMetaApiConfig({
-            accountId: liveRes.payload.accountId || 'ma_9832103a',
-            token: liveRes.payload.token || 'eyJhY2NvdW50SWQiOiJtYV85ODMyMTAzYSIsImV4cGlyZXMiOiIyMDI2LTEyLTMxIn0'
-          });
-          if (liveRes.payload.apiSecretKey !== undefined) {
-            setApiSecretKey(liveRes.payload.apiSecretKey);
-          }
-        }
-
-        const paperRes = await systemApi.getAccountSettings('paper');
-        if (paperRes.success) {
-          setInitialCapital(paperRes.payload.initialCapital || 100000);
-          setCommissionPct(paperRes.payload.commissionPct || 0.02);
-          setSlippageBps(paperRes.payload.slippageBps || 1.5);
-        }
       } catch (err) {
         console.error('Failed to load real settings', err);
       }
@@ -274,28 +188,25 @@ export default function SettingsView() {
     fetchAllSettings();
   }, []);
 
-  // Poll system diagnostics
+  // Diagnostics are refreshed once when the System tab is opened. Live
+  // connectivity and runtime changes arrive through the shared WebSocket.
   useEffect(() => {
-    let interval: any;
-    if (activeTab === 'system') {
-      const getDiag = async () => {
-        const start = Date.now();
-        try {
-          const res = await systemApi.getStatus();
-          if (res.success) {
-            setDiagnostics(res.payload);
-            setPingLatency(Date.now() - start);
-          }
-        } catch (e) {
-          console.error(e);
+    if (activeTab !== 'system') return;
+    let cancelled = false;
+    const getDiag = async () => {
+      const start = Date.now();
+      try {
+        const res = await systemApi.getStatus();
+        if (!cancelled && res.success) {
+          setDiagnostics(res.payload);
+          setPingLatency(Date.now() - start);
         }
-      };
-      getDiag();
-      interval = setInterval(getDiag, 5000);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
+      } catch (e) {
+        if (!cancelled) console.error(e);
+      }
     };
+    getDiag();
+    return () => { cancelled = true; };
   }, [activeTab]);
 
   // Fallback to System tab if User was on Admin and signs out or gets role changed
@@ -326,8 +237,6 @@ export default function SettingsView() {
         }
 
         const res = await systemApi.updateSystemSettings({
-          dbUrl: dbConnStr,
-          realtimeMode: realtimeMode === 'polling' ? 'POLL' : 'WS',
           dbRequired,
           logLevel,
           heartbeatInterval,
@@ -336,55 +245,6 @@ export default function SettingsView() {
         });
         if (res.success) {
           showToast('System & Engine configuration saved and synchronized', 'success');
-        }
-      } else if (section === 'Connectivity') {
-        if (connSubTab === 'mt5') {
-          const accErr = validateWithSchema('mt5AccountId', mt5Config.accountId, CONFIG_SCHEMAS.connectors.properties.mt5AccountId);
-          const srvErr = validateWithSchema('mt5Server', mt5Config.server, CONFIG_SCHEMAS.connectors.properties.mt5Server);
-          const secErr = validateWithSchema('apiSecretKey', apiSecretKey, CONFIG_SCHEMAS.connectors.properties.apiSecretKey);
-
-          if (accErr) newErrors.mt5AccountId = accErr; else delete newErrors.mt5AccountId;
-          if (srvErr) newErrors.mt5Server = srvErr; else delete newErrors.mt5Server;
-          if (secErr) newErrors.apiSecretKey = secErr; else delete newErrors.apiSecretKey;
-
-          setValidationErrors(newErrors);
-
-          if (accErr || srvErr || secErr) {
-            showToast('Connector parameters failed schema validation.', 'error');
-            return;
-          }
-        }
-
-        const payload = connSubTab === 'mt5' 
-          ? { accountId: mt5Config.accountId, server: mt5Config.server, platform: 'MT5', connected: true, apiSecretKey }
-          : { accountId: metaApiConfig.accountId, token: metaApiConfig.token, platform: 'MetaAPI', connected: true };
-        const res = await systemApi.patchAccountSettings('live', payload);
-        if (res.success) {
-          showToast('Connectivity credentials verified and stored securely', 'success');
-        }
-      } else if (section === 'Paper') {
-        const capErr = validateWithSchema('initialCapital', initialCapital, CONFIG_SCHEMAS.account.properties.initialCapital);
-        const comErr = validateWithSchema('commissionPct', commissionPct, CONFIG_SCHEMAS.account.properties.commissionPct);
-        const sliErr = validateWithSchema('slippageBps', slippageBps, CONFIG_SCHEMAS.account.properties.slippageBps);
-
-        if (capErr) newErrors.initialCapital = capErr; else delete newErrors.initialCapital;
-        if (comErr) newErrors.commissionPct = comErr; else delete newErrors.commissionPct;
-        if (sliErr) newErrors.slippageBps = sliErr; else delete newErrors.slippageBps;
-
-        setValidationErrors(newErrors);
-
-        if (capErr || comErr || sliErr) {
-          showToast('Account Context parameters failed schema validation.', 'error');
-          return;
-        }
-
-        const res = await systemApi.patchAccountSettings('paper', {
-          initialCapital,
-          commissionPct,
-          slippageBps
-        });
-        if (res.success) {
-          showToast('Paper Broker Sandbox context settings updated successfully', 'success');
         }
       } else if (section === 'Editor') {
         uiStore.setEditorFontSize(fontSize);
@@ -402,14 +262,6 @@ export default function SettingsView() {
       console.error(e);
       showToast(`Failed to update ${section} configurations`, 'error');
     }
-  };
-
-  const handleTestConnection = () => {
-    setTestingConnection(true);
-    setTimeout(() => {
-      setTestingConnection(false);
-      showToast('Connection parameters verified. Latency: 22ms.', 'success');
-    }, 1500);
   };
 
   const handlePromote = (id: string, name: string) => {
@@ -515,29 +367,15 @@ export default function SettingsView() {
             </div>
 
             <div className="space-y-4 max-w-xl">
-              <div>
-                <label className="block text-[10px] uppercase font-bold text-[var(--ui-muted)] mb-1.5">Database Connection URI</label>
-                <input 
-                  type="text" 
-                  value={dbConnStr}
-                  onChange={(e) => setDbConnStr(e.target.value)}
-                  className="w-full text-xs p-2 rounded border focus:outline-none"
-                  style={{ backgroundColor: 'var(--ui-input-bg)', borderColor: 'var(--ui-border)', color: 'var(--ui-text)' }}
-                />
+              <div className="rounded border border-[var(--ui-border)] bg-[var(--ui-panel-soft)] p-3">
+                <span className="block text-[10px] font-bold uppercase text-[var(--ui-muted)]">Database connection</span>
+                <span className="mt-1 block text-xs text-[var(--ui-text)]">Managed by server environment configuration. Database credentials are not exposed or edited in the browser.</span>
               </div>
 
               <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[10px] uppercase font-bold text-[var(--ui-muted)] mb-1.5">Realtime Mode</label>
-                  <select 
-                    value={realtimeMode}
-                    onChange={(e) => setRealtimeMode(e.target.value as any)}
-                    className="w-full text-xs p-2 rounded border focus:outline-none bg-[var(--ui-input-bg)] pr-8 cursor-pointer"
-                    style={{ borderColor: 'var(--ui-border)', color: 'var(--ui-text)' }}
-                  >
-                    <option value="websocket">WebSocket Stream (Low Latency)</option>
-                    <option value="polling">HTTPS Polling (Low Bandwidth)</option>
-                  </select>
+                <div className="rounded border border-[var(--ui-border)] bg-[var(--ui-panel-soft)] p-2.5">
+                  <span className="block text-[10px] uppercase font-bold text-[var(--ui-muted)]">Realtime transport</span>
+                  <span className="mt-1 block text-xs font-bold text-emerald-400">WebSocket events only</span>
                 </div>
 
                 <div>
@@ -741,186 +579,15 @@ export default function SettingsView() {
           </div>
         )}
 
-        {/* CONNECTIVITY TAB */}
+        {/* PROVIDER CONNECTIONS ARE MANAGED PER TRADING ACCOUNT */}
         {activeTab === 'connectivity' && (
-          <div className="space-y-6">
-            <div className="flex justify-between items-center pb-3 border-b border-[var(--ui-border)]/50">
-              <div>
-                <h3 className="text-sm font-display font-black uppercase tracking-wider text-white">Connectivity Integrations</h3>
-                <p className="text-[10px] text-[var(--ui-muted)] mt-1">Manage MetaAPI or Metatrader terminals configurations.</p>
-              </div>
-
-              {/* Subtabs Metatrader/Metaapi */}
-              <div className="flex rounded border bg-[var(--ui-input-bg)] overflow-hidden" style={{ borderColor: 'var(--ui-border)' }}>
-                <button
-                  onClick={() => setConnSubTab('mt5')}
-                  className={`px-3 py-1.5 text-[9px] font-black uppercase cursor-pointer border-r last:border-r-0 ${
-                    connSubTab === 'mt5' ? 'bg-[var(--ui-accent)] text-white' : 'text-[var(--ui-muted)] hover:text-white'
-                  }`}
-                  style={{ borderColor: 'var(--ui-border)' }}
-                >
-                  MetaTrader 5
-                </button>
-                <button
-                  onClick={() => setConnSubTab('metaapi')}
-                  className={`px-3 py-1.5 text-[9px] font-black uppercase cursor-pointer border-r last:border-r-0 ${
-                    connSubTab === 'metaapi' ? 'bg-[var(--ui-accent)] text-white' : 'text-[var(--ui-muted)] hover:text-white'
-                  }`}
-                  style={{ borderColor: 'var(--ui-border)' }}
-                >
-                  MetaAPI Cloud
-                </button>
-              </div>
-            </div>
-
-            {connSubTab === 'mt5' ? (
-              /* MT5 Details */
-              <div className="space-y-4 max-w-xl">
-                <div>
-                  <div className="flex justify-between items-center mb-1.5">
-                    <label className="text-[10px] uppercase font-bold text-[var(--ui-muted)]">MetaTrader 5 Account ID</label>
-                    <span className="text-[8px] font-mono px-1 bg-slate-500/10 text-[var(--ui-muted)] rounded">Format: numbers only</span>
-                  </div>
-                  <input 
-                    type="text" 
-                    value={mt5Config.accountId}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setMt5Config({ ...mt5Config, accountId: val });
-                      const err = validateWithSchema('mt5AccountId', val, CONFIG_SCHEMAS.connectors.properties.mt5AccountId);
-                      setValidationErrors(prev => ({ ...prev, mt5AccountId: err }));
-                    }}
-                    className="w-full text-xs p-2 rounded border focus:outline-none font-mono"
-                    style={{ 
-                      backgroundColor: 'var(--ui-input-bg)', 
-                      borderColor: validationErrors.mt5AccountId ? 'var(--ui-negative)' : 'var(--ui-border)', 
-                      color: validationErrors.mt5AccountId ? 'var(--ui-negative)' : 'var(--ui-text)' 
-                    }}
-                  />
-                  {validationErrors.mt5AccountId && (
-                    <span className="text-[var(--ui-negative)] text-[9px] font-mono mt-1 block">
-                      ⚠ {validationErrors.mt5AccountId}
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <div className="flex justify-between items-center mb-1.5">
-                      <label className="text-[10px] uppercase font-bold text-[var(--ui-muted)]">Broker Server</label>
-                      <span className="text-[8px] font-mono px-1 bg-slate-500/10 text-[var(--ui-muted)] rounded">min: 3 chars</span>
-                    </div>
-                    <input 
-                      type="text" 
-                      value={mt5Config.server}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setMt5Config({ ...mt5Config, server: val });
-                        const err = validateWithSchema('mt5Server', val, CONFIG_SCHEMAS.connectors.properties.mt5Server);
-                        setValidationErrors(prev => ({ ...prev, mt5Server: err }));
-                      }}
-                      className="w-full text-xs p-2 rounded border focus:outline-none"
-                      style={{ 
-                        backgroundColor: 'var(--ui-input-bg)', 
-                        borderColor: validationErrors.mt5Server ? 'var(--ui-negative)' : 'var(--ui-border)', 
-                        color: validationErrors.mt5Server ? 'var(--ui-negative)' : 'var(--ui-text)' 
-                      }}
-                    />
-                    {validationErrors.mt5Server && (
-                      <span className="text-[var(--ui-negative)] text-[9px] font-mono mt-1 block">
-                        ⚠ {validationErrors.mt5Server}
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    <label className="block text-[10px] uppercase font-bold text-[var(--ui-muted)] mb-1.5">Terminal Platform</label>
-                    <input 
-                      type="text" 
-                      value={mt5Config.platform}
-                      disabled
-                      className="w-full text-xs p-2 rounded border opacity-50 bg-[var(--ui-border)] text-[var(--ui-muted)] font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between items-center mb-1.5">
-                    <label className="text-[10px] uppercase font-bold text-[var(--ui-muted)]">Connector API Secret Key</label>
-                    <span className="text-[8px] font-mono px-1 bg-slate-500/10 text-[var(--ui-muted)] rounded">min: 8 chars</span>
-                  </div>
-                  <input 
-                    type="password" 
-                    value={apiSecretKey}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setApiSecretKey(val);
-                      const err = validateWithSchema('apiSecretKey', val, CONFIG_SCHEMAS.connectors.properties.apiSecretKey);
-                      setValidationErrors(prev => ({ ...prev, apiSecretKey: err }));
-                    }}
-                    className="w-full text-xs p-2 rounded border focus:outline-none font-mono"
-                    style={{ 
-                      backgroundColor: 'var(--ui-input-bg)', 
-                      borderColor: validationErrors.apiSecretKey ? 'var(--ui-negative)' : 'var(--ui-border)', 
-                      color: validationErrors.apiSecretKey ? 'var(--ui-negative)' : 'var(--ui-text)' 
-                    }}
-                  />
-                  {validationErrors.apiSecretKey && (
-                    <span className="text-[var(--ui-negative)] text-[9px] font-mono mt-1 block">
-                      ⚠ {validationErrors.apiSecretKey}
-                    </span>
-                  )}
-                  <span className="text-[9px] text-[var(--ui-muted)] mt-1.5 block">
-                    {CONFIG_SCHEMAS.connectors.properties.apiSecretKey.description}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              /* MetaAPI Details */
-              <div className="space-y-4 max-w-xl">
-                <div>
-                  <label className="block text-[10px] uppercase font-bold text-[var(--ui-muted)] mb-1.5">MetaAPI Account Reference ID</label>
-                  <input 
-                    type="text" 
-                    value={metaApiConfig.accountId}
-                    onChange={(e) => setMetaApiConfig({ ...metaApiConfig, accountId: e.target.value })}
-                    className="w-full text-xs p-2 rounded border focus:outline-none"
-                    style={{ backgroundColor: 'var(--ui-input-bg)', borderColor: 'var(--ui-border)', color: 'var(--ui-text)' }}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] uppercase font-bold text-[var(--ui-muted)] mb-1.5">MetaAPI Bearer Access Token</label>
-                  <textarea 
-                    value={metaApiConfig.token}
-                    onChange={(e) => setMetaApiConfig({ ...metaApiConfig, token: e.target.value })}
-                    className="w-full text-xs p-2 rounded border focus:outline-none h-16 font-mono"
-                    style={{ backgroundColor: 'var(--ui-input-bg)', borderColor: 'var(--ui-border)', color: 'var(--ui-text)' }}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="pt-4 border-t border-[var(--ui-border)]/50 flex items-center gap-3">
-              <button 
-                onClick={() => handleSaveSection('Connectivity')}
-                className="px-4 py-2 bg-[var(--ui-accent)] text-white text-xs font-bold uppercase tracking-widest rounded cursor-pointer hover:opacity-95"
-              >
-                Save Connectivity
-              </button>
-
-              <button 
-                onClick={handleTestConnection}
-                disabled={testingConnection}
-                className="px-4 py-2 border border-[var(--ui-border-strong)] text-[var(--ui-muted)] hover:text-white text-xs font-bold uppercase tracking-widest rounded cursor-pointer flex items-center gap-1.5"
-              >
-                <RefreshCw size={12} className={testingConnection ? 'animate-spin' : ''} />
-                {testingConnection ? 'Testing...' : 'Test Connection'}
-              </button>
-            </div>
+          <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-panel)] p-5 space-y-2">
+            <h3 className="text-sm font-black uppercase tracking-wider text-[var(--ui-text)]">Provider connections</h3>
+            <p className="text-xs text-[var(--ui-muted)]">Provider credentials and connection settings are now managed from Accounts, where every connection belongs to an explicit paper or live account. The retired MT5 bridge and simulated connection test have been removed.</p>
           </div>
         )}
 
-        {/* EDITOR TAB */}
+        {/* EDITOR TAB */}        {/* EDITOR TAB */}
         {activeTab === 'editor' && (
           <div className="space-y-6">
             <div>
@@ -1040,118 +707,11 @@ export default function SettingsView() {
           </div>
         )}
 
-        {/* ACCOUNT CONTEXT TAB */}
+        {/* ACCOUNT SETTINGS ARE NOW ACCOUNT-SCOPED */}
         {activeTab === 'account' && (
-          <div className="space-y-6">
-            <div>
-              <h3 className="text-sm font-display font-black uppercase tracking-wider text-white">Paper Broker Sandbox Context</h3>
-              <p className="text-[10px] text-[var(--ui-muted)] mt-1">Configure transaction realism parameters, initial capital allocation, and commission quotas.</p>
-            </div>
-
-            <div className="space-y-4 max-w-xl">
-              <div>
-                <div className="flex justify-between items-center mb-1.5">
-                  <label className="text-[10px] uppercase font-bold text-[var(--ui-muted)]">Initial Allocation Capital ($)</label>
-                  <span className="text-[8px] font-mono px-1 bg-slate-500/10 text-[var(--ui-muted)] rounded">min: 1K, max: 10M</span>
-                </div>
-                <input 
-                  type="number" 
-                  value={initialCapital}
-                  onChange={(e) => {
-                    const val = parseFloat(e.target.value) || 0;
-                    setInitialCapital(val);
-                    const err = validateWithSchema('initialCapital', val, CONFIG_SCHEMAS.account.properties.initialCapital);
-                    setValidationErrors(prev => ({ ...prev, initialCapital: err }));
-                  }}
-                  className="w-full text-xs p-2 rounded border focus:outline-none font-mono font-bold bg-[var(--ui-input-bg)]"
-                  style={{ 
-                    borderColor: validationErrors.initialCapital ? 'var(--ui-negative)' : 'var(--ui-border)', 
-                    color: validationErrors.initialCapital ? 'var(--ui-negative)' : 'var(--ui-text)' 
-                  }}
-                />
-                {validationErrors.initialCapital && (
-                  <span className="text-[var(--ui-negative)] text-[9px] font-mono mt-1 block">
-                    ⚠ {validationErrors.initialCapital}
-                  </span>
-                )}
-                <span className="text-[9px] text-[var(--ui-muted)] mt-1.5 block">
-                  {CONFIG_SCHEMAS.account.properties.initialCapital.description}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <div className="flex justify-between items-center mb-1.5">
-                    <label className="text-[10px] uppercase font-bold text-[var(--ui-muted)]">Brokerage Commission %</label>
-                    <span className="text-[8px] font-mono px-1 bg-slate-500/10 text-[var(--ui-muted)] rounded">min: 0, max: 5</span>
-                  </div>
-                  <input 
-                    type="number" 
-                    step="0.001"
-                    value={commissionPct}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value) || 0;
-                      setCommissionPct(val);
-                      const err = validateWithSchema('commissionPct', val, CONFIG_SCHEMAS.account.properties.commissionPct);
-                      setValidationErrors(prev => ({ ...prev, commissionPct: err }));
-                    }}
-                    className="w-full text-xs p-2 rounded border focus:outline-none font-mono bg-[var(--ui-input-bg)]"
-                    style={{ 
-                      borderColor: validationErrors.commissionPct ? 'var(--ui-negative)' : 'var(--ui-border)', 
-                      color: validationErrors.commissionPct ? 'var(--ui-negative)' : 'var(--ui-text)' 
-                    }}
-                  />
-                  {validationErrors.commissionPct && (
-                    <span className="text-[var(--ui-negative)] text-[9px] font-mono mt-1 block">
-                      ⚠ {validationErrors.commissionPct}
-                    </span>
-                  )}
-                  <span className="text-[9px] text-[var(--ui-muted)] mt-1.5 block">
-                    {CONFIG_SCHEMAS.account.properties.commissionPct.description}
-                  </span>
-                </div>
-
-                <div>
-                  <div className="flex justify-between items-center mb-1.5">
-                    <label className="text-[10px] uppercase font-bold text-[var(--ui-muted)]">Slippage Threshold (BPS)</label>
-                    <span className="text-[8px] font-mono px-1 bg-slate-500/10 text-[var(--ui-muted)] rounded">min: 0, max: 50</span>
-                  </div>
-                  <input 
-                    type="number" 
-                    step="0.1"
-                    value={slippageBps}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value) || 0;
-                      setSlippageBps(val);
-                      const err = validateWithSchema('slippageBps', val, CONFIG_SCHEMAS.account.properties.slippageBps);
-                      setValidationErrors(prev => ({ ...prev, slippageBps: err }));
-                    }}
-                    className="w-full text-xs p-2 rounded border focus:outline-none font-mono bg-[var(--ui-input-bg)]"
-                    style={{ 
-                      borderColor: validationErrors.slippageBps ? 'var(--ui-negative)' : 'var(--ui-border)', 
-                      color: validationErrors.slippageBps ? 'var(--ui-negative)' : 'var(--ui-text)' 
-                    }}
-                  />
-                  {validationErrors.slippageBps && (
-                    <span className="text-[var(--ui-negative)] text-[9px] font-mono mt-1 block">
-                      ⚠ {validationErrors.slippageBps}
-                    </span>
-                  )}
-                  <span className="text-[9px] text-[var(--ui-muted)] mt-1.5 block">
-                    {CONFIG_SCHEMAS.account.properties.slippageBps.description}
-                  </span>
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-[var(--ui-border)]/50">
-                <button 
-                  onClick={() => handleSaveSection('Paper')}
-                  className="px-4 py-2 bg-[var(--ui-accent)] text-white text-xs font-bold uppercase tracking-widest rounded cursor-pointer hover:opacity-95"
-                >
-                  Save Sandbox Parameters
-                </button>
-              </div>
-            </div>
+          <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-panel)] p-5 space-y-2">
+            <h3 className="text-sm font-black uppercase tracking-wider text-[var(--ui-text)]">Account configuration</h3>
+            <p className="text-xs text-[var(--ui-muted)]">Paper capital, execution costs, risk limits and provider settings must belong to a selected trading account. Configure accounts from the Accounts workspace; the former user-wide paper settings are no longer edited here.</p>
           </div>
         )}
 

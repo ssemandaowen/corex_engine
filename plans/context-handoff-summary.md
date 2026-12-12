@@ -1,18 +1,21 @@
 # CoreX Context Handoff Summary
 
-Last updated: 2026-11-21
+Last updated: 2026-11-30
 Purpose: concise navigation summary. `plans/ROADMAP.md` and the linked task files are authoritative.
 
 ## Repository and working boundaries
 
 - Repository: `ssemandaowen/corex_engine`
 - Main checkout: `C:\\Users\\SBUM\\Desktop\\corex`
-- Current branch: `main`
-- Current main SHA: `1f39d1fd87cba7d2b569c4120ddf16400b11878a` (matches `origin/main` at the last check).
-- The checkout was clean before the current planning-document updates. The current changes are documentation only; no application source code has been edited. Do not reset or clean the checkout.
+- Current branch: `engine/s0-safety-net`
+- Base / last verified commit: `de33ad847fb9f6e3e694d57c983f48db795925e3`.
+- The checkout is heavily modified and contains unrelated user/agent work. Preserve all pre-existing changes; do not reset, clean, stash-overwrite or stage broadly.
 - Active roadmap: `plans/ROADMAP.md`.
 - `plans/STATUS.md` is superseded; `plans/COREX_DEVELOPMENT_PLAN.md` and `plans/to_do.md` are historical. Do not use them as the active task queue.
-- `plans/tasks/` stores the scope, evidence, acceptance criteria and completion records for individual workstreams. The folder is not itself a priority queue: follow the IDs, statuses and task-file links in `plans/ROADMAP.md`. Completed task files remain as historical evidence; LATER/backlog files are not authorization to start work.
+- Current task: B12 runtime-owned live candles and browser chart delivery; see `plans/tasks/B12-live-runtime-candles.md` and `plans/KNOWN_ISSUES.md` §55.
+- Local code and focused tests are complete, but the engine process already listening on port 3000 has not been restarted because that may interrupt active runtimes. Frontend dev server is running on port 5173; browser inspection reached only the sign-in screen. Live authenticated chart verification is pending.
+- Do not restart the existing engine until Owen confirms it is safe to interrupt active PAPER/LIVE runtimes.
+- `plans/tasks/` stores the scope, evidence, acceptance criteria and completion records for individual workstreams. Follow the IDs, statuses and task-file links in `plans/ROADMAP.md`.
 
 ## P1 — complete
 

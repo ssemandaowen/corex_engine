@@ -19,6 +19,22 @@ describe("PlotBuffer & Charting Primitives", () => {
         ]);
     });
 
+    test("plot writes notify listeners once per synchronous strategy pass", async () => {
+        const buffer = new PlotBuffer();
+        const onChange = jest.fn();
+        buffer.onChange = onChange;
+
+        buffer.plot("price", 100, 1000);
+        buffer.plot("price", 101, 2000);
+        buffer.mark("signal", "entry", 2000);
+        await new Promise((resolve) => queueMicrotask(resolve));
+
+        expect(onChange).toHaveBeenCalledTimes(1);
+        const delta = buffer.getPlotDelta();
+        expect(delta.series.price).toHaveLength(2);
+        expect(delta.marks).toHaveLength(1);
+    });
+
     test("maxSeriesCount enforcement throws when exceeded", () => {
         const buffer = new PlotBuffer({ maxSeriesCount: 2, maxPointsPerSeries: 10 });
         buffer.plot("s1", 1);

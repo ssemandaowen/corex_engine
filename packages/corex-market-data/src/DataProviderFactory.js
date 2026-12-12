@@ -177,7 +177,7 @@ class DataProviderFactory {
      * @returns {Promise<Array<Bar>>}
      * @throws {DataProviderError} with code MAX_CANDLES_EXCEEDED if outputsize > 5000 and no max_candles
      */
-    async fetchHistorical({ symbol, interval = "1m", outputsize = 5000, max_candles = null }) {
+    async fetchHistorical({ symbol, interval = "1m", outputsize = 5000, max_candles = null, signal = null }) {
         const provider = this._active;
         if (!provider) {
             throw new DataProviderError("PROVIDER_UNAVAILABLE", {
@@ -195,7 +195,8 @@ class DataProviderFactory {
                     message: "max_candles must be a positive number"
                 });
             }
-            const bars = await provider.fetchHistory({ symbol, interval, outputsize: cap });
+            if (signal?.aborted) throw signal.reason || new Error("Historical fetch aborted");
+            const bars = await provider.fetchHistory({ symbol, interval, outputsize: cap, signal: signal || undefined });
             if (!Array.isArray(bars)) throw new DataProviderError("PROVIDER_UNAVAILABLE", { provider: this._activeName, symbol, message: "Non-array response" });
             return bars;
         }

@@ -4,13 +4,13 @@
 **Contract target:** 1.0.0  
 **Record owner:** TBD  
 **Access scope:** api-key  
-**Plan/account used:** No live account or plan credentials used for this research.  
+**Plan/account used:** Credential-backed API-key account; subscription tier not confirmed. No account identifier or key is retained.
 **Official docs root:** https://twelvedata.com/docs  
 **Official vs unofficial API:** Official REST and WebSocket API documentation.
 
 ## 0. Evidence state
 
-All capability states remain `documented` at most. No real provider response has been captured for this record. No fixture is currently available. The earlier synthetic contract profile is not provider evidence.
+Historical candles and WebSocket prices are now `observed` from a real API-key account on 2026-11-29. Five EUR/USD hourly values and one live EUR/USD price event were captured in `test/fixtures/twelvedata/live-observation.json`. The subscription tier was not established. This is observation evidence, not conformance-tested evidence.
 
 ## 1. Identity and access
 
@@ -22,7 +22,7 @@ All capability states remain `documented` at most. No real provider response has
 | Record created / last reviewed | 2026-11-28 / 2026-11-28 |
 | Contract version targeted | 1.0.0 |
 | Access scope | api-key |
-| Plan or account type used | none; docs-only research |
+| Plan or account type used | Credential-backed API-key account; plan tier not confirmed |
 | Official docs root | https://twelvedata.com/docs |
 | Docs version / last updated | Not identified in retrieved API reference |
 | ToS / usage restrictions reviewed | no — pending review |
@@ -48,7 +48,7 @@ All capability states remain `documented` at most. No real provider response has
 
 ## 4. Observation log
 
-No observations. No credentials or live API calls used. `test/fixtures/twelvedata/` contains no captured provider payloads yet.
+O-01 (2026-11-29): `/time_series` request for EUR/USD, `1h`, `outputsize=5` returned HTTP 200 and five values. A WebSocket session opened, subscribed to EUR/USD and delivered a real `price` event. Redacted response and first price event are retained in `test/fixtures/twelvedata/live-observation.json`. Key and secret-bearing URL removed; subscription tier not confirmed. The stream observation was brief and does not satisfy the 10-minute soak requirement.
 
 ## 5. Gaps and contradictions
 
@@ -78,7 +78,7 @@ The synthetic provider-profile tests do not count as Twelve Data conformance tes
 
 | Capability | Declared state | Highest supported state | Blocker |
 |---|---|---|---|
-| candles / rest-range / bar-open-time | documented | documented | real observations and fixture-backed adapter tests |
-| quotes / websocket / event-time | documented | documented | real 10+ minute stream observation and fixture-backed adapter tests |
+| candles / rest-range / bar-open-time | observed | observed | fixture-backed automated adapter replay and broader history/revision checks |
+| quotes / websocket / event-time | observed | observed | 10+ minute stream soak, reconnect/unsubscribe checks and fixture-backed automated adapter replay |
 
 Reviewer sign-off: pending

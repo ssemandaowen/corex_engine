@@ -26,6 +26,41 @@ describe("backtestDataResolver", () => {
             expect(bars[0].open).toBe(100);
         });
 
+        test("forwards AbortSignal and preserves unknown volume", async () => {
+            const signal = new AbortController().signal;
+            const mockBroker = {
+                fetchHistory: jest.fn(async () => [
+                    { time: 1700000000000, open: 10, high: 12, low: 9, close: 11, volume: null }
+                ])
+            };
+            const bars = await fetchGuardedHistory(mockBroker, {
+                symbol: "AAPL", interval: "1m", outputsize: 1, signal
+            });
+            expect(mockBroker.fetchHistory).toHaveBeenCalledWith({
+                symbol: "AAPL", interval: "1m", outputsize: 1, signal
+            });
+            expect(bars[0].volume).toBeNull();
+        });
+
+        test("rejects invalid OHLC and invalid volume rows", async () => {
+            const mockBroker = {
+                fetchHistory: async () => [
+                    { time: 1, open: 10, high: 9, low: 8, close: 11, volume: 1 },
+                    { time: 2, open: 10, high: 12, low: 9, close: 11, volume: -1 }
+                ]
+            };
+            const bars = await fetchGuardedHistory(mockBroker, {
+                symbol: "AAPL", interval: "1m", outputsize: 2
+            });
+            expect(bars).toEqual([]);
+        });
+
+        test("rejects zero outputsize instead of silently requesting the default cap", async () => {
+            await expect(fetchGuardedHistory({ fetchHistory: jest.fn() }, {
+                symbol: "AAPL", interval: "1m", outputsize: 0
+            })).rejects.toMatchObject({ code: "DATA_INVALID" });
+        });
+
         test("throws DataProviderError with MAX_CANDLES_EXCEEDED for oversized requests", async () => {
             const mockBroker = { fetchHistory: async () => [] };
 
@@ -56,6 +91,14 @@ describe("backtestDataResolver", () => {
             await expect(
                 fetchGuardedHistory(mockBroker, { symbol: "AAPL", interval: "", outputsize: 10 })
             ).rejects.toMatchObject({ code: "INVALID_INTERVAL" });
+        });
+
+        test("preserves AbortError instead of wrapping it as a provider outage", async () => {
+            const abort = Object.assign(new Error("cancelled"), { name: "AbortError" });
+            const mockBroker = { fetchHistory: async () => { throw abort; } };
+            await expect(fetchGuardedHistory(mockBroker, {
+                symbol: "AAPL", interval: "1m", outputsize: 10
+            })).rejects.toBe(abort);
         });
 
         test("wraps generic broker errors as PROVIDER_UNAVAILABLE", async () => {

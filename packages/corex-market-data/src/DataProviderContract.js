@@ -112,7 +112,7 @@ class DataProviderContract {
     }
 
     /**
-     * fetchHistory({ symbol, interval, outputsize })
+     * fetchHistory({ symbol, interval, outputsize, signal })
      *
      * Fetch historical OHLCV bars from the provider's REST endpoint.
      * Symbol is already canonical (normalized at boundary).
@@ -121,6 +121,7 @@ class DataProviderContract {
      * @param {string} opts.symbol      — Canonical ticker symbol
      * @param {string} opts.interval    — E.g. "1m", "5m", "1h", "1d"
      * @param {number} opts.outputsize  — Number of bars to retrieve
+     * @param {AbortSignal} [opts.signal] — Optional cancellation signal
      * @returns {Promise<Array<Bar>>} Array of normalized bar objects
      * @throws {DataProviderError} with code SYMBOL_NOT_FOUND, INVALID_INTERVAL,
      *                                 MAX_CANDLES_EXCEEDED, RATE_LIMITED, or PROVIDER_UNAVAILABLE

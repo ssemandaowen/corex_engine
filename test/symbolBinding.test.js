@@ -17,17 +17,22 @@ const {
     SymbolBindingError
 } = require("@core/core/runtime/SymbolBinder");
 const { Strategy } = require("corex-strategy-engine");
+const Frame = require("corex-strategy-engine/src/kernel/Frame");
 
 function makeBars(symbol, count = 3) {
-    return Array.from({ length: count }, (_, i) => ({
-        symbol,
-        time: 1_700_000_000_000 + i * 60_000,
-        open: 1.1 + i,
-        high: 1.2 + i,
-        low: 1.0 + i,
-        close: 1.15 + i,
-        volume: 10
-    }));
+    return Array.from({ length: count }, (_, i) => {
+        const f = new Frame();
+        f.load({
+            symbol,
+            time: 1_700_000_000_000 + i * 60_000,
+            open: 1.1 + i,
+            high: 1.2 + i,
+            low: 1.0 + i,
+            close: 1.15 + i,
+            volume: 10
+        });
+        return f;
+    });
 }
 
 class EurUsdStrategy extends Strategy {
@@ -94,19 +99,24 @@ describe("bindSymbol", () => {
         const bound = bindSymbol(["BTC/USD"], "BTCUSD");
         expect(runtimeIdFor("u1::S", bound.identitySymbol, "PAPER")).toBe("u1::S::BTC/USD::PAPER");
         expect(runtimeIdFor("u1::S", "EURUSD", "PAPER")).toBe("u1::S::EURUSD::PAPER");
+        expect(runtimeIdFor("u1::S", "EURUSD", "PAPER", "cx_pap_alpha"))
+            .toBe("u1::S::EURUSD::PAPER::ACCOUNT::cx_pap_alpha");
+        expect(runtimeIdFor("u1::S", "EURUSD", "PAPER", "cx_pap_beta"))
+            .not.toBe(runtimeIdFor("u1::S", "EURUSD", "PAPER", "cx_pap_alpha"));
     });
 });
 
 describe("strategy symbol universe invariant", () => {
-    test("Strategy construction rejects an empty symbol list", () => {
-        expect(() => new Strategy({ symbols: [], timeframe: "1m" })).toThrow(/at least one symbol/);
+    test("Strategy construction allows an empty symbol list (dynamic registration)", () => {
+        const s = new Strategy({ symbols: [], timeframe: "1m" });
+        expect(s.symbols).toEqual([]);
     });
 });
 
 describe("rescopeStrategy (wrong-symbol read)", () => {
     test("before rescope, default helpers read the constructor's first symbol (empty)", () => {
         const strategy = new EurUsdStrategy();
-        strategy.dataManager.ingestBar({ ...makeBars("GBPUSD", 1)[0] });
+        strategy.dataManager.ingestBar(makeBars("GBPUSD", 1)[0]);
 
         expect(strategy.symbols[0]).toBe("EURUSD");
         expect(strategy.series()).toEqual([]); // GBPUSD bars are invisible

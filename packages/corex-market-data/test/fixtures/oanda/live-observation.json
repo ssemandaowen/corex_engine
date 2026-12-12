@@ -1,0 +1,46 @@
+{
+  "metadata": {
+    "capturedAtUtc": "2026-11-29",
+    "provider": "oanda",
+    "accountType": "practice",
+    "requestShape": {
+      "authentication": "GET /v3/accounts",
+      "history": {
+        "instrument": "EUR_USD",
+        "granularity": "H1",
+        "count": 5,
+        "price": "M"
+      },
+      "stream": {
+        "instrument": "EUR_USD",
+        "transport": "chunked HTTP NDJSON"
+      }
+    },
+    "redaction": "Bearer token, account ID, account identifiers and secret-bearing headers omitted. Only representative first/last candle values and one price record retained."
+  },
+  "history": {
+    "httpStatus": 200,
+    "returnedBars": 5,
+    "first": {
+      "time": "2026-11-27T17:00:00.000000000Z",
+      "complete": true,
+      "mid": { "close": "1.09370" }
+    },
+    "last": {
+      "time": "2026-11-27T21:00:00.000000000Z",
+      "complete": true,
+      "mid": { "close": "1.09350" }
+    }
+  },
+  "stream": {
+    "httpStatus": 200,
+    "heartbeatRecords": 1,
+    "priceRecords": 1,
+    "firstPriceRecord": {
+      "instrument": "EUR_USD",
+      "time": "2026-11-27T21:59:05.210910316Z",
+      "bid": "1.09343",
+      "ask": "1.09357"
+    }
+  }
+}

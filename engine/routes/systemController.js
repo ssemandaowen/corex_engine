@@ -5,7 +5,6 @@ const router = express.Router();
 const os = require("os");
 const { bus, EVENTS } = require("@events/bus");
 const runtimeService = require("@core/services/runtimeService");
-const { mt5Bridge } = require("corex-broker-contract");
 const { getMarketStatus, marketConnectivityLabel } = require("@core/services/marketStatus");
 const broadcaster = require("@core/services/broadcaster");
 const db = require("@core/services/postgres");
@@ -16,11 +15,12 @@ const integrationRuntime = require("@core/services/integrationRuntime");
 const engine = require("@core/core/engine");
 const { runHealthCheck } = require("@core/services/healthCheck");
 const logger = require("@utils/logger");
-const { BRIDGE_INTEGRATIONS, MODES, TIME } = require("@config/constants");
+const { MODES, TIME } = require("@config/constants");
 const secretsVault = require("@core/services/secretsVault");
 const { requireAdmin } = require("@core/middleware/roleGuard");
 const RuntimeRegistry = require("@core/core/runtime/RuntimeRegistry");
 const jobWorkerSupervisor = require("@core/services/jobWorkerSupervisor");
+const dataCuller = require("@core/services/dataCuller");
 
 const SECRET_REDACTED = "<redacted>";
 
@@ -104,8 +104,7 @@ router.get("/heartbeat", async (req, res) => {
     const usedMem = totalMem - freeMem;
     const ramPct = totalMem > 0 ? (usedMem / totalMem) * 100 : 0;
 
-    const bridgeStatus = mt5Bridge.getStatus();
-    const marketStatus = getMarketStatus();
+    const marketStatus = getMarketStatus({ userId: getUserId(req) || undefined });
 
     let dbStatus = "DISABLED";
     if (db.hasDbConfig()) {
@@ -137,8 +136,6 @@ router.get("/heartbeat", async (req, res) => {
             connectivity: {
                 marketData: marketConnectivityLabel(marketStatus),
                 marketDataDetail: marketStatus,
-                bridge: bridgeStatus.authorized ? "CONNECTED" : (bridgeStatus.connected ? "PENDING_AUTH" : "DISCONNECTED"),
-                bridgeDetail: bridgeStatus,
                 latency: marketStatus.lastLatency || 0
             }
         }
@@ -148,8 +145,10 @@ router.get("/heartbeat", async (req, res) => {
 // Feed metrics & health telemetry
 router.get("/feed/metrics", (req, res) => {
     try {
-        const marketStatus = getMarketStatus();
+        const marketStatus = getMarketStatus({ userId: getUserId(req) || undefined });
         const brokerInfo = {
+            provider: marketStatus.provider || "No active runtime provider",
+            source: marketStatus.source || "runtime-provider-instances",
             connected: !!marketStatus.connected,
             websocketEnabled: !!marketStatus.websocketEnabled,
             state: marketConnectivityLabel(marketStatus),
@@ -158,7 +157,13 @@ router.get("/feed/metrics", (req, res) => {
             nextReconnectAt: Number(marketStatus.nextReconnectAt || 0),
             lastDisconnectAt: Number(marketStatus.lastDisconnectAt || 0),
             lastDisconnectReason: marketStatus.lastDisconnectReason || null,
-            symbols: Array.isArray(marketStatus.symbols) ? marketStatus.symbols : []
+            lastError: marketStatus.lastError || null,
+            lastClose: marketStatus.lastClose || null,
+            lastConnectedAt: Number(marketStatus.lastConnectedAt || 0),
+            connectionAttempts: Number(marketStatus.connectionAttempts || 0),
+            symbols: Array.isArray(marketStatus.symbols) ? marketStatus.symbols : [],
+            providers: Array.isArray(marketStatus.providers) ? marketStatus.providers : [],
+            runtimeStatuses: Array.isArray(marketStatus.runtimeStatuses) ? marketStatus.runtimeStatuses : []
         };
 
         const engineMetrics = engine.getFeedMetrics();
@@ -173,6 +178,12 @@ router.get("/feed/metrics", (req, res) => {
     } catch (err) {
         res.status(500).json({ success: false, error: "FEED_METRICS_FAILED", message: err.message });
     }
+});
+
+// Data Culler diagnostics are restricted to administrators. Successful periodic
+// cycles are debug-level; failures remain visible at warning/error level.
+router.get("/maintenance/data-culler", requireAdmin, (_req, res) => {
+    return res.json({ success: true, payload: dataCuller.getStatus() });
 });
 
 // Control Gates: DB + MT5 + Strategy Hash Integrity
@@ -254,19 +265,6 @@ router.get("/account/:mode/balance", async (req, res) => {
         if (activeEntry && activeEntry.broker) {
             // Strategy is running — get live data from the active broker
             let snapshot = activeEntry.broker.getAccountSnapshot();
-            if (mode === "live") {
-                const mt5Account = mt5Bridge.getAccountSnapshot();
-                const mt5Positions = mt5Bridge.getPositions();
-                if (mt5Account && typeof mt5Account === "object") {
-                    snapshot = {
-                        ...snapshot,
-                        ...mt5Account,
-                        mode: "LIVE",
-                        positions: Array.isArray(mt5Positions) ? mt5Positions : (snapshot.positions || [])
-                    };
-                }
-                snapshot.bridge = mt5Bridge.getStatus();
-            }
             return res.json({ success: true, payload: snapshot });
         }
 
@@ -274,19 +272,6 @@ router.get("/account/:mode/balance", async (req, res) => {
         const broker = getBrokerByMode(mode, userId);
         if (!broker) return res.status(501).json({ success: false, error: "BROKER_NOT_AVAILABLE" });
         let snapshot = broker.getAccountSnapshot();
-        if (mode === "live") {
-            const mt5Account = mt5Bridge.getAccountSnapshot();
-            const mt5Positions = mt5Bridge.getPositions();
-            if (mt5Account && typeof mt5Account === "object") {
-                snapshot = {
-                    ...snapshot,
-                    ...mt5Account,
-                    mode: "LIVE",
-                    positions: Array.isArray(mt5Positions) ? mt5Positions : (snapshot.positions || [])
-                };
-            }
-            snapshot.bridge = mt5Bridge.getStatus();
-        }
         res.json({ success: true, payload: snapshot });
     } catch (err) {
         res.status(500).json({ success: false, error: "Broker unreachable" });
@@ -542,8 +527,6 @@ const getDefaultRunSettings = () => ({
     defaultMode: MODES.PAPER,
     timeframes: TIME.DEFAULT_TIMEFRAMES,
     defaultTimeframe: TIME.DEFAULT_TIMEFRAMES[0],
-    bridgeProviders: [BRIDGE_INTEGRATIONS.PYTHON_RECEIVER, BRIDGE_INTEGRATIONS.MQL5_RECEIVER, BRIDGE_INTEGRATIONS.METAAPI],
-    activeBridgeProvider: BRIDGE_INTEGRATIONS.PYTHON_RECEIVER
 });
 
 router.get("/run/settings", async (req, res) => {
@@ -558,14 +541,11 @@ router.get("/run/settings", async (req, res) => {
             modes: Array.isArray(run.modes) && run.modes.length > 0 ? run.modes.map((m) => String(m).toUpperCase()) : defaults.modes,
             defaultMode: String(run.defaultMode || defaults.defaultMode).toUpperCase(),
             timeframes: Array.isArray(run.timeframes) && run.timeframes.length > 0 ? run.timeframes : defaults.timeframes,
-            defaultTimeframe: String(run.defaultTimeframe || defaults.defaultTimeframe),
-            bridgeProviders: Array.isArray(run.bridgeProviders) && run.bridgeProviders.length > 0 ? run.bridgeProviders : defaults.bridgeProviders,
-            activeBridgeProvider: String(run.activeBridgeProvider || defaults.activeBridgeProvider)
+            defaultTimeframe: String(run.defaultTimeframe || defaults.defaultTimeframe)
         };
 
         if (!merged.modes.includes(merged.defaultMode)) merged.defaultMode = merged.modes[0];
         if (!merged.timeframes.includes(merged.defaultTimeframe)) merged.defaultTimeframe = merged.timeframes[0];
-        if (!merged.bridgeProviders.includes(merged.activeBridgeProvider)) merged.activeBridgeProvider = merged.bridgeProviders[0];
 
         res.json({ success: true, payload: merged });
     } catch (err) {
@@ -608,81 +588,6 @@ router.post("/maintenance/reset-states", requireAdmin, (req, res) => {
     }
 });
 
-router.get("/mt5/status", (req, res) => { 
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-    Promise.all([
-        db.query(
-            `SELECT terminal_id, last_seen, status, account_id
-         FROM bridge_status
-         ORDER BY last_seen DESC`
-        ),
-        db.query("SELECT execution_enabled FROM execution_control WHERE id = 1"),
-        pgStore.getSystemSettingsForUser(userId).catch(() => null)
-    ]).then(([bridgeRes, execRes, systemSettings]) => {
-        const rows = bridgeRes.rows || [];
-        const heartbeat = rows[0] || null;
-        const pending = rows.filter((r) => r.status === "PENDING_APPROVAL");
-        const executionEnabled = execRes.rows?.[0]?.execution_enabled ?? true;
-        const runSettings = systemSettings?.payload?.run && typeof systemSettings.payload.run === "object"
-            ? systemSettings.payload.run
-            : {};
-
-        let bridgeStatus = "DISCONNECTED";
-        if (heartbeat?.last_seen) {
-            const lastSeen = new Date(heartbeat.last_seen).getTime();
-            if (Date.now() - lastSeen < 30000) {
-                bridgeStatus = "CONNECTED";
-            }
-        }
-
-        const providers = Array.isArray(runSettings.bridgeProviders) && runSettings.bridgeProviders.length > 0
-            ? runSettings.bridgeProviders
-            : [BRIDGE_INTEGRATIONS.PYTHON_RECEIVER, BRIDGE_INTEGRATIONS.MQL5_RECEIVER, BRIDGE_INTEGRATIONS.METAAPI];
-        const activeBridgeProvider = String(runSettings.activeBridgeProvider || process.env.COREX_BRIDGE_PROVIDER || providers[0]);
-
-        const receivers = mt5Bridge.getStatus?.().receivers || []; 
-        const terminals = rows.map((r) => ({ 
-            terminalId: r.terminal_id || null, 
-            accountId: r.account_id || null, 
-            status: r.status || null, 
-            lastSeen: r.last_seen || null 
-        })); 
- 
-        res.json({ 
-            success: true, 
-            payload: { 
-                bridgeStatus, 
-                account: mt5Bridge.getAccountSnapshot(), 
-                positions: mt5Bridge.getPositions(), 
-                heartbeat, 
-                pending, 
-                executionEnabled, 
-                providers, 
-                activeBridgeProvider, 
-                receivers, 
-                terminals 
-            } 
-        }); 
-    }).catch(() => { 
-        res.json({ 
-            success: true, 
-            payload: { 
-                bridgeStatus: "DISCONNECTED", 
-                account: mt5Bridge.getAccountSnapshot(), 
-                positions: mt5Bridge.getPositions(), 
-                heartbeat: null, 
-                pending: [], 
-                executionEnabled: false, 
-                providers: [BRIDGE_INTEGRATIONS.PYTHON_RECEIVER, BRIDGE_INTEGRATIONS.MQL5_RECEIVER, BRIDGE_INTEGRATIONS.METAAPI], 
-                activeBridgeProvider: BRIDGE_INTEGRATIONS.PYTHON_RECEIVER, 
-                receivers: [], 
-                terminals: [] 
-            } 
-        }); 
-    }); 
-}); 
- 
 router.get("/connectors", async (req, res) => { 
     try { 
         const userId = getUserId(req); 
@@ -763,47 +668,6 @@ router.get("/ws-health", (req, res) => {
             clients
         }
     });
-});
-
-// Push-test: seed a LIVE order for a specific terminal
-router.post("/mt5/push-test", async (req, res) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-    const terminalId = String(req.body?.terminal_id || "105388034").trim();
-    const symbol = String(req.body?.symbol || "EURUSD").trim().toUpperCase();
-    const side = String(req.body?.side || "BUY").trim().toUpperCase() === "SELL" ? "SELL" : "BUY";
-    const quantity = Number(req.body?.quantity ?? 0.01);
-    if (!terminalId || !symbol || !Number.isFinite(quantity) || quantity <= 0) {
-        return res.status(400).json({ success: false, error: "INVALID_PAYLOAD" });
-    }
-    try {
-        const accountId = String(req.body?.accountId || "").trim() || null;
-        await db.query(
-            `INSERT INTO orders (strategy_id, strategy_name, user_id, account_id, symbol, side, order_type, quantity, status, environment, terminal_id)
-             VALUES ($1, $2, $3, $4, $5, 'MARKET', $6, 'PENDING', 'LIVE', $7)`,
-            [null, null, userId, accountId, symbol, side, quantity, terminalId]
-        );
-        res.json({ success: true });
-    } catch (err) {
-        res.status(500).json({ success: false, error: "PUSH_FAILED", message: err.message });
-    }
-});
-
-router.post("/mt5/execution", async (req, res) => {
-    const enabled = req.body?.enabled === true;
-    try {
-        await db.query(
-            `INSERT INTO execution_control (id, execution_enabled, updated_at)
-             VALUES (1, $1, NOW())
-             ON CONFLICT (id) DO UPDATE
-             SET execution_enabled = EXCLUDED.execution_enabled,
-                 updated_at = EXCLUDED.updated_at`,
-            [enabled]
-        );
-        res.json({ success: true, payload: { executionEnabled: enabled } });
-    } catch (err) {
-        res.status(500).json({ success: false, error: "EXECUTION_UPDATE_FAILED", message: err.message });
-    }
 });
 
 // ─── Docs routes ─────────────────────────────────────────────────────────────

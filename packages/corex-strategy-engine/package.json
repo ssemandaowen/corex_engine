@@ -9,10 +9,10 @@
   "scripts": {
     "test": "jest --passWithNoTests --testTimeout=20000",
     "test:ratchet": "jest --runInBand test/characterisation/ratchet.test.js",
-    "test:golden:update": "node test/characterisation/update-golden.js",
+    "test:golden:update": "node test/characterisation/s0-update-golden.js",
     "test:memory": "node --expose-gc bench/memory-smoke.js",
-    "bench": "node --expose-gc bench/bar-close-benchmark.js",
-    "bench:tick": "node bench/tick-throughput.js"
+    "bench": "node --expose-gc bench/tick-throughput.js",
+    "bench:tick": "node --expose-gc bench/tick-throughput.js"
   },
   "dependencies": {
     "mathjs": "^15.1.0",

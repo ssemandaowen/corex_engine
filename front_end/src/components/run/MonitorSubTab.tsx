@@ -16,6 +16,7 @@ import { useUiStore } from '../../store/uiStore';
 import { useTerminalContext } from '../../context/TerminalContext';
 import Swal from 'sweetalert2';
 import { toChartTime } from '../../utils/chartTime';
+import { applyRuntimeCandle } from '../../utils/runtimeCandles';
 import SingleInstanceChartCard from './SingleInstanceChartCard';
 import {
   TrendingUp, 
@@ -41,7 +42,7 @@ interface MonitorSubTabProps {
 
 export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) {
   const { showToast } = useToast();
-  const { strategies, stratTerminalById, clearStrategyLogs } = useDataStore();
+  const { strategies, stratTerminalById, clearStrategyLogs, runtimeCandles, feedMetrics } = useDataStore();
   const { terminalCollapsed, setTerminalCollapsed } = useUiStore();
   const { isTerminalVisible } = useTerminalContext();
 
@@ -65,8 +66,10 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
 
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  // Main series is selected dynamically (candlestick, line, bar or area).
+  const candleSeriesRef = useRef<any>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const chartSeededRef = useRef(false);
 
   // Sync initial monitored runtime selection
   useEffect(() => {
@@ -76,26 +79,34 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
     }
   }, [initialRuntimeId]);
 
-  // Load instances list to allow switching selection
-  const loadInstances = async () => {
-    try {
-      const res = await runApi.getOpsTelemetry();
-      if (res.success) {
-        setRunningInstances(res.payload.runtimes || []);
-        if (res.payload.runtimes.length > 0 && !activeRuntimeId) {
-          setActiveRuntimeId(res.payload.runtimes[0].id);
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
+  // Runtime membership is pushed in FEED_METRICS; no recurring HTTP refresh.
   useEffect(() => {
-    loadInstances();
-    const t = setInterval(loadInstances, 6000);
-    return () => clearInterval(t);
-  }, []);
+    const entries = feedMetrics?.engine?.strategies || [];
+    const runtimes = entries.map((entry: any) => {
+      const scopedName = String(entry.strategyName || '');
+      const strategyId = scopedName.includes('::') ? scopedName.split('::').slice(1).join('::') : scopedName;
+      const rawStatus = String(entry.status || '').toUpperCase();
+      const status = ['ACTIVE', 'RUNNING', 'STAGED', 'STARTING', 'WARMING_UP', 'STOPPING'].includes(rawStatus)
+        ? 'running'
+        : ['ERROR', 'FAILED', 'CRASHED'].includes(rawStatus)
+          ? 'error'
+          : rawStatus === 'PAUSED'
+            ? 'paused'
+            : 'stopped';
+      return {
+        ...entry,
+        id: strategyId,
+        strategyId,
+        runtimeId: entry.id,
+        name: strategyId,
+        status,
+      };
+    }).filter((entry: any) => !!entry.strategyId);
+    setRunningInstances(runtimes);
+    if (!activeRuntimeId && runtimes.length > 0) {
+      setActiveRuntimeId(runtimes[0].strategyId);
+    }
+  }, [feedMetrics, activeRuntimeId]);
 
   // Fetch telemetry for selected runtime
   const fetchTelemetry = async () => {
@@ -103,7 +114,14 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
     try {
       const res = await runApi.getTelemetry(activeRuntimeId);
       if (res.success) {
-        setTelemetry(res.payload);
+        const runtime = runningInstances.find((entry) => entry.strategyId === activeRuntimeId);
+        const liveCandles = runtime?.runtimeId
+          ? useDataStore.getState().runtimeCandles[runtime.runtimeId] || []
+          : [];
+        setTelemetry(liveCandles.reduce(
+          (snapshot, candle) => applyRuntimeCandle(snapshot, candle),
+          res.payload,
+        ));
       }
     } catch (e) {
       console.error(e);
@@ -111,16 +129,29 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
   };
 
   useEffect(() => {
+    // One initial snapshot on selection; subsequent updates arrive over WebSocket.
+    setTelemetry(null);
     fetchTelemetry();
-    const t = setInterval(fetchTelemetry, 3000);
-    return () => clearInterval(t);
   }, [activeRuntimeId, viewMode]);
+
+  const selectedRuntime = runningInstances.find((entry) => entry.strategyId === activeRuntimeId);
+  const selectedRuntimeCandles = selectedRuntime?.runtimeId
+    ? runtimeCandles[selectedRuntime.runtimeId] || []
+    : [];
+  useEffect(() => {
+    if (!selectedRuntimeCandles.length) return;
+    setTelemetry((current) => selectedRuntimeCandles.reduce(
+      (snapshot, candle) => applyRuntimeCandle(snapshot, candle),
+      current,
+    ));
+  }, [selectedRuntimeCandles]);
 
   // Lightweight charts initialization (runs only in 'single' view mode)
   useEffect(() => {
     if (viewMode !== 'single' || !chartContainerRef.current) return;
 
     // Create chart
+    chartSeededRef.current = false;
     const chart = createChart(chartContainerRef.current, {
       layout: {
         background: { color: bgPreset }, // Dynamic preset
@@ -194,46 +225,49 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
     return () => {
       observer.disconnect();
       chart.remove();
+      chartSeededRef.current = false;
     };
   }, [viewMode, activeRuntimeId, chartType, upColor, downColor, showVolume, showGrid, bgPreset]);
 
-  // Update chart data whenever telemetry arrives
+  // Seed historical candles once. Live ticks only update the current bar;
+  // replacing the complete series on every tick causes visible chart flashing.
   useEffect(() => {
     if (viewMode !== 'single' || !telemetry || !candleSeriesRef.current || !volumeSeriesRef.current) return;
 
-    const candles = telemetry.candles || [];
-    if (candles.length > 0) {
-      // Backend emits candle.time in milliseconds; lightweight-charts expects
-      // a UNIX timestamp in seconds. Normalize so candles actually render.
-      if (chartType === 'candlestick' || chartType === 'bar') {
-        const formattedCandles = candles.map((c: any) => ({
-          time: toChartTime(c.time),
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        }));
-        candleSeriesRef.current.setData(formattedCandles);
-      } else {
-        // Line or Area series expect just { time, value }
-        const formattedLines = candles.map((c: any) => ({
-          time: toChartTime(c.time),
-          value: c.close,
-        }));
-        candleSeriesRef.current.setData(formattedLines);
-      }
+    const candles = Array.isArray(telemetry.candles) ? telemetry.candles : [];
+    if (candles.length === 0) return;
 
-      if (showVolume) {
-        const formattedVolumes = candles.map((c: any) => ({
-          time: toChartTime(c.time),
-          value: c.volume || 100,
-          color: c.close >= c.open ? `${upColor}40` : `${downColor}40`,
-        }));
-        volumeSeriesRef.current.setData(formattedVolumes);
-      } else {
-        volumeSeriesRef.current.setData([]);
+    const uniqueCandles = Array.from(new Map(candles.map((c: any) => [toChartTime(c.time), c])).entries())
+      .sort((a, b) => Number(a[0]) - Number(b[0]))
+      .map(([time, candle]: [number, any]) => ({ time, ...candle }));
+    const latest = uniqueCandles[uniqueCandles.length - 1];
+    const toMainPoint = (c: any) => {
+      if (chartType === 'candlestick' || chartType === 'bar') {
+        return {
+          time: c.time,
+          open: Number(c.open),
+          high: Number(c.high),
+          low: Number(c.low),
+          close: Number(c.close),
+        };
       }
+      return { time: c.time, value: Number(c.close) };
+    };
+    const toVolumePoint = (c: any) => ({
+      time: c.time,
+      value: Number(c.volume || 0),
+      color: Number(c.close) >= Number(c.open) ? `${upColor}40` : `${downColor}40`,
+    });
+
+    if (!chartSeededRef.current) {
+      candleSeriesRef.current.setData(uniqueCandles.map(toMainPoint));
+      volumeSeriesRef.current.setData(showVolume ? uniqueCandles.map(toVolumePoint) : []);
+      chartSeededRef.current = true;
+      return;
     }
+
+    candleSeriesRef.current.update(toMainPoint(latest));
+    if (showVolume) volumeSeriesRef.current.update(toVolumePoint(latest));
   }, [telemetry, viewMode, chartType, showVolume, upColor, downColor]);
 
   const handleStop = async (id: string, name: string) => {
@@ -254,7 +288,6 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
         const res = await runApi.stop(id);
         if (res.success) {
           showToast(`Successfully terminated strategy thread: ${name}`, 'success');
-          loadInstances();
           if (activeRuntimeId === id) {
             setActiveRuntimeId(null);
           }
@@ -294,6 +327,7 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
 
           {viewMode === 'single' && runningInstances.length > 0 && (() => {
             const currentInst = runningInstances.find(i => i.id === activeRuntimeId) || runningInstances[0];
+            const currentInstRunning = ['running', 'active', 'online'].includes(String(currentInst?.status || '').toLowerCase());
             return (
               <div className="relative inline-block text-left z-50">
                 <button
@@ -303,7 +337,7 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
                   style={{ borderColor: 'var(--ui-border)' }}
                   title="Search & select running strategy instance"
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--ui-positive)] animate-pulse shrink-0" />
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${currentInstRunning ? 'bg-[var(--ui-positive)] animate-pulse' : 'bg-red-500'}`} />
                   <span className="truncate max-w-[110px] sm:max-w-[200px]">
                     {currentInst?.name || 'Select Instance'}
                   </span>
@@ -348,6 +382,7 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
                           )
                           .map((inst) => {
                             const isSelected = inst.id === activeRuntimeId;
+                            const instRunning = ['running', 'active', 'online'].includes(String(inst.status || '').toLowerCase());
                             return (
                               <button
                                 key={inst.id}
@@ -362,7 +397,7 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
                               >
                                 <div className="flex flex-col min-w-0">
                                   <div className="flex items-center gap-1 min-w-0">
-                                    <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                                    <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${instRunning ? 'bg-emerald-500' : 'bg-red-500'}`} />
                                     <span className="font-bold truncate">{inst.name}</span>
                                   </div>
                                   <div className="text-[8px] text-[var(--ui-muted)] flex items-center gap-1 mt-0.5">
@@ -399,10 +434,11 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
 
         {/* View Mode Toggle Switch */}
         <div className="flex items-center gap-2 shrink-0">
-          {viewMode === 'single' && telemetry?.metrics && (
-            <div className="hidden lg:flex items-center gap-1 text-[10px] font-mono shrink-0 mr-1.5">
-              <span style={{ color: 'var(--ui-muted)' }}>Feed:</span>
-              <span className="text-emerald-400 font-bold">{telemetry.metrics.ticksProcessed || '---'} ticks/s</span>
+          {viewMode === 'single' && telemetry && (
+            <div className="hidden lg:flex items-center gap-2 text-[10px] font-mono shrink-0 mr-1.5">
+              <span style={{ color: 'var(--ui-muted)' }}>Bars: <b className="text-white">{Array.isArray(telemetry.candles) ? telemetry.candles.length : 0}</b></span>
+              <span style={{ color: 'var(--ui-muted)' }}>Last price: <b className="text-white">{Number(telemetry.lastPrice || 0).toFixed(5)}</b></span>
+              <span className={telemetry.lastTick ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>{telemetry.lastTick ? 'TICK SEEN' : 'WAITING FOR TICK'}</span>
             </div>
           )}
 
@@ -620,6 +656,7 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
               <SingleInstanceChartCard
                 key={inst.id}
                 id={inst.id}
+                runtimeId={String(inst.runtimeId || '')}
                 name={inst.name}
                 symbol={inst.symbol}
                 mode={inst.mode}
@@ -641,7 +678,14 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
             {/* Main top workspace - left: chart, right: position summary */}
             <div className="flex-1 flex flex-col md:flex-row min-h-0 border-b md:overflow-hidden overflow-y-auto" style={{ borderColor: 'var(--ui-border)' }}>
               {/* Chart */}
-              <div className="flex-1 min-w-0 h-[320px] md:h-full relative bg-[#010409]" ref={chartContainerRef} />
+              <div className="flex-1 min-w-0 h-[320px] md:h-full relative bg-[#010409]" ref={chartContainerRef}>
+                {(!telemetry || !Array.isArray(telemetry.candles) || telemetry.candles.length === 0) && (
+                  <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 bg-[#010409]/90 text-center px-4 pointer-events-none">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[var(--ui-muted)]">{telemetry ? 'Waiting for market candles' : 'Loading runtime telemetry'}</span>
+                    <span className="text-[10px] text-[var(--ui-muted)]">{telemetry ? `No candle history available for ${telemetry.symbol || 'this symbol'} yet.` : 'The monitor is requesting the runtime data endpoint.'}</span>
+                  </div>
+                )}
+              </div>
 
               {/* Position details right rail */}
               {showSnapshot && (
@@ -657,57 +701,53 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
 
                     <div className="flex items-center justify-between">
                       <span className="text-xs" style={{ color: 'var(--ui-muted)' }}>Holding Position:</span>
-                      <span className={`text-[10px] uppercase font-bold px-1.5 rounded border leading-none py-0.5 ${getPositionStyle(typeof telemetry?.position === 'object' && telemetry?.position !== null ? telemetry?.position?.side : (telemetry?.position || 'FLAT'))}`}>
-                        {typeof telemetry?.position === 'object' && telemetry?.position !== null ? telemetry?.position?.side : (telemetry?.position || 'FLAT')}
+                      <span className={`text-[10px] uppercase font-bold px-1.5 rounded border leading-none py-0.5 ${getPositionStyle(String(telemetry?.position || 'FLAT'))}`}>
+                        {String(telemetry?.position || 'FLAT')}
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between">
                       <span className="text-xs" style={{ color: 'var(--ui-muted)' }}>Entry Threshold:</span>
                       <span className="text-xs font-mono font-bold text-white">
-                        {telemetry?.engineState?.positionSnapshot?.entryPrice?.toFixed(5) || '---'}
+                        {Number(telemetry?.lastPrice || 0) > 0 ? Number(telemetry.lastPrice).toFixed(5) : '---'}
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between">
                       <span className="text-xs" style={{ color: 'var(--ui-muted)' }}>Floating Net P&amp;L:</span>
-                      <span className={`text-xs font-mono font-black ${(telemetry?.engineState?.positionSnapshot?.totalUnrealized >= 0 || !telemetry) ? 'text-emerald-400' : 'text-red-400'}`}>
-                        ${telemetry?.engineState?.positionSnapshot?.totalUnrealized?.toFixed(2) || '---'}
+                      <span className={`text-xs font-mono font-black ${Number(telemetry?.unrealizedPnl || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        ${Number(telemetry?.unrealizedPnl || 0).toFixed(2)}
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between">
                       <span className="text-xs" style={{ color: 'var(--ui-muted)' }}>Total Equity:</span>
                       <span className="text-xs font-mono text-white">
-                        ${telemetry?.metrics?.equity?.toLocaleString() || '---'}
+                        {Number(telemetry?.dataPoints || 0).toLocaleString()} bars
                       </span>
                     </div>
                   </div>
 
-                  {/* SL / TP / Trailing indicators */}
+                  {/* Runtime data contract */}
                   <div className="space-y-3 border-t border-[var(--ui-border)]/50 pt-4">
                     <span className="text-[9px] uppercase font-black tracking-wider text-[var(--ui-muted)] block leading-none pb-1.5 border-b border-[var(--ui-border)]/50">
-                      Risk Safeguards
+                      Market Data Snapshot
                     </span>
-
                     <div className="flex items-center justify-between text-xs">
-                      <span className="flex items-center gap-1" style={{ color: 'var(--ui-muted)' }}>
-                        <Target size={11} className="text-red-400" />
-                        Stop Loss:
-                      </span>
-                      <span className="font-mono text-[var(--ui-muted)]">
-                        {telemetry?.engineState?.risk?.stopLoss?.toFixed(5) || '---'}
-                      </span>
+                      <span style={{ color: 'var(--ui-muted)' }}>History loaded:</span>
+                      <span className="font-mono text-white">{Number(telemetry?.historyPoints || 0).toLocaleString()}</span>
                     </div>
-
                     <div className="flex items-center justify-between text-xs">
-                      <span className="flex items-center gap-1" style={{ color: 'var(--ui-muted)' }}>
-                        <Target size={11} className="text-emerald-400" />
-                        Take Profit:
-                      </span>
-                      <span className="font-mono text-[var(--ui-muted)]">
-                        {telemetry?.engineState?.risk?.takeProfit?.toFixed(5) || '---'}
-                      </span>
+                      <span style={{ color: 'var(--ui-muted)' }}>Candle source:</span>
+                      <span className="font-mono text-white uppercase">{telemetry?.candleSource || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span style={{ color: 'var(--ui-muted)' }}>Last tick:</span>
+                      <span className="font-mono text-white">{telemetry?.lastTick?.time ? new Date(telemetry.lastTick.time).toLocaleTimeString() : 'Not received'}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span style={{ color: 'var(--ui-muted)' }}>Timeframe:</span>
+                      <span className="font-mono text-white">{telemetry?.timeframe || '—'}</span>
                     </div>
                   </div>
 
@@ -731,7 +771,7 @@ export default function MonitorSubTab({ initialRuntimeId }: MonitorSubTabProps) 
                       </div>
                     ) : (
                       <div className="text-center py-4 text-[10px] text-[var(--ui-muted)] italic">
-                        No recent fills recorded for this instance.
+                        Trade fills are not included in this runtime telemetry response.
                       </div>
                     )}
                   </div>

@@ -524,3 +524,56 @@ Reason: adopt Claude v2 as the coherent planning baseline while preserving the p
 Scheduling update (2026-11-22): Owen selected P3 followed by P4. P3 is active; P4 follows P3. This selects delivery order only. D4 and D5 remain open, `::demo` deletion remains unapproved, and P5 remains gated on completion of both P3 and P4.
 
 Consequence: the roadmap and B11 placeholder track the approved design; implementation remains governed by roadmap capacity, dependencies, unresolved decisions and stage-specific task approval.
+
+---
+
+**[2026-12-12] Feature: ACCOUNTING-A1/A2/A3 — additive accounting persistence sequence**
+
+Decision:
+1. Owen approved proceeding with the owner-directed A1–A8 accounting sequence.
+2. A1 exact decimal and domain contracts are complete; A2 pure posting, reversal, projection and lot/valuation contracts are implemented and package-tested.
+3. A3 is now approved for implementation as an additive PostgreSQL adapter: ledger books/accounts, journal headers/lines, idempotency, immutable posted history and rebuildable balance projections.
+4. Migration 037 will follow migration 036. It creates no financial rows and performs no legacy fill/account backfill.
+5. No migration is applied and no database state is changed during implementation.
+
+Reason: persisted, account-scoped accounting is required before Funds & Risk can leave placeholder/read-only state. The journal must remain the sole financial source of truth, with PostgreSQL enforcing idempotency and atomicity outside the pure accounting package.
+
+Consequence: A3 may add migration/repository/tests only. Funds & Risk remains placeholder; A4 owns LIVE/PAPER adapters, A5/A6 own lots/settlement/valuation/margin, and A7 owns run-scoped backtests.
+
+**A3 closeout — 2026-12-12:** Migration 037 was executed against a disposable local PostgreSQL 18.1 database after applying the SQL schema migrations in order. The repository passed real database integration for exact NUMERIC storage, idempotent replay/conflict handling, concurrent duplicate serialization, rollback of all journal rows when outbox insertion fails, immutable posted history, used-account identity protection, rebuildable projection persistence and cross-book isolation. Combined accounting verification passed 10 suites / 104 tests. The normal CoreX database was not migrated or modified. A3 is COMPLETE; A4 is the next implementation phase.
+
+---
+
+**[2026-12-12] Strategy API standardization — R0 reconciliation and R1 target architecture (design gate)**
+
+Decision:
+1. Owen approved **R0 architectural reconciliation** and **R1 contract design** for the Forex Strategy API.
+2. Binding constraints: do not authorize broad legacy deletion yet; do not introduce new strategy methods until the existing surface is reconciled; treat runtime correctness and security findings as explicit acceptance requirements; preserve both research reports and their evidence.
+3. R0 deliverable: `plans/reports/R0_STRATEGY_API_RECONCILIATION.md`. Verified baseline: branch `engine/s0-safety-net`, HEAD `de33ad8`, `origin/main` `a4083ce`, merge base `1f39d1f`, divergence 5/3, 255-entry dirty worktree. Legacy strategy paths: 0 on HEAD, 19 on `origin/main`. The branch deletions are unaccepted, unmerged work and are quarantined.
+4. R1 deliverable: `plans/architecture/STRATEGY_API_TARGET_ARCHITECTURE.md` (`1.0.0-draft.1`). It defines the four contract views (runtime, authoring, editor metadata, parameter schema) generated from one package-owned source, the versioned manifest, lifecycle and warmup semantics, settings scope/provenance, indicator status, runtime/security acceptance requirements, frontend consumption, performance gates and migration gates. It is **PROPOSED** and becomes the implementation authority only on Owen's sign-off.
+5. No source, test, migration, database, merge, rebase, reset or deletion was performed. No roadmap task status was changed.
+6. Record corrections applied: the Strategies closeout record now notes Monaco (not CodeMirror 6) and that `front_end_next/` is untracked; package `AGENTS.md` marks the missing worker-pool cost artifact and the "functional" worker claim as unverified.
+7. Roadmap P3 remains `IN PROGRESS`; P4/P5 remain `LATER`. P4/P5 must not be marked DONE without a merged PR and evidence that every stored strategy still compiles.
+8. The OpenCode report is not present in the repository. The Qoder report is preserved unchanged; the OpenCode report must be committed or its canonical location recorded before R1 closeout.
+
+Not decided: OD-02..OD-12 in the target specification; scheduling of R2–R7; acceptance of P4/P5; any new strategy method; any deletion or merge.
+
+Reason: the repository contains four conflicting descriptions of the strategy surface (runtime, hand-written manifest, validator, loader/compiler expectations) plus branch/record drift. Reconciliation must precede implementation so that one contract governs the work.
+
+Consequence: R2–R7 remain unscheduled and blocked on R1 sign-off. Runtime correctness (RC-01..RC-14) and security (SEC-01..SEC-07) are release acceptance requirements. The two-open-workstream limit still applies to implementation phases.
+
+---
+
+**[2026-12-12] Strategy API — R1 approved; R2 runtime correctness and security started**
+
+Decision:
+1. Owen **approved** `plans/architecture/STRATEGY_API_TARGET_ARCHITECTURE.md` as written (`1.0.0`, approved status). OD-01 is resolved.
+2. **R2 is started** as the active implementation workstream, covering RC-01..RC-14, SEC-01..SEC-07 and VAL-01..VAL-04 where they apply to runtime correctness and security.
+3. Constraints remain binding: **no broad legacy deletion**, **no new strategy methods, context fields, commands or lifecycle hooks**, no schema migration, no database write, no changes to runtime identity, broker modes, risk ownership or the 5,000-candle cap.
+4. R2 may modify runtime/engine/package internals and add tests. P4/P5 remain `LATER` and quarantined.
+5. OD-02..OD-12 remain open. R2 proceeds on the proposed defaults only where they preserve current behavior; behavior-changing choices remain blocked.
+6. Starting R2 with P3 still `IN PROGRESS` is an explicit owner instruction and is recorded as the capacity exception to the two-open-workstream rule for this phase.
+
+Reason: the target contract is now the implementation authority, and the lifecycle/security defects block any production-readiness claim for the strategy API.
+
+Consequence: R2 scope and evidence are tracked in `plans/tasks/R2-runtime-correctness-and-security.md`. Completion requires passing acceptance tests on a named commit; code changes alone do not close an RC/SEC requirement.

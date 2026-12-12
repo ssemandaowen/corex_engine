@@ -1,13 +1,14 @@
 "use strict";
 
 const YahooFinanceProvider = require("../src/providers/YahooFinanceProvider").YahooFinanceProvider;
+const yahooLiveFixture = require("./fixtures/yahoo/live-history-sample.json");
 
 const createMockYahoo = (overrides = {}) => {
     const calls = { chart: [] };
     const now = Date.now();
     const mock = {
-        chart: async (symbol, queryOpts) => {
-            calls.chart.push({ symbol, ...queryOpts });
+        chart: async (symbol, queryOpts, moduleOpts) => {
+            calls.chart.push({ symbol, ...queryOpts, moduleOpts });
             if (overrides.chartResult) return overrides.chartResult;
             if (overrides.chartError) throw overrides.chartError;
             return overrides.defaultResult || {
@@ -97,6 +98,96 @@ describe("YahooFinanceProvider", () => {
             expect(typeof bars[0].time).toBe("number");
             expect(Number.isFinite(bars[0].time)).toBe(true);
             expect(bars[0].time).toBeGreaterThan(0);
+        });
+
+        test.each(Object.entries(yahooLiveFixture.symbols))("normalizes captured live %s bars", async (symbol, fixtureBars) => {
+            const ticker = symbol === "BTC/USD" ? "BTC-USD" : symbol === "EUR/USD" ? "EURUSD=X" : symbol;
+            const { mock, calls } = createMockYahoo({ chartResult: { quotes: fixtureBars.map((bar) => ({
+                date: new Date(bar.time), open: bar.open, high: bar.high, low: bar.low,
+                close: bar.close, volume: bar.volume
+            })) } });
+            const provider = new YahooFinanceProvider({ yahooImpl: mock });
+            const bars = await provider.fetchHistory({ symbol, interval: "1d", outputsize: 2 });
+            expect(calls.chart[0].symbol).toBe(ticker);
+            expect(bars).toEqual(fixtureBars.map((bar) => ({ ...bar, symbol: expect.any(String) })));
+            expect(bars.every((bar) => bar.high >= Math.max(bar.open, bar.close, bar.low))).toBe(true);
+        });
+
+        test("maps canonical FX and crypto symbols to Yahoo Finance ticker syntax", () => {
+            const provider = new YahooFinanceProvider();
+            expect(provider._yahooSymbol("EURUSD")).toBe("EURUSD=X");
+            expect(provider._yahooSymbol("BTCUSD")).toBe("BTC-USD");
+            expect(provider._yahooSymbol("AAPL")).toBe("AAPL");
+        });
+
+        test("does not treat Yahoo FX placeholder volume as traded volume", async () => {
+            const { mock } = createMockYahoo({ chartResult: { quotes: [
+                { date: new Date(), open: 1.1, high: 1.11, low: 1.09, close: 1.105, volume: 0 }
+            ] } });
+            const provider = new YahooFinanceProvider({ yahooImpl: mock });
+            const bars = await provider.fetchHistory({ symbol: "EUR/USD", interval: "1d", outputsize: 1 });
+            expect(bars[0].volume).toBeNull();
+        });
+
+        test("supports explicit symbol aliases from trusted provider config", () => {
+            const provider = new YahooFinanceProvider({ symbolMap: { "BTC/USD": "BTC-USD" } });
+            expect(provider._yahooSymbol("BTCUSD")).toBe("BTC-USD");
+        });
+
+        test("loads trusted symbol aliases from the account-owned JSON config field", () => {
+            const provider = new YahooFinanceProvider({ symbolMapJson: '{"GOLD":"GC=F"}' });
+            expect(provider._yahooSymbol("GOLD")).toBe("GC=F");
+        });
+
+        test("rejects malformed or unsafe symbol alias configuration", () => {
+            expect(() => new YahooFinanceProvider({ symbolMapJson: "[]" })).toThrow(/Invalid symbolMapJson/);
+            expect(() => new YahooFinanceProvider({ symbolMapJson: '{"GOLD":"bad ticker"}' })).toThrow(/invalid canonical symbol or Yahoo ticker/);
+        });
+
+        test("passes AbortSignal through yahoo-finance2 request options", async () => {
+            const { mock, calls } = createMockYahoo();
+            const provider = new YahooFinanceProvider({ yahooImpl: mock });
+            const controller = new AbortController();
+            await provider.fetchHistory({ symbol: "AAPL", interval: "1m", outputsize: 2, signal: controller.signal });
+            expect(calls.chart[0].moduleOpts.fetchOptions.signal).toBe(controller.signal);
+        });
+
+        test("rejects invalid intervals and invalid output sizes", async () => {
+            const { mock, calls } = createMockYahoo();
+            const provider = new YahooFinanceProvider({ yahooImpl: mock });
+            await expect(provider.fetchHistory({ symbol: "AAPL", interval: "3m", outputsize: 2 }))
+                .rejects.toMatchObject({ code: "INVALID_INTERVAL" });
+            await expect(provider.fetchHistory({ symbol: "AAPL", interval: "1m", outputsize: -1 }))
+                .rejects.toMatchObject({ code: "DATA_INVALID" });
+            expect(calls.chart).toHaveLength(0);
+        });
+
+        test("does not manufacture OHLCV values for incomplete provider rows", async () => {
+            const { mock } = createMockYahoo({ chartResult: { quotes: [
+                { date: new Date(), open: null, high: null, low: null, close: 12, volume: null },
+                { date: new Date(), open: 10, high: 11, low: 9, close: 10.5, volume: null }
+            ] } });
+            const provider = new YahooFinanceProvider({ yahooImpl: mock });
+            const bars = await provider.fetchHistory({ symbol: "AAPL", interval: "1m", outputsize: 10 });
+            expect(bars).toHaveLength(1);
+            expect(bars[0]).toMatchObject({ open: 10, high: 11, low: 9, close: 10.5, volume: null });
+        });
+
+        test("rejects a response containing no valid OHLC rows", async () => {
+            const { mock } = createMockYahoo({ chartResult: { quotes: [
+                { date: new Date(), open: null, high: null, low: null, close: 12, volume: null }
+            ] } });
+            const provider = new YahooFinanceProvider({ yahooImpl: mock });
+            await expect(provider.fetchHistory({ symbol: "AAPL", interval: "1m", outputsize: 10 }))
+                .rejects.toMatchObject({ code: "DATA_INVALID" });
+        });
+
+        test("uses a seven-day range for each weekly bar", async () => {
+            const { mock, calls } = createMockYahoo();
+            const provider = new YahooFinanceProvider({ yahooImpl: mock });
+            await provider.fetchHistory({ symbol: "AAPL", interval: "1wk", outputsize: 2 });
+            expect(calls.chart[0].interval).toBe("1wk");
+            expect(calls.chart[0].period2.getTime() - calls.chart[0].period1.getTime()).toBe(14 * 86400000);
         });
 
         test("caps bars at outputsize", async () => {

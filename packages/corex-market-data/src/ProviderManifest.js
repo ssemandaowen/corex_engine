@@ -3,13 +3,13 @@
 /**
  * ProviderManifest.js
  *
- * Static provider manifests and conformance checks for corex-market-data.
+ * Built-in provider manifests plus trusted plugin-contributed manifests.
  *
- * A manifest is a truthful, static description of a provider's capabilities
- * and metadata. Manifests do NOT change runtime behavior — they are metadata
- * used for discovery, UI display, and conformance validation.
+ * A manifest is a truthful description of provider capabilities and metadata.
+ * Built-ins remain an immutable baseline; registered provider plugins may add
+ * new manifests to the runtime registry for discovery and connection resolution.
  *
- * Manifest fields (Claude v2 specification):
+ * Manifest fields:
  *   id             — Provider identifier (e.g. "twelvedata", "yahoo", "file")
  *   version        — Manifest schema version string
  *   axis           — "data" | "execution"
@@ -17,8 +17,9 @@
  *   credentialKeys — Secret fields required by this provider (e.g. ["apiKey"])
  *   verified       — Whether the manifest was verified against the actual implementation
  *
- * Paper and MetaApi are execution-axis manifests (metadata-only, no runtime change).
- * No factory behavior, registration, or selection change is made in this stage.
+ * Paper and MetaApi are execution-axis manifests (metadata-only). Trusted data
+ * plugins register additional manifests at runtime; this never loads arbitrary
+ * module paths or executes provider code from user-controlled identifiers.
  */
 
 const { DataProviderContract } = require("./DataProviderContract");
@@ -83,8 +84,9 @@ function createManifest({ id, version, axis, capabilities, credentialKeys = [], 
  * Static provider manifests — truthful declarations derived from the actual
  * provider implementations.
  *
- * These do NOT change registration, selection, or any runtime behavior.
- * Execution-side entries (paper, metaapi) are metadata-only per Claude v2.
+ * These are the immutable built-in baseline. New evidence-gated data plugins
+ * contribute manifests through registerManifest() during trusted registration.
+ * Execution-side entries (paper, metaapi) remain metadata-only.
  */
 const PROVIDER_MANIFESTS = Object.freeze({
     twelvedata: createManifest({
@@ -115,7 +117,7 @@ const PROVIDER_MANIFESTS = Object.freeze({
         capabilities: {
             maxBars: Infinity,
             supportedIntervals: ["1m", "5m", "15m", "1h", "4h", "1d"],
-            streaming: true
+            streaming: false
         },
         credentialKeys: [],
         verified: true
@@ -144,30 +146,36 @@ const PROVIDER_MANIFESTS = Object.freeze({
     })
 });
 
+const REGISTERED_PROVIDER_MANIFESTS = new Map();
+
+/** Register a trusted provider manifest contributed by a registered plugin. */
+function registerManifest(fields, { replace = false } = {}) {
+    const manifest = fields && Object.isFrozen(fields) && fields.id ? fields : createManifest(fields);
+    const existing = getManifest(manifest.id);
+    if (existing && !replace) {
+        throw new Error("provider manifest already registered: " + manifest.id);
+    }
+    REGISTERED_PROVIDER_MANIFESTS.set(manifest.id, manifest);
+    return manifest;
+}
+
 /**
  * Get a manifest by provider id.
  * @param {string} id
  * @returns {Object|null}
  */
 function getManifest(id) {
-    return PROVIDER_MANIFESTS[id] || null;
+    return REGISTERED_PROVIDER_MANIFESTS.get(id) || PROVIDER_MANIFESTS[id] || null;
 }
 
-/**
- * List all manifest ids (read-only enumeration of metadata, not providers).
- * @returns {string[]}
- */
+/** List all static and plugin-contributed manifest ids. */
 function listManifestIds() {
-    return Object.keys(PROVIDER_MANIFESTS);
+    return Array.from(new Set([...Object.keys(PROVIDER_MANIFESTS), ...REGISTERED_PROVIDER_MANIFESTS.keys()]));
 }
 
-/**
- * List manifests filtered by axis.
- * @param {"data"|"execution"} axis
- * @returns {Object[]}
- */
+/** List manifests filtered by axis. */
 function listManifestsByAxis(axis) {
-    return Object.values(PROVIDER_MANIFESTS).filter((m) => m.axis === axis);
+    return listManifestIds().map(getManifest).filter((manifest) => manifest && manifest.axis === axis);
 }
 
 /**
@@ -282,7 +290,8 @@ function validateProviderManifest(instance, manifest) {
  */
 function validateAllManifests() {
     const results = {};
-    for (const [id, manifest] of Object.entries(PROVIDER_MANIFESTS)) {
+    for (const id of listManifestIds()) {
+        const manifest = getManifest(id);
         const structuralErrors = [];
         if (!manifest.id || typeof manifest.id !== "string") {
             structuralErrors.push("manifest missing valid id");
@@ -300,6 +309,7 @@ function validateAllManifests() {
 
 module.exports = {
     createManifest,
+    registerManifest,
     getManifest,
     listManifestIds,
     listManifestsByAxis,

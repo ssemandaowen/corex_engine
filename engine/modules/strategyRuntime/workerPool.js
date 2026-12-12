@@ -36,14 +36,17 @@ class StrategyWorkerPool {
     }
 
     /**
-   * Determine if worker is enabled based on env or production status
+   * Worker execution is dormant and opt-in only.
+   *
+   * It is not wired into any live path, and its worker keeps a private
+   * activeStrategies map separate from RuntimeRegistry (SEC-03). It must not
+   * start by default in production; enabling it requires an explicit flag and
+   * the dual-registry precondition must be resolved first.
    */
     isEnabled() {
         const envVal = process.env.COREX_STRATEGY_WORKER_ENABLED;
-        if (envVal !== undefined) {
-            return ["1", "true", "yes", "on"].includes(String(envVal).trim().toLowerCase());
-        }
-        return process.env.NODE_ENV === "production";
+        if (envVal === undefined) return false;
+        return ["1", "true", "yes", "on"].includes(String(envVal).trim().toLowerCase());
     }
 
     async start() {

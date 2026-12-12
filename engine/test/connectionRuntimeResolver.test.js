@@ -39,11 +39,15 @@ function connection(overrides = {}) {
     };
 }
 
-function buildResolver(row = connection()) {
+function buildResolver(row = connection(), historicalVersions = {}) {
     const settingsService = {
         getConnectionById: jest.fn(async (id, accountId) => {
             if (id !== row.connectionId || accountId !== row.accountId) return null;
             return row;
+        }),
+        getConnectionVersion: jest.fn(async (id, accountId, version) => {
+            if (id !== row.connectionId || accountId !== row.accountId) return null;
+            return historicalVersions[version] || (Number(version) === Number(row.settingsVersion) ? row : null);
         })
     };
     return {
@@ -101,14 +105,58 @@ describe("ConnectionRuntimeResolver", () => {
         })).rejects.toMatchObject({ code: "CONNECTION_NOT_FOUND" });
     });
 
-    test("rejects a changed connection version when recovering a pinned runtime", async () => {
+    test("recovers the exact historical connection revision after current settings change", async () => {
+        const historical = connection({
+            settingsVersion: 4,
+            config: { rateLimit: 6 },
+            secrets: { apiKey: "historical-secret" }
+        });
+        const { resolver, settingsService } = buildResolver(
+            connection({ settingsVersion: 5, config: { rateLimit: 20 }, secrets: { apiKey: "current-secret" } }),
+            { 4: historical }
+        );
+
+        const result = await resolver.resolve({
+            accountId: "account-a",
+            connectionId: "conn-a",
+            purpose: "data",
+            expectedSettingsVersion: 4
+        });
+
+        expect(settingsService.getConnectionVersion).toHaveBeenCalledWith("conn-a", "account-a", 4);
+        expect(result.snapshot.settingsVersion).toBe(4);
+        expect(result.snapshot.config.rateLimit).toBe(6);
+        expect(result.credentials.apiKey).toBe("historical-secret");
+    });
+
+    test("fails closed when a pinned connection revision is unavailable", async () => {
         const { resolver } = buildResolver(connection({ settingsVersion: 5 }));
         await expect(resolver.resolve({
             accountId: "account-a",
             connectionId: "conn-a",
             purpose: "data",
             expectedSettingsVersion: 4
-        })).rejects.toMatchObject({ code: "CONNECTION_SETTINGS_VERSION_MISMATCH" });
+        })).rejects.toMatchObject({ code: "CONNECTION_SETTINGS_VERSION_UNAVAILABLE" });
+    });
+
+    test("rejects historical revisions that were not safely encrypted", async () => {
+        const incomplete = connection({ credentialsComplete: false });
+        const { resolver } = buildResolver(connection({ settingsVersion: 5 }), { 4: incomplete });
+        await expect(resolver.resolve({
+            accountId: "account-a",
+            connectionId: "conn-a",
+            purpose: "data",
+            expectedSettingsVersion: 4
+        })).rejects.toMatchObject({ code: "CONNECTION_VERSION_CREDENTIALS_UNAVAILABLE" });
+    });
+
+    test("rejects current plaintext credentials before provider initialization", async () => {
+        const { resolver } = buildResolver(connection({ credentialsEncrypted: false }));
+        await expect(resolver.resolve({
+            accountId: "account-a",
+            connectionId: "conn-a",
+            purpose: "data"
+        })).rejects.toMatchObject({ code: "CONNECTION_CREDENTIALS_NOT_ENCRYPTED" });
     });
 
     test("rejects revoked connections", async () => {

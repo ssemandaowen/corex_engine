@@ -26,13 +26,18 @@ const MAX_BARS_LIMIT = 5000;
 
 const isValidBar = (bar) => {
     if (!bar || typeof bar !== "object") return false;
-    const { time, open, high, low, close } = bar;
+    const time = Number(bar.time);
+    const open = Number(bar.open);
+    const high = Number(bar.high);
+    const low = Number(bar.low);
+    const close = Number(bar.close);
+    const volume = bar.volume == null || bar.volume === "" ? null : Number(bar.volume);
     return (
-        Number.isFinite(Number(time)) &&
-        Number.isFinite(Number(open)) &&
-        Number.isFinite(Number(high)) &&
-        Number.isFinite(Number(low)) &&
-        Number.isFinite(Number(close))
+        Number.isFinite(time) && time > 0 &&
+        [open, high, low, close].every(Number.isFinite) &&
+        open > 0 && high > 0 && low > 0 && close > 0 &&
+        high >= Math.max(open, close, low) && low <= Math.min(open, close, high) &&
+        (volume === null || (Number.isFinite(volume) && volume >= 0))
     );
 };
 
@@ -42,7 +47,7 @@ const normalizeBar = (bar) => ({
     high: Number(bar.high),
     low: Number(bar.low),
     close: Number(bar.close),
-    volume: Number(bar.volume || 0),
+    volume: bar.volume == null || bar.volume === "" ? null : Number(bar.volume),
     ...(bar.symbol && { symbol: bar.symbol }),
     ...(bar.exchange && { exchange: bar.exchange }),
 });
@@ -52,7 +57,8 @@ async function fetchGuardedHistory(broker, options = {}) {
         symbol = "",
         interval = "1m",
         outputsize = 5000,
-        onProgress = null
+        onProgress = null,
+        signal = null
     } = options;
 
     const emit = (stage, message, pct = null, meta = {}) => {
@@ -78,7 +84,14 @@ async function fetchGuardedHistory(broker, options = {}) {
 
     const normalizedSymbol = String(symbol || "").trim().toUpperCase();
     const normalizedInterval = String(interval || "").trim().toLowerCase();
-    const requestedSize = Math.floor(Number(outputsize) || 5000);
+    const requestedSize = Number(outputsize);
+    if (!Number.isSafeInteger(requestedSize) || requestedSize < 1) {
+        throw new DataProviderError("DATA_INVALID", {
+            provider: broker?.constructor?.name || "unknown",
+            symbol: normalizedSymbol,
+            message: "outputsize must be a positive integer"
+        });
+    }
 
     if (requestedSize > MAX_BARS_LIMIT) {
         const errMsg = `Maximum ${MAX_BARS_LIMIT} bars allowed for API fetch. Please reduce range or use CSV upload.`;
@@ -111,7 +124,8 @@ async function fetchGuardedHistory(broker, options = {}) {
         const bars = await broker.fetchHistory({
             symbol: normalizedSymbol,
             interval: normalizedInterval,
-            outputsize: requestedSize
+            outputsize: requestedSize,
+            signal: signal || undefined
         });
 
         if (!Array.isArray(bars)) {
@@ -128,6 +142,7 @@ async function fetchGuardedHistory(broker, options = {}) {
 
         return validated;
     } catch (err) {
+        if (signal?.aborted || err?.name === "AbortError" || err?.code === "ABORT_ERR") throw err;
         if (err instanceof DataProviderError) throw err;
         logger.error(`Guarded fetch failed: ${err.message}`);
         emit("ERROR", `API fetch failed: ${err.message}`, 100);

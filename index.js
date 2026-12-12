@@ -31,7 +31,6 @@ const db = require("@core/services/postgres");
 const configService = require("@core/services/configService");
 const integrationRuntime = require("@core/services/integrationRuntime");
 const dataCuller = require("@core/services/dataCuller");
-const liveOrderDispatcher = require("@core/services/liveOrderDispatcher");
 const jobWorkerSupervisor = require("@core/services/jobWorkerSupervisor");
 const strategyRuntime = require("@core/modules/strategyRuntime");
 const readline = require("readline");
@@ -140,7 +139,6 @@ async function bootstrap() {
         await engine.start();
         await server.start();
         dataCuller.start();
-        liveOrderDispatcher.start();
         if (db.hasDbConfig()) {
             jobWorkerSupervisor.start();
         }
@@ -175,7 +173,6 @@ async function handleExit(signal) {
         try { await server.stop(); } catch (e) { logger.warn(`server.stop() failed: ${e?.message || e}`); exitCode = 1; }
         try { await strategyRuntime.stop(); } catch (e) { logger.warn(`strategyRuntime.stop() failed: ${e?.message || e}`); exitCode = 1; }
         try { dataCuller.stop(); } catch (e) { logger.warn(`dataCuller.stop() failed: ${e?.message || e}`); exitCode = 1; }
-        try { liveOrderDispatcher.stop(); } catch (e) { logger.warn(`liveOrderDispatcher.stop() failed: ${e?.message || e}`); exitCode = 1; }
         try { await jobWorkerSupervisor.stop(); } catch (e) { logger.warn(`jobWorkerSupervisor.stop() failed: ${e?.message || e}`); exitCode = 1; }
         try { await db.close(); } catch (e) { logger.warn(`db.close() failed: ${e?.message || e}`); exitCode = 1; }
     } catch (err) {

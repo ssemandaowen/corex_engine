@@ -47,17 +47,9 @@ class Account {
             errors.push("label must be a string if provided");
         }
 
-        if (data.type === "live") {
-            if (!data.brokerBinding) {
-                errors.push("brokerBinding is required for live accounts");
-            } else {
-                if (!data.brokerBinding.adapter) {
-                    errors.push("brokerBinding.adapter is required");
-                }
-                if (!data.brokerBinding.credentialRef) {
-                    errors.push("brokerBinding.credentialRef is required");
-                }
-            }
+        if (data.type === "live" && data.brokerBinding != null) {
+            if (!data.brokerBinding.adapter) errors.push("brokerBinding.adapter is required");
+            if (!data.brokerBinding.credentialRef) errors.push("brokerBinding.credentialRef is required");
         }
 
         if (data.type === "paper" && data.brokerBinding != null) {

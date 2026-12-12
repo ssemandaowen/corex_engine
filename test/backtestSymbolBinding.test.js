@@ -14,9 +14,9 @@ jest.mock("@core/services/postgres", () => ({
     }))
 }));
 
-const mockRun = jest.fn(async () => ({ meta: { id: "report-1" }, performance: {} }));
-jest.mock("@core/backtestManager", () => ({
-    run: (...args) => mockRun(...args)
+const mockRun = jest.fn(async () => ({ report: { meta: { id: "report-1" }, performance: {} } }));
+jest.mock("@core/services/backtestRunner", () => ({
+    runEngineBacktest: (...args) => mockRun(...args)
 }));
 
 jest.mock("@core/core/loader/StrategyLoader", () => ({
@@ -80,7 +80,7 @@ test("with allowOutsideUniverse the run is rescoped to GBPUSD", async () => {
 
     expect(result.report.meta).toEqual({ id: "report-1" });
 
-    const [instance, options] = mockRun.mock.calls[0];
+    const { instance, options } = mockRun.mock.calls[0][0];
     expect(options.symbol).toBe("GBPUSD"); // data is loaded under the bound identity
     expect(instance.symbols).toEqual(["GBPUSD"]);
     expect(instance.env.symbol).toBe("GBPUSD");
@@ -93,7 +93,7 @@ test("a declared 'BTC/USD' matches a backtest request for 'BTCUSD'", async () =>
 
     await backtestRun.run(makeJob({ symbol: "BTCUSD" }), makeCtx());
 
-    const [instance, options] = mockRun.mock.calls[0];
+    const { instance, options } = mockRun.mock.calls[0][0];
     expect(options.symbol).toBe("BTCUSD");
     expect(instance.symbols).toEqual(["BTCUSD"]);
     expect(instance.env.assetClass).toBe("crypto");
@@ -108,7 +108,7 @@ test("a defensively empty universe (legacy metadata) accepts the requested symbo
 
     await backtestRun.run(makeJob({ symbol: "EUR/USD" }), makeCtx());
 
-    const [instance, options] = mockRun.mock.calls[0];
+    const { instance, options } = mockRun.mock.calls[0][0];
     expect(options.symbol).toBe("EURUSD");
     expect(instance.symbols).toEqual(["EURUSD"]);
 });

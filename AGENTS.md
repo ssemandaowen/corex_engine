@@ -1766,3 +1766,81 @@ Before declaring a task complete, confirm:
 # 17. Core Principle
 
 > **Understand the existing system before changing it. Organize CoreX by ownership rather than historical folder location. Keep domain logic inside the package that owns it, keep the engine responsible for orchestration, keep adapters responsible for external systems, keep `utils` genuinely domain-neutral, treat shims as temporary migration mechanisms, use explicit package APIs and dependency boundaries, minimize hardcoded values, preserve architectural guarantees, independently review AI-generated changes, verify what can be verified, document what cannot, and leave the repository easier for the next agent to understand than you found it.**
+
+---
+
+# 18. MANDATORY LEGACY CONSOLIDATION AND ARCHITECTURAL CLEANUP
+
+This section is the standing owner mandate for any domain extraction or consolidation. It applies with full force to backtesting and to every future extraction unless Owen explicitly narrows it in writing.
+
+## 18.1 One responsibility, one authoritative implementation
+
+For every backtesting responsibility there must be exactly one production implementation:
+
+- simulation and orchestration — `packages/corex-backtest`;
+- strategy lifecycle and signal adaptation — the package strategy port plus the engine strategy loader/composition adapter;
+- execution, fills, fees, protections and equity/accounting — one execution authority;
+- market data and dataset normalization — the market-data package plus one dataset adapter;
+- metrics, equity series and accounting — one metrics implementation;
+- report calculation and result models — one report builder;
+- validation, configuration and frozen specs — one spec validator;
+- cancellation and progress contracts — one translation boundary.
+
+A second implementation is not acceptable merely because it already exists, is referenced by a test, or is convenient to keep. Compatibility layers are permitted only at an explicit boundary, only for a demonstrated production requirement, and must be named, documented and covered by tests.
+
+## 18.2 Mandatory actions for a consolidation
+
+1. **Identify** every implementation of the responsibility, including private methods, engine services, utils, test-only mirrors and dead files.
+2. **Classify** each one as domain, infrastructure, compatibility boundary, or obsolete.
+3. **Move** domain logic into the package that owns it. Do not leave a copy behind.
+4. **Retire** the old implementation in the same assignment that introduces the replacement.
+5. **Migrate** callers, tests and documentation to the authoritative path.
+6. **Delete** the retired files, dead exports, duplicate adapters, unused tests and stale documentation.
+
+Half-finished consolidation is a defect. Do not report a consolidated architecture while the old production path remains runnable beside the new one.
+
+## 18.3 Legacy retirement policy
+
+- Retire a legacy implementation when its responsibilities are fully owned by the replacement, its remaining callers are migrated, and its behaviour is pinned by tests on the new path.
+- Do not preserve legacy files solely to avoid moving or reviewing them.
+- Do not keep permanent dual implementations without a written production requirement approved by Owen.
+- Characterization tests may be rewritten to target the authoritative path; their asserted behaviour must be preserved unless Owen approves a behaviour change.
+- Delete test suites that exist only to characterize retired private APIs. Do not keep them as documentation of dead code.
+- Golden fixtures captured from a retired implementation must be regenerated against the authoritative implementation and the regeneration recorded.
+
+## 18.4 Infrastructure that must remain in the engine
+
+Consolidation must not relocate infrastructure into the package merely to reduce engine file count:
+
+- HTTP routes, authentication, authorization and ownership checks;
+- queue registration, worker bootstrap, cancellation polling and job lifecycle;
+- PostgreSQL schemas, migrations, repositories and persistence;
+- upload handling, physical file storage, deduplication and retention;
+- connection, account and provider credential resolution;
+- dependency composition and infrastructure adapters;
+- WebSocket-only realtime delivery and audit logging.
+
+Infrastructure may depend on the package public API. The package must not depend on engine infrastructure or reach into engine internals.
+
+## 18.5 Required cleanup verification
+
+Before claiming completion, verify at minimum:
+
+- repository search shows no production import of a retired module;
+- the worker and routes invoke the authoritative entry point directly;
+- only one simulation loop, one execution/accounting path, one strategy lifecycle, one dataset normalization pipeline and one report calculation exist;
+- package tests and the focused engine integration tests pass;
+- cancellation, progress, persistence and report compatibility are exercised on the new path;
+- documentation, task records and known-issues entries reflect the retired files;
+- no secrets, committed runtime artifacts or unrelated changes were introduced.
+
+## 18.6 Completion criteria
+
+The consolidation is complete only when:
+
+- the package owns the domain and exposes it through its public API;
+- CoreX owns the infrastructure listed above;
+- there is one coherent production execution path;
+- the retired implementation is deleted, not merely unused;
+- the final architecture is simpler and more centralized than the one it replaced;
+- the test suite pins the new path and no longer depends on the retired implementation.

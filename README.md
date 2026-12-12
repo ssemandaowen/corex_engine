@@ -16,13 +16,13 @@ The repository contains a Node.js/Express backend, a React/TypeScript desktop-st
 | Strategy Engine & Indicators | Working | Strategy contracts, parameter validation, incremental technical indicators, typed-array candle store (`packages/corex-strategy-engine`). |
 | Strategy Runtime & Management | Working | Start, stop, restart, parameter updates, telemetry streaming (`engine/modules/strategyRuntime`, `engine/routes/executionController.js`). |
 | Paper Execution Mode | Working | Simulated order fills, balance/equity tracking, portfolio event emission (`packages/corex-broker-contract/src/modes/PaperBroker.js`). |
-| Historical Backtesting | Partial | CSV uploads, dataset persistence, database-backed job queue, and report generation work. Simulation has lookahead bias and configuration propagation gaps (`engine/backtestManager.js`). |
+| Historical Backtesting | Working | CSV uploads, dataset persistence, database-backed job queue and package-backed reports. Simulation, metrics and report calculation are owned by `packages/corex-backtest`; `engine/services/backtestRunner.js` composes infrastructure ports. Same-bar fill semantics remain a documented parity item. |
 | MT5 Bridge Execution | Partial | WebSocket endpoint at `/mt5` and REST order-polling paths are implemented; actual execution depends on a configured external MT5 terminal receiver and has not been verified end-to-end in this review (`packages/corex-broker-contract/src/mt5Bridge.js`, `engine/managers/mt5Receiver.py`). |
 | Live Execution (MetaApi) | Broken | `LiveBroker` loads `MetaApiDriver`, but `MetaApiConnector` is currently a structural skeleton returning mock objects (`packages/corex-broker-contract/src/connectors/MetaApiConnector.js`). |
 | Twelve Data Market Provider | Working | REST historical bar fetching and live WebSocket streaming (`packages/corex-market-data/src/providers/TwelveDataProvider.js`). |
 | Yahoo Finance Market Provider | Partial | `yahoo-finance2` historical daily/intraday adapter is implemented; its source explicitly calls for human end-to-end verification against Yahoo Finance (`packages/corex-market-data/src/providers/YahooFinanceProvider.js`). |
 | File Market Data Provider | Partial | Replays CSV/JSON/JSONL files to the event bus, but uses a naive comma-split parser and is not integrated into the backtest upload path (`packages/corex-market-data/src/providers/FileDataProvider.js`). |
-| Dedicated `corex-backtest` Package | Planned-not-built | Backtesting currently resides in legacy `engine/backtestManager.js`. |
+| Dedicated `corex-backtest` Package | Working | Authoritative backtesting domain: frozen specs, simulation, strategy/execution ports, metrics, reports, cancellation and progress contracts (`packages/corex-backtest`). |
 
 ---
 
@@ -279,7 +279,10 @@ The server exposes two WebSocket paths:
 | `COREX_API_RATE_LIMIT_MAX` | No | `600` | `engine/server.js`: Maximum user API requests per minute window |
 | `COREX_AUTH_RATE_LIMIT_MAX` | No | `120` | `engine/server.js`: Maximum auth API requests per minute window |
 | `COREX_SHUTDOWN_FORCE_MS` | No | `5000` | `index.js`: Force process exit timeout if graceful teardown hangs |
-| `COREX_DATA_CULL_ENABLED` | No | `true` | `engine/services/dataCuller.js`: Enable background artifact pruning |
+| `COREX_DATA_CULL_ENABLED` | No | `true` | `engine/services/dataCuller.js`: Enable background artifact pruning; set `false` to disable it |
+| `COREX_DATA_CULL_INTERVAL_MS` | No | `300000` | `engine/services/dataCuller.js`: Interval between maintenance cycles (minimum 60000 ms) |
+
+Data Culler diagnostics are available to administrators at `GET /api/system/maintenance/data-culler`. Successful periodic-cycle messages are debug-level; warnings and errors remain visible.
 
 *Note on `COREX_LIVE_DRY_RUN`*: Found in `.env.example`, but not referenced anywhere in backend application code.
 
@@ -297,7 +300,7 @@ corex_engine/
 ├── engine/                        # Core backend application modules
 │   ├── server.js                  # Express API server & WS upgrade routing
 │   ├── strategyLoader.js          # Strategy validation, compilation, and registry
-│   ├── backtestManager.js         # Historical backtest execution engine
+│   ├── services/backtestRunner.js # Backtest composition root (package-backed)
 │   ├── core/                      # Engine pipeline, runtime registry, and lifecycle
 │   ├── routes/                    # Express REST route controllers
 │   ├── services/                  # Business logic, postgres, broadcaster, queue
@@ -366,10 +369,10 @@ Database availability is determined by `postgres.hasDbConfig()`, which returns t
    - Supports market order simulation, slippage calculation, fill latency modeling, and unrealized/realized PnL updates.
    - Operates in-memory and emits order fill events across the internal event bus to the broadcaster.
 
-2. **BACKTEST Mode (Partial):**
-   - Historical simulation orchestrated by `engine/backtestManager.js`.
-   - Datasets are uploaded as CSV, parsed via `data-forge`, and queued as background jobs in PostgreSQL.
-   - Subject to known issues outlined below (same-bar fill lookahead bias and configuration passing omissions).
+2. **BACKTEST Mode (Working):**
+   - Historical simulation orchestrated by `engine/services/backtestRunner.js` through `packages/corex-backtest`.
+   - Datasets are uploaded as CSV, normalized through the dataset adapter/BarSource pipeline, and queued as background jobs in PostgreSQL.
+   - Same-bar fill semantics remain a documented parity item; the retired `BacktestManager` is no longer part of the execution path.
 
 3. **LIVE Mode (Partial):**
    - MetaApi integration uses `MetaApiDriver` with `MetaApiConnector`, which currently returns skeleton stub data.
@@ -381,21 +384,13 @@ Database availability is determined by `postgres.hasDbConfig()`, which returns t
 
 The following code defects were confirmed in the inspected implementation:
 
-1. **Config omission in `engine/backtestManager.js` (`_resolveConfig` and `_computeAnalytics`):**
-   - In `engine/backtestManager.js` lines 308-328, `_resolveConfig` does not copy `commissionPct`, `slippageBps`, `spread`, `barBudgetMs`, `barBudgetStrikes`, or `batchSize` from the incoming options into the returned config object. `shouldAbort` is handled separately from the resolved config in `run()` and is not part of this omission.
-   - In `engine/backtestManager.js` lines 775-776, `_computeAnalytics` explicitly passes `commissionPercent: 0` and `slippageBps: 0` to `format.buildReport`, discarding configured commission and slippage metrics in the final report calculation.
+1. **Same-bar fills in backtesting (`packages/corex-backtest` + execution adapter):**
+   - A signal emitted by `strategy.onBar({ ...bar, symbol })` is executed through the broker adapter on the same bar, using that bar's close. This preserves the historical CoreX fill contract but should be treated as a parity item when comparing against next-bar-open assumptions.
+   - Backtest configuration propagation (commission, slippage, spread, quota and batch settings) is now carried in the frozen package spec, so the retired `_resolveConfig` omission no longer exists.
+   - Dataset parsing/normalization is owned by `LegacyDatasetAdapter` and the package `BarSource`; the retired `_processDataFrame` validation gap no longer exists.
 
-2. **Lookahead execution in backtesting (`engine/backtestManager.js`):**
-   - In `engine/backtestManager.js` lines 581-635, a signal emitted by `strategy.onBar({ ...bar, symbol })` is passed directly to `broker.execute(signal, bar)` on the same bar. This fills orders at the current bar's close price rather than deferring the fill to the next bar's open, introducing lookahead bias.
-
-3. **Incomplete CSV data frame validation in `engine/backtestManager.js` (`_processDataFrame`):**
-   - In `engine/backtestManager.js` lines 476-497, `_processDataFrame` silently discards rows where `close <= 0` or time is unparseable. It does not validate `high >= low`, duplicate timestamps, or NaN values in the other OHLCV columns. It sorts rows by timestamp rather than rejecting out-of-order input.
-
-4. **Missing method call in `engine/services/backtestService.js`:**
-   - In `engine/services/backtestService.js` line 14, `runBacktest` calls `backtestManager.runBacktest(options)`, but the manager defines `run(strategy, options)`, not `runBacktest`. Calling this wrapper therefore throws `TypeError: backtestManager.runBacktest is not a function`. The current backtest controller and job worker do not use this service wrapper; the worker calls `backtestManager.run()` directly, so this is an orphaned broken service path rather than the active backtest execution path.
-
-5. **Naive CSV parser in `FileDataProvider` not used in backtest pipeline:**
-   - In `packages/corex-market-data/src/providers/FileDataProvider.js` lines 41-53, `parseCsv` uses `split(",")`, which breaks on quoted fields or comma-separated values inside columns. Furthermore, this provider is not utilized in the backtest CSV upload workflow, which instead uses `data-forge` in `engine/backtestManager.js` line 394.
+2. **Naive CSV parser in `FileDataProvider` not used in backtest pipeline:**
+   - In `packages/corex-market-data/src/providers/FileDataProvider.js`, `parseCsv` uses `split(",")`, which breaks on quoted fields or comma-separated values inside columns. It is not used by the backtest upload workflow, which streams uploaded datasets through `engine/adapters/backtest/LegacyDatasetAdapter.js`.
 
 
 **Singleton note:** `BacktestManager` is exported as a singleton, but the mutable instance fields identified in this review are the storage path and storage-initialization flags. No per-run state contamination was demonstrated, so singleton export alone is not listed as a confirmed defect.

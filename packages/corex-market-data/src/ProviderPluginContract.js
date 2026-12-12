@@ -65,6 +65,14 @@ function validateProviderPluginDescriptor(descriptor) {
     if (typeof descriptor.version !== "string" || !descriptor.version.trim()) {
         errors.push("version must be a non-empty string");
     }
+    if (descriptor.credentialKeys !== undefined &&
+        (!Array.isArray(descriptor.credentialKeys) || descriptor.credentialKeys.some((key) => typeof key !== "string" || !/^[A-Za-z][A-Za-z0-9_]*$/.test(key)))) {
+        errors.push("credentialKeys must be an array of safe field names");
+    }
+    if (descriptor.sideEffectRisk !== undefined &&
+        !["none", "read-only", "can-trade"].includes(descriptor.sideEffectRisk)) {
+        errors.push("sideEffectRisk must be none, read-only or can-trade");
+    }
 
     const caps = descriptor.capabilities;
     if (!caps || typeof caps !== "object") {

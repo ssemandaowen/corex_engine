@@ -9,6 +9,9 @@
 jest.mock("@core/services/postgres", () => {
     const query = jest.fn(async (sql) => {
         const text = String(sql).replace(/\s+/g, " ").trim();
+        if (text.includes("trading_accounts")) {
+            return { rows: [{ account_id: "acc-1" }], rowCount: 1 };
+        }
         if (text.includes("script_body")) {
             return {
                 rows: [{
@@ -54,9 +57,9 @@ jest.mock("@core/core/runtime/RuntimeLifecycle", () => class {
     }
 });
 
-const mockRun = jest.fn(async () => ({ meta: { id: "report-1" }, performance: {} }));
-jest.mock("@core/backtestManager", () => ({
-    run: (...args) => mockRun(...args)
+const mockRun = jest.fn(async () => ({ report: { meta: { id: "report-1" }, performance: {} } }));
+jest.mock("@core/services/backtestRunner", () => ({
+    runEngineBacktest: (...args) => mockRun(...args)
 }));
 
 jest.mock("@core/core/loader/StrategyLoader", () => ({
@@ -102,6 +105,7 @@ test("identical inputs resolve to identical parameters in live and backtest", as
     const live = await strategyLoader.startStrategy("u1::P1", {
         symbol: "EURUSD",
         mode: "PAPER",
+        accountId: "acc-1",
         params: { mode: "aggressive" }
     });
     expect(live.ok).toBe(true);
@@ -115,7 +119,7 @@ test("identical inputs resolve to identical parameters in live and backtest", as
             options: { symbol: "EURUSD" }
         }
     }, makeCtx());
-    const btParams = mockRun.mock.calls[0][0].params;
+    const btParams = mockRun.mock.calls[0][0].instance.params;
 
     expect(liveParams).toEqual({ risk: 2, mode: "aggressive" });
     expect(btParams).toEqual(liveParams);
@@ -125,6 +129,7 @@ test("an unknown override is rejected by live start", async () => {
     const result = await strategyLoader.startStrategy("u1::P2", {
         symbol: "EURUSD",
         mode: "PAPER",
+        accountId: "acc-1",
         params: { bogus: 1 }
     });
 
@@ -153,6 +158,7 @@ test("an invalid value is rejected by both paths", async () => {
     const live = await strategyLoader.startStrategy("u1::P3", {
         symbol: "EURUSD",
         mode: "PAPER",
+        accountId: "acc-1",
         params: { risk: 99 }
     });
     expect(live.ok).toBe(false);

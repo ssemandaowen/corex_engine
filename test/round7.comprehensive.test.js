@@ -10,7 +10,7 @@
  *  4. BaseStrategy   — _attachRuntime(), _syncPositionSnapshot(), this.state, this.env
  *  5. StrategyStateStore — set/get/has/delete/clear/restore/flush
  *  6. StrategyRuntimeUtils — _resolveProtectionLevels includes trailPct
- *  7. backtestManager._checkProtections — lowercase side, per-signal SL/TP, trailing stop
+ *  7. ExecutionAdapter._checkProtections — lowercase side, per-signal SL/TP, trailing stop
  *  8. Security scanner — for-loop with missing termination condition
  */
 
@@ -397,32 +397,32 @@ describe("StrategyRuntimeUtils._resolveProtectionLevels — trailPct", () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 7. backtestManager._checkProtections
+// 7. ExecutionAdapter._checkProtections (single execution owner)
 // ─────────────────────────────────────────────────────────────────────────────
-describe("backtestManager._checkProtections", () => {
-    // Extract the private method for unit testing
-    // const BacktestManager = require("@core/backtestManager");
-    const mgr = require("@core/backtestManager");
-    const check = mgr._checkProtections.bind(mgr);
+describe("ExecutionAdapter._checkProtections", () => {
+    const { ExecutionAdapter } = require("../packages/corex-backtest/src/index");
+    const driver = { execute: () => null, onBar: async () => {} };
+    const check = (position, bar, config = {}) =>
+        new ExecutionAdapter(driver, { symbol: "EURUSD", ...config })._checkProtections(position, bar);
 
     const bar = { open: 1.10, high: 1.12, low: 1.08, close: 1.10 };
 
     describe("casing fix — side lowercase", () => {
         test("long SL fires when bar.low <= slPrice (lowercase side)", () => {
             const pos = { side: "long", entryPrice: 1.10, sl: 1.09, tp: 0, trailPct: 0 };
-            const result = check(pos, { ...bar, low: 1.085 }, {});
+            const result = check(pos, { ...bar, low: 1.085 });
             expect(result).toBeCloseTo(1.09, 5);
         });
 
         test("short SL fires when bar.high >= slPrice (lowercase side)", () => {
             const pos = { side: "short", entryPrice: 1.10, sl: 1.11, tp: 0, trailPct: 0 };
-            const result = check(pos, { ...bar, high: 1.115 }, {});
+            const result = check(pos, { ...bar, high: 1.115 });
             expect(result).toBeCloseTo(1.11, 5);
         });
 
         test("returns null when neither SL nor TP hit", () => {
             const pos = { side: "long", entryPrice: 1.10, sl: 1.05, tp: 1.20, trailPct: 0 };
-            const result = check(pos, bar, {});
+            const result = check(pos, bar);
             expect(result).toBeNull();
         });
     });
@@ -430,13 +430,13 @@ describe("backtestManager._checkProtections", () => {
     describe("per-signal TP", () => {
         test("long TP fires when bar.high >= tp", () => {
             const pos = { side: "long", entryPrice: 1.10, sl: 0, tp: 1.115, trailPct: 0 };
-            const result = check(pos, { ...bar, high: 1.12 }, {});
+            const result = check(pos, { ...bar, high: 1.12 });
             expect(result).toBeCloseTo(1.115, 5);
         });
 
         test("short TP fires when bar.low <= tp", () => {
             const pos = { side: "short", entryPrice: 1.10, sl: 0, tp: 1.085, trailPct: 0 };
-            const result = check(pos, { ...bar, low: 1.082 }, {});
+            const result = check(pos, { ...bar, low: 1.082 });
             expect(result).toBeCloseTo(1.085, 5);
         });
     });
@@ -465,10 +465,10 @@ describe("backtestManager._checkProtections", () => {
         test("long trail: hwm updates and stop fires on retrace", () => {
             const pos = { side: "long", entryPrice: 1.10, sl: 0, tp: 0, trailPct: 2, hwm: 1.10, lwm: 1.10 };
             // Price rallies to 1.15 → hwm=1.15, trailStop=1.15*(1-0.02)=1.127
-            check(pos, { ...bar, high: 1.15, low: 1.13 }, {});
+            check(pos, { ...bar, high: 1.15, low: 1.13 });
             expect(pos.hwm).toBeCloseTo(1.15, 5);
             // Price drops to 1.124 → below trailStop 1.127
-            const result = check(pos, { open: 1.13, high: 1.13, low: 1.124, close: 1.127 }, {});
+            const result = check(pos, { open: 1.13, high: 1.13, low: 1.124, close: 1.127 });
             expect(result).toBeGreaterThan(0);
             expect(result).toBeCloseTo(1.15 * 0.98, 4);
         });
@@ -476,16 +476,16 @@ describe("backtestManager._checkProtections", () => {
         test("short trail: lwm updates and stop fires on retrace", () => {
             const pos = { side: "short", entryPrice: 1.10, sl: 0, tp: 0, trailPct: 2, hwm: 1.10, lwm: 1.10 };
             // Price drops to 1.05 → lwm=1.05, trailStop=1.05*1.02=1.071
-            check(pos, { ...bar, high: 1.10, low: 1.05 }, {});
+            check(pos, { ...bar, high: 1.10, low: 1.05 });
             expect(pos.lwm).toBeCloseTo(1.05, 5);
             // Price rises to 1.072 → above trailStop 1.071
-            const result = check(pos, { open: 1.065, high: 1.072, low: 1.060, close: 1.065 }, {});
+            const result = check(pos, { open: 1.065, high: 1.072, low: 1.060, close: 1.065 });
             expect(result).toBeGreaterThan(0);
         });
 
         test("no trail fires when position is still running", () => {
             const pos = { side: "long", entryPrice: 1.10, sl: 0, tp: 0, trailPct: 2, hwm: 1.10, lwm: 1.10 };
-            const result = check(pos, { open: 1.10, high: 1.105, low: 1.098, close: 1.103 }, {});
+            const result = check(pos, { open: 1.10, high: 1.105, low: 1.098, close: 1.103 });
             expect(result).toBeNull();
         });
     });

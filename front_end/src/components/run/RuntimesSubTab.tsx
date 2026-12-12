@@ -10,7 +10,6 @@ import {
   Square, 
   Terminal, 
   Eye, 
-  RefreshCw,
   Cpu,
   Database,
   Shield,
@@ -44,7 +43,7 @@ interface RuntimesSubTabProps {
 
 export default function RuntimesSubTab({ onMonitorRuntime }: RuntimesSubTabProps) {
   const { showToast } = useToast();
-  const { strategies, updateStrategyStatus } = useDataStore();
+  const { strategies, updateStrategyStatus, feedMetrics } = useDataStore();
 
   const [instances, setInstances] = useState<RuntimeInstance[]>([]);
   const [loading, setLoading] = useState(false);
@@ -60,34 +59,6 @@ export default function RuntimesSubTab({ onMonitorRuntime }: RuntimesSubTabProps
   const [launchMode, setLaunchMode] = useState<'PAPER' | 'LIVE'>('PAPER');
   const [launchParams, setLaunchParams] = useState<Record<string, any>>({});
   const [isDeploying, setIsDeploying] = useState(false);
-
-  // Load telemetry
-  const fetchInstances = async () => {
-    if (document.hidden) return; // Prevent CPU bloat when tab is in background
-    try {
-      const res = await runApi.getOpsTelemetry();
-      if (res.success) {
-        // Map the payload runtimes
-        const rawList = res.payload.runtimes || [];
-        const mapped = rawList.map((r: any) => ({
-          id: r.id,
-          name: r.name || r.strategyName || 'Unnamed Strategy',
-          symbol: r.symbol || 'EURUSD',
-          mode: r.mode || 'PAPER',
-          status: r.status || 'stopped',
-          position: r.position?.side || 'FLAT',
-          unrealizedPnl: r.pnl !== undefined ? r.pnl : (r.position?.unrealizedPnl || 0),
-          equity: r.equity !== undefined ? r.equity : 0,
-          dailyChangePct: r.dailyChangePct !== undefined ? r.dailyChangePct : 0,
-          uptime: typeof r.uptime === 'number' ? `${r.uptime}s` : (r.uptime || '4h 12m'),
-          lastBarTime: r.lastBarTime || new Date().toLocaleTimeString()
-        }));
-        setInstances(mapped);
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  };
 
   // Fetch available strategies for launcher
   const fetchStrategiesForLauncher = async () => {
@@ -136,17 +107,31 @@ export default function RuntimesSubTab({ onMonitorRuntime }: RuntimesSubTabProps
 
   useEffect(() => {
     setLoading(true);
-    Promise.all([
-      fetchInstances(),
-      fetchStrategiesForLauncher()
-    ]).finally(() => setLoading(false));
-
-    // Poll every 5 seconds to simulate active updates (CPU friendly)
-    const timer = setInterval(() => {
-      fetchInstances();
-    }, 5000);
-    return () => clearInterval(timer);
+    fetchStrategiesForLauncher().finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    const entries = feedMetrics?.engine?.strategies || [];
+    const mapped = entries.map((entry: any) => {
+      const scopedName = String(entry.strategyName || '');
+      const strategyId = scopedName.includes('::') ? scopedName.split('::').slice(1).join('::') : scopedName;
+      return {
+        id: strategyId,
+        name: strategyId || 'Unnamed Strategy',
+        runtimeId: entry.id,
+        symbol: entry.symbol || 'EURUSD',
+        mode: entry.mode || 'PAPER',
+        status: ['ACTIVE', 'RUNNING', 'STAGED', 'STARTING', 'WARMING_UP', 'STOPPING'].includes(String(entry.status || '').toUpperCase()) ? 'running' : ['ERROR', 'FAILED', 'CRASHED'].includes(String(entry.status || '').toUpperCase()) ? 'error' : 'stopped',
+        position: 'FLAT',
+        unrealizedPnl: 0,
+        equity: 0,
+        dailyChangePct: 0,
+        uptime: '',
+        lastBarTime: '',
+      };
+    }).filter((entry: any) => !!entry.id);
+    setInstances(mapped);
+  }, [feedMetrics]);
 
   const handleLaunch = async () => {
     if (!selectedLauncherStratId) {
@@ -167,8 +152,6 @@ export default function RuntimesSubTab({ onMonitorRuntime }: RuntimesSubTabProps
       if (res.success) {
         showToast(`Successfully initialized and launched container instance for '${selectedStrat.name}'`, 'success');
         updateStrategyStatus(selectedLauncherStratId, 'running');
-        // Instantly refresh the operational runtime registry
-        fetchInstances();
       } else {
         showToast(res.error || 'Failed to start engine thread', 'error');
       }
@@ -186,7 +169,6 @@ export default function RuntimesSubTab({ onMonitorRuntime }: RuntimesSubTabProps
       if (res.success) {
         showToast(`Halted sandbox container for '${name}'`, 'warning');
         updateStrategyStatus(id, 'stopped');
-        fetchInstances();
       }
     } catch (e) {
       console.error(e);
@@ -301,14 +283,6 @@ export default function RuntimesSubTab({ onMonitorRuntime }: RuntimesSubTabProps
               LAUNCHER: {isLauncherOpen ? 'OPEN' : 'CLOSED'}
             </button>
 
-            <button 
-              onClick={fetchInstances}
-              className="p-1.5 rounded hover:bg-[var(--ui-panel-soft)] border text-[var(--ui-muted)] hover:text-white cursor-pointer"
-              style={{ borderColor: 'var(--ui-border)' }}
-              title="Manual refresh"
-            >
-              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-            </button>
           </div>
         </div>
 

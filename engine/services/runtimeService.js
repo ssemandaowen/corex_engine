@@ -22,7 +22,12 @@ class RuntimeService {
         log.info(`runtimeService.startStrategy ${strategyId}`);
         const result = await loader.start(strategyId, options);
         if (!result || !result.ok) {
-            throw new Error(`Strategy ${strategyId} not found or failed to start: ${result?.reason || "unknown error"}`);
+            const reason = result?.reason || "unknown error";
+            const error = new Error(`Strategy ${strategyId} not found or failed to start: ${reason}`);
+            // Preserve the machine-readable reason (e.g. DATA_CONNECTION_*)
+            // so the HTTP boundary can answer 4xx instead of a generic 500.
+            error.code = result?.reason || null;
+            throw error;
         }
         return result;
     }
@@ -33,8 +38,14 @@ class RuntimeService {
      * @param {object} [options] - optionally { runtimeId, userId } to target a specific runtime
      */
     async stopStrategy(strategyId, options = {}) {
-        log.info(`runtimeService.stopStrategy ${strategyId}`);
-        const ok = await loader.stop(strategyId, options);
+        const userId = options.userId || String(strategyId || "").split("::")[0] || "system";
+        const source = options.source || (options.internal === true ? "engine_internal" : "explicit_request");
+        log.info(`runtimeService.stopStrategy ${strategyId}`, {
+            userId,
+            runtimeId: options.runtimeId || null,
+            source
+        });
+        const ok = await loader.stop(strategyId, { ...options, userId, source });
         return ok;
     }
 
@@ -62,9 +73,11 @@ class RuntimeService {
                 mode: runtime.mode,
                 symbol: runtime.symbol,
                 userId,
-                accountId: runtime.accountId && runtime.accountId !== runtime.userId ? runtime.accountId : undefined,
+                accountId: runtime.accountId || undefined,
                 ...(runtime.dataConnectionId ? { dataConnectionId: runtime.dataConnectionId } : {}),
-                ...(runtime.dataConnectionSnapshot?.settingsVersion ? { dataConnectionSettingsVersion: runtime.dataConnectionSnapshot.settingsVersion } : {}),
+                ...(runtime.dataConnectionSnapshot?.settingsVersion
+                    ? { dataConnectionSettingsVersion: runtime.dataConnectionSnapshot.settingsVersion }
+                    : {}),
                 params: runtime.params,
             });
             if (result?.ok) restarted.push(result.runtimeId);

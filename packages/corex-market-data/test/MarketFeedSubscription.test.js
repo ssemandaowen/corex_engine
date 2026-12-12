@@ -1,101 +1,93 @@
 "use strict";
 
-/**
- * MarketFeed ↔ DataProviderFactory ↔ TwelveDataProvider subscription lifecycle.
- *
- * Verifies the shared contract: MarketFeed.unsubscribe() reports only the
- * symbols that lost their last subscriber, and the provider removes exactly
- * those from the upstream tracked set. Symbols still used by another runtime
- * must never produce an upstream unsubscribe.
- */
-
 const MarketFeed = require("../src/MarketFeed");
-const DataProviderFactory = require("../src/DataProviderFactory");
 const { TwelveDataProvider } = require("../src/providers/TwelveDataProvider");
 const { bus, EVENTS } = require("@events/bus");
 
-class FakeLegacyBroker {
+class FakeTransport {
     constructor() {
         this.connected = false;
-        this.connectCalls = 0;
         this.symbols = new Set();
-        this.messages = [];
+        this.subscribed = [];
+        this.unsubscribed = [];
         this.__symbolNormalized = false;
+        this.config = { apiKey: "test-key" };
     }
-
-    connect() {
-        this.connectCalls += 1;
-        // Match TwelveData's empty-registry guard: do not connect until a symbol is tracked.
-        if (this.symbols.size > 0) this.connected = true;
-    }
-
-    // Mirrors src/legacy/twelvedata.js updateSymbols(): set replacement that
-    // emits the add/remove deltas upstream.
-    updateSymbols(symbolArray = []) {
-        const next = new Set(symbolArray);
-        const added = [...next].filter((s) => !this.symbols.has(s));
-        const removed = [...this.symbols].filter((s) => !next.has(s));
+    connect() { if (this.symbols.size) this.connected = true; }
+    updateSymbols(symbols) {
+        const next = new Set(symbols);
+        for (const symbol of next) if (!this.symbols.has(symbol)) this.subscribed.push(symbol);
+        for (const symbol of this.symbols) if (!next.has(symbol)) this.unsubscribed.push(symbol);
         this.symbols = next;
-        if (added.length) this.messages.push({ action: "subscribe", symbols: added });
-        if (removed.length) this.messages.push({ action: "unsubscribe", symbols: removed });
     }
-
-    getStatus() {
-        return { connected: this.connected, symbols: Array.from(this.symbols) };
-    }
-
-    cleanup() { this.connected = false; }
+    getStatus() { return { connected: this.connected, symbols: [...this.symbols] }; }
+    async subscribe() {}
+    async unsubscribe() {}
+    async cleanup() { this.connected = false; }
+    _normalize(data) { return { ...data }; }
 }
 
 function flush() {
     return new Promise((resolve) => setImmediate(resolve));
 }
 
-describe("MarketFeed subscription lifecycle", () => {
+describe("MarketFeed runtime-owned provider subscriptions", () => {
     const RUNTIME_A = "user-a::strategy-a::EURUSD::PAPER";
     const RUNTIME_B = "user-b::strategy-b::GBPUSD::PAPER";
+    let providerA;
+    let transportA;
 
-    let broker;
-    let provider;
-
-    beforeEach(async () => {
+    beforeEach(() => {
+        MarketFeed.stop();
         MarketFeed._subscribers.clear();
-        MarketFeed._legacySubscribers.clear();
         MarketFeed._runtimeProviders.clear();
-        broker = new FakeLegacyBroker();
-        provider = new TwelveDataProvider({ broker });
-        DataProviderFactory.register("fake", provider);
-        DataProviderFactory.setActive("fake");
-        await DataProviderFactory.connect();
+        MarketFeed._runtimeStats.clear();
+        transportA = new FakeTransport();
+        providerA = new TwelveDataProvider({ transport: transportA });
     });
 
     afterEach(async () => {
+        MarketFeed.stop();
+        await providerA.cleanup();
         MarketFeed._subscribers.clear();
-        MarketFeed._legacySubscribers.clear();
         MarketFeed._runtimeProviders.clear();
+        MarketFeed._runtimeStats.clear();
     });
 
-    afterAll(async () => {
-        await DataProviderFactory.cleanup();
+    test("first runtime subscription connects its own provider after symbol registration", async () => {
+        await providerA.connect();
+        expect(transportA.connected).toBe(false);
+
+        await MarketFeed.subscribe(RUNTIME_A, "EURUSD", { provider: providerA, sourceId: RUNTIME_A });
+
+        expect(transportA.connected).toBe(true);
+        expect([...transportA.symbols]).toEqual(["EUR/USD"]);
     });
 
-    test("the first runtime subscription starts the provider after an empty-registry boot", async () => {
-        expect(broker.connected).toBe(false);
-        expect(broker.connectCalls).toBe(1);
+    test("different runtimes use isolated provider instances and subscriptions", async () => {
+        const transportB = new FakeTransport();
+        const providerB = new TwelveDataProvider({ transport: transportB });
 
-        MarketFeed.subscribe(RUNTIME_A, "EURUSD");
-        await flush();
+        await MarketFeed.subscribe(RUNTIME_A, "EURUSD", { provider: providerA, sourceId: RUNTIME_A });
+        await MarketFeed.subscribe(RUNTIME_B, "GBPUSD", { provider: providerB, sourceId: RUNTIME_B });
 
-        expect(broker.connected).toBe(true);
-        expect(broker.connectCalls).toBe(2);
-        expect(Array.from(broker.symbols)).toEqual(["EUR/USD"]);
+        expect([...transportA.symbols]).toEqual(["EUR/USD"]);
+        expect([...transportB.symbols]).toEqual(["GBP/USD"]);
+
+        await MarketFeed.unsubscribe(RUNTIME_A, "EURUSD");
+        expect(transportA.symbols.size).toBe(0);
+        expect(transportA.connected).toBe(false);
+        expect([...transportB.symbols]).toEqual(["GBP/USD"]);
+        await providerB.cleanup();
     });
 
-    test("market tick events reach the matching Paper runtime callback and increment delivery metrics", async () => {
+    test("market ticks reach only the runtime pinned to the provider source", async () => {
         const received = [];
         const entry = {
             runtimeId: RUNTIME_A,
             mode: "PAPER",
+            actualState: "ACTIVE",
+            dataProviderSourceId: RUNTIME_A,
             instance: {
                 onMarketData: async (packet, context) => {
                     received.push({ packet, context });
@@ -109,89 +101,58 @@ describe("MarketFeed subscription lifecycle", () => {
             onStrategyCrash: () => {}
         });
 
-        const before = MarketFeed.getMetrics().delivery;
-        MarketFeed.start();
-        bus.emit(EVENTS.MARKET.TICK, { symbol: "EURUSD", price: 1.1025, time: 1700000000000 });
+        await MarketFeed.subscribe(RUNTIME_A, "EURUSD", { provider: providerA, sourceId: RUNTIME_A });
+        bus.emit(EVENTS.MARKET.TICK, {
+            symbol: "EURUSD",
+            price: 1.1025,
+            time: 1700000000000,
+            providerSourceId: RUNTIME_A
+        });
         await flush();
-        const after = MarketFeed.getMetrics().delivery;
 
         expect(received).toHaveLength(1);
         expect(received[0].packet).toMatchObject({ symbol: "EURUSD", price: 1.1025, close: 1.1025 });
         expect(received[0].context).toEqual({ source: "tick" });
-        expect(after.matchedRuntimeTicks - before.matchedRuntimeTicks).toBe(1);
-        expect(after.processedRuntimeTicks - before.processedRuntimeTicks).toBe(1);
     });
 
-    test("slash-form runtime symbols match canonical provider tick symbols", async () => {
-        const received = [];
-        const entry = {
-            runtimeId: RUNTIME_A,
-            mode: "PAPER",
-            instance: {
-                onMarketData: async (packet) => {
-                    received.push(packet);
-                    return null;
-                }
-            },
-            broker: { onTick: async () => {} }
-        };
+    test("exposes provider state and tick freshness per runtime without mixing users", async () => {
+        const transportB = new FakeTransport();
+        const providerB = new TwelveDataProvider({ transport: transportB });
+        const entries = new Map([
+            [RUNTIME_A, { runtimeId: RUNTIME_A, userId: "user-a", mode: "PAPER", symbol: "EURUSD", actualState: "ACTIVE" }],
+            [RUNTIME_B, { runtimeId: RUNTIME_B, userId: "user-b", mode: "PAPER", symbol: "GBPUSD", actualState: "ACTIVE" }]
+        ]);
         MarketFeed.setDeps({
-            registry: { forSymbol: (symbol) => symbol === "BTCUSD" ? [entry] : [], get: () => entry },
+            registry: { get: (runtimeId) => entries.get(runtimeId) || null, forSymbol: () => [] },
             onStrategyCrash: () => {}
         });
 
-        MarketFeed.subscribe(RUNTIME_A, "BTC/USD");
-        MarketFeed.start();
-        bus.emit(EVENTS.MARKET.TICK, { symbol: "BTCUSD", price: 65000, time: 1700000000000 });
-        await flush();
+        await MarketFeed.subscribe(RUNTIME_A, "EURUSD", { provider: providerA, sourceId: RUNTIME_A });
+        await MarketFeed.subscribe(RUNTIME_B, "GBPUSD", { provider: providerB, sourceId: RUNTIME_B });
+        MarketFeed._runtimeStats.set(RUNTIME_A, {
+            receivedTicks: 8, processedTicks: 8, failedTicks: 0, lastTickAt: Date.now() - 1250
+        });
 
-        expect(received).toHaveLength(1);
-        expect(received[0]).toMatchObject({ symbol: "BTCUSD", price: 65000, close: 65000 });
-        expect(MarketFeed.getMetrics().delivery.matchedRuntimeTicks).toBeGreaterThan(0);
+        const scoped = MarketFeed.getProviderStatuses({ userId: "user-a" });
+        expect(scoped).toHaveLength(1);
+        expect(scoped[0].runtimeIds).toEqual([RUNTIME_A]);
+        expect(scoped[0].runtimes[0]).toMatchObject({
+            runtimeId: RUNTIME_A,
+            mode: "PAPER",
+            symbol: "EURUSD",
+            actualState: "ACTIVE",
+            receivedTicks: 8,
+            processedTicks: 8,
+            failedTicks: 0
+        });
+        expect(scoped[0].runtimes[0].lastTickAgeMs).toBeGreaterThanOrEqual(1250);
+
+        await providerB.cleanup();
     });
 
-    test("a subscribed symbol is tracked upstream in provider form", async () => {
-        MarketFeed.subscribe(RUNTIME_A, "EURUSD");
-        MarketFeed.subscribe(RUNTIME_B, "GBPUSD");
-        await flush();
-
-        expect(Array.from(broker.symbols)).toEqual(["EUR/USD", "GBP/USD"]);
-        expect(broker.messages).toEqual([
-            { action: "subscribe", symbols: ["EUR/USD"] },
-            { action: "subscribe", symbols: ["GBP/USD"] }
-        ]);
-    });
-
-    test("removing a runtime unsubscribes only the symbols it no longer uses", async () => {
-        MarketFeed.subscribe(RUNTIME_A, "EURUSD");
-        MarketFeed.subscribe(RUNTIME_B, "GBPUSD");
-        await flush();
-
-        MarketFeed.unsubscribe(RUNTIME_A, "EURUSD");
-        await flush();
-
-        expect(broker.messages.filter((m) => m.action === "unsubscribe")).toEqual([
-            { action: "unsubscribe", symbols: ["EUR/USD"] }
-        ]);
-        expect(Array.from(broker.symbols)).toEqual(["GBP/USD"]);
-    });
-
-    test("removing one of two runtimes on the same symbol keeps it subscribed", async () => {
-        MarketFeed.subscribe(RUNTIME_A, "EURUSD");
-        MarketFeed.subscribe(RUNTIME_B, "EURUSD");
-        await flush();
-
-        MarketFeed.unsubscribe(RUNTIME_A, "EURUSD");
-        await flush();
-
-        expect(broker.messages.filter((m) => m.action === "unsubscribe")).toEqual([]);
-        expect(Array.from(broker.symbols)).toEqual(["EUR/USD"]);
-
-        MarketFeed.unsubscribe(RUNTIME_B, "EURUSD");
-        await flush();
-
-        expect(broker.messages.filter((m) => m.action === "unsubscribe")).toEqual([
-            { action: "unsubscribe", symbols: ["EUR/USD"] }
-        ]);
+    test("refuses to subscribe through a process-wide provider fallback", async () => {
+        await expect(MarketFeed.subscribe(RUNTIME_A, "EURUSD")).rejects.toThrow(
+            "runtime market-data provider context is required"
+        );
     });
 });

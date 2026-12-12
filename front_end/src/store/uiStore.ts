@@ -15,7 +15,6 @@ interface UiState {
   authUser: User | null;
   token: string | null;
   activeAccountMode: 'PAPER' | 'LIVE';
-  realtimeMode: 'WS' | 'POLL';
   engineStatus: 'STABLE' | 'DEGRADED' | 'OFFLINE';
   theme: 'dark' | 'light' | 'godot-dark' | 'godot-light';
   themeMode: 'light' | 'dark';
@@ -32,7 +31,6 @@ interface UiState {
   setAuthUser: (user: User | null) => void;
   setToken: (token: string | null) => void;
   setActiveAccountMode: (mode: 'PAPER' | 'LIVE') => void;
-  setRealtimeMode: (mode: 'WS' | 'POLL') => void;
   setEngineStatus: (status: 'STABLE' | 'DEGRADED' | 'OFFLINE') => void;
   setTheme: (theme: 'dark' | 'light' | 'godot-dark' | 'godot-light') => void;
   setEditorFontSize: (size: number) => void;
@@ -78,7 +76,6 @@ export const useUiStore = create<UiState>((set) => ({
   authUser: initialUser,
   token: storedToken,
   activeAccountMode: 'PAPER',
-  realtimeMode: 'POLL',
   engineStatus: 'STABLE',
   theme: storedTheme,
   themeMode: storedThemeMode,
@@ -114,7 +111,6 @@ export const useUiStore = create<UiState>((set) => ({
     }
   },
   setActiveAccountMode: (mode) => set({ activeAccountMode: mode }),
-  setRealtimeMode: (mode) => set({ realtimeMode: mode }),
   setEngineStatus: (status) => set({ engineStatus: status }),
   setTheme: (theme) => {
     localStorage.setItem('corex_theme', theme);
