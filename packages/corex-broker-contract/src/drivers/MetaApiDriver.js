@@ -7,8 +7,6 @@ const { MetricsAccumulator } = require("@utils/metrics");
 
 const DRIVER_CONNECTORS = {
     metaapi: () => require("../connectors/MetaApiConnector"),
-    mt5: () => require("../connectors/MT5MQL5Connector"),
-    mt5mql5: () => require("../connectors/MT5MQL5Connector"),
 };
 
 class MetaApiDriver extends BaseBroker {
@@ -19,6 +17,7 @@ class MetaApiDriver extends BaseBroker {
         this.supports_streaming_data = false;
 
         this.connectorType = config.connectorType || "metaapi";
+        this.onExecutionFill = typeof config.onExecutionFill === "function" ? config.onExecutionFill : null;
         this._lastPrice = 0;
         this.trades = [];
         this.cash = 0; // Legacy — broker owns state in live mode; use _cachedEquity/_cachedAccount instead
@@ -34,7 +33,10 @@ class MetaApiDriver extends BaseBroker {
 
         try {
             const connectorType = String(this.connectorType || "metaapi").toLowerCase();
-            const loadConnector = DRIVER_CONNECTORS[connectorType] || DRIVER_CONNECTORS.metaapi;
+            const loadConnector = DRIVER_CONNECTORS[connectorType];
+            if (!loadConnector) {
+                throw new Error(`Unsupported live connector '${connectorType}'.`);
+            }
             const ConnectorClass = loadConnector();
             this.connector = new ConnectorClass({ ...config, userId: this.userId, mode: this.mode });
         } catch (err) {
@@ -61,15 +63,43 @@ class MetaApiDriver extends BaseBroker {
             });
 
             if (connectorResult.success) {
+                const orderId = connectorResult.orderId || null;
+                if (!connectorResult.executionId) {
+                    return {
+                        orderId,
+                        status: "PENDING",
+                        avgFillPrice: 0,
+                        filled: 0,
+                        remaining: quantity,
+                        commission: 0,
+                        timestamp: Date.now(),
+                        side,
+                        symbol,
+                        reason: "AWAITING_BROKER_EXECUTION_CONFIRMATION",
+                        raw: connectorResult
+                    };
+                }
+                await this.onFill({
+                    symbol,
+                    fillPrice: connectorResult.executionPrice,
+                    fillQty: connectorResult.filledQuantity ?? quantity,
+                    side,
+                    commission: connectorResult.commission ?? 0,
+                    commissionCurrency: connectorResult.commissionCurrency,
+                    orderId,
+                    executionId: connectorResult.executionId,
+                    timestamp: connectorResult.timestamp || Date.now(),
+                });
                 this._emitBrokerState({ symbol, side, quantity });
                 return {
-                    orderId: connectorResult.orderId || `metaapi_${Date.now()}`,
+                    orderId,
+                    executionId: connectorResult.executionId,
                     status: "FILLED",
                     avgFillPrice: Number(connectorResult.executionPrice || payload.Price || 0),
-                    filled: quantity,
+                    filled: Number(connectorResult.filledQuantity ?? quantity),
                     remaining: 0,
-                    commission: 0,
-                    timestamp: Date.now(),
+                    commission: Number(connectorResult.commission || 0),
+                    timestamp: connectorResult.timestamp || Date.now(),
                     side,
                     symbol,
                     raw: connectorResult
@@ -246,28 +276,63 @@ class MetaApiDriver extends BaseBroker {
         return false;
     }
 
-    onFill({ symbol, fillPrice, fillQty, side, commission = 0 }) {
-        // Spec #7: Live mode — broker owns the ledger.
-        // This push callback updates the cached view of broker state.
+    async onFill({ symbol, fillPrice, fillQty, side, commission = 0, commissionCurrency, orderId, executionId, timestamp }) {
+        if (!executionId) throw new Error("BROKER_EXECUTION_ID_REQUIRED");
         const qty = Number(fillQty);
         const price = Number(fillPrice);
-        const posSide = side.toUpperCase() === "BUY" ? "long" : "short";
+        const commissionAmount = Number(commission) || 0;
+        if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0 || !Number.isFinite(commissionAmount) || commissionAmount < 0) {
+            throw new Error("BROKER_FILL_VALUE_INVALID");
+        }
+        const normalizedSide = String(side || "").toUpperCase();
+        if (normalizedSide !== "BUY" && normalizedSide !== "SELL") {
+            throw new Error("BROKER_FILL_SIDE_INVALID");
+        }
+        const isBuy = normalizedSide === "BUY";
+        const posSide = isBuy ? "long" : "short";
+        const { symbol: canonical } = SymbolNormalizer.normalize(symbol || this.symbol);
+        const eventTime = timestamp || Date.now();
+        if (this.onExecutionFill) {
+            const instrument = this.config?.accountingInstrument || this.config?.instrument || null;
+            await this.onExecutionFill({
+                userId: this.userId,
+                accountId: this.accountId,
+                tradingAccountId: this.accountId,
+                runtimeId: this.runtimeId,
+                mode: "LIVE",
+                environment: "LIVE",
+                sourceSystem: "BROKER",
+                orderId: orderId || executionId,
+                executionId,
+                symbol: canonical,
+                side: isBuy ? "BUY" : "SELL",
+                quantity: String(fillQty),
+                price: String(fillPrice),
+                commission: String(commission || 0),
+                commissionCurrency: commissionCurrency || null,
+                accountCurrency: this.config?.baseCurrency || "USD",
+                reportingCurrency: this.config?.reportingCurrency || this.config?.baseCurrency || "USD",
+                instrument,
+                timestamp: eventTime,
+                sourceConnectionId: this.config?.connectionId || null,
+                sourceSettingsVersion: this.config?.settingsVersion ?? null,
+            });
+        }
 
         if (posSide === "long") {
-            this._cachedEquity -= (qty * price + commission);
+            this._cachedEquity -= (qty * price + commissionAmount);
         } else {
-            this._cachedEquity += (qty * price - commission);
+            this._cachedEquity += (qty * price - commissionAmount);
         }
 
         // Update cached position
-        const { symbol: canonical } = SymbolNormalizer.normalize(symbol || this.symbol);
-        if (posSide === "BUY") {
+        if (isBuy) {
             this._cachedPositions[canonical] = {
                 symbol: canonical,
                 side: "long",
                 quantity: qty,
                 entryPrice: price,
-                timestamp: Date.now()
+                timestamp: eventTime
             };
         } else {
             this._cachedPositions[canonical] = {
@@ -275,7 +340,7 @@ class MetaApiDriver extends BaseBroker {
                 side: "short",
                 quantity: qty,
                 entryPrice: price,
-                timestamp: Date.now()
+                timestamp: eventTime
             };
         }
 
@@ -285,10 +350,12 @@ class MetaApiDriver extends BaseBroker {
         this._checkMarginGuardrails().catch(() => {});
 
         try {
-            const orderId = `metaapi_order_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+            const stableOrderId = orderId || executionId;
             const { bus, EVENTS } = require("@events/bus");
             bus.emit(EVENTS.ORDER.FILLED, {
-                orderId,
+                orderId: stableOrderId,
+                executionId,
+                runtimeId: this.runtimeId,
                 accountId: this.accountId,
                 userId: this.userId,
                 environment: this.mode.toUpperCase(),
@@ -299,11 +366,12 @@ class MetaApiDriver extends BaseBroker {
                 commission: commission || 0,
                 orderType: "MARKET",
                 status: "FILLED",
-                timestamp: Date.now()
+                timestamp: eventTime
             });
         } catch (e) {
-            // non-blocking
+            // Event-bus observers must not interrupt the broker callback.
         }
+        return { accepted: true, executionId };
     }
 }
 

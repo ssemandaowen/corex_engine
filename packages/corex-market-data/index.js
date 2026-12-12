@@ -6,10 +6,10 @@
  * Central export for the CoreX Market Data Layer.
  * Re-exports all providers, contract, factory, and the MarketFeed singleton.
  *
- * On load, auto-registers the default TwelveDataProvider (wrapping the
- * legacy TwelveData singleton) as the active provider so that
- * integration points calling DataProviderFactory.fetchHistorical() work
- * without explicit setup.
+ * On load, registers the built-in provider constructors. It deliberately does
+ * NOT select or connect a process-wide provider: every runtime/job creates an
+ * isolated adapter from its own account-owned connection and credentials.
+ * No provider API key is read from the environment here.
  */
 
 const DataProviderFactory = require("./src/DataProviderFactory");
@@ -31,6 +31,11 @@ const TwelveDataPlugin = require("./src/providers/TwelveDataPlugin");
 const YahooFinancePlugin = require("./src/providers/YahooFinancePlugin");
 const FileDataPlugin = require("./src/providers/FileDataPlugin");
 const OandaPlugin = require("./src/providers/OandaPlugin");
+const ProviderConnectorSchemas = require("./src/ProviderConnectorSchemas");
+const publicProviderConnectorSchemas = Object.fromEntries(
+    Object.entries(ProviderConnectorSchemas).filter(([key]) => key !== "registerProviderSideEffectRisk")
+);
+const { accountConnectorSchemas, registerAccountConnectorSchemas } = ProviderConnectorSchemas;
 const providerPluginRegistry = new ProviderPluginRegistry({ evidenceCatalog: providerEvidenceCatalog });
 TwelveDataPlugin.registerTwelveDataPlugin(providerPluginRegistry);
 YahooFinancePlugin.registerYahooFinancePlugin(providerPluginRegistry);
@@ -40,16 +45,14 @@ const { FileDataProvider } = require("./src/providers/FileDataProvider");
 const { YahooFinanceProvider } = require("./src/providers/YahooFinanceProvider");
 const { fetchGuardedHistory, MAX_BARS_LIMIT } = require("./src/backtestDataResolver");
 const MarketFeed = require("./src/MarketFeed");
-const legacyMarketData = require("./src/legacy/twelvedata");
 
-// Register provider constructors, not shared instances. Runtime startup can
-// create one isolated adapter per account connection; the active provider below
-// remains only as a legacy compatibility path for older engine integrations.
+// Register constructors, not shared instances. `createInstance()` builds one
+// isolated adapter per account connection; no process-wide provider is
+// selected or connected at import time.
 try {
     DataProviderFactory.register("twelvedata", (options = {}) => new TwelveDataProvider(options));
     DataProviderFactory.register("yahoo", (options = {}) => new YahooFinanceProvider(options));
     DataProviderFactory.register("file", (options = {}) => new FileDataProvider(options));
-    DataProviderFactory.setActive("twelvedata");
 } catch (err) {
     // Provider registration may fail in test environments without broker deps.
     // Tests can register mock providers as needed.
@@ -73,10 +76,14 @@ module.exports = {
     YahooFinancePlugin,
     FileDataPlugin,
     OandaPlugin,
+    ...publicProviderConnectorSchemas,
     FileDataProvider,
     YahooFinanceProvider,
     fetchGuardedHistory,
     MAX_BARS_LIMIT,
-    MarketFeed,
-    legacyMarketData
+    MarketFeed
 };
+Object.defineProperty(module.exports, "accountConnectorSchemas", {
+    enumerable: true,
+    get: () => ProviderConnectorSchemas.listAccountConnectorSchemas()
+});

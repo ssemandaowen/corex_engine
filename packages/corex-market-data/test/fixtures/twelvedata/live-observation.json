@@ -1,0 +1,68 @@
+{
+  "metadata": {
+    "capturedAtUtc": "2026-11-29T10:03:46.921Z",
+    "provider": "twelvedata",
+    "accountType": "API key account; plan not confirmed",
+    "requestShape": {
+      "history": {
+        "symbol": "EUR/USD",
+        "interval": "1h",
+        "outputsize": 5
+      },
+      "stream": {
+        "symbols": [
+          "EUR/USD"
+        ]
+      }
+    },
+    "redaction": "API key and secret-bearing URL removed; only market data and non-secret request metadata retained"
+  },
+  "history": {
+    "status": 200,
+    "values": [
+      {
+        "datetime": "2026-11-29 21:00:00",
+        "open": "1.09439",
+        "high": "1.09443",
+        "low": "1.09437",
+        "close": "1.09439"
+      },
+      {
+        "datetime": "2026-11-29 20:00:00",
+        "open": "1.09491",
+        "high": "1.09543",
+        "low": "1.09403",
+        "close": "1.09438"
+      },
+      {
+        "datetime": "2026-11-29 19:00:00",
+        "open": "1.09483",
+        "high": "1.09512",
+        "low": "1.09481",
+        "close": "1.0949"
+      },
+      {
+        "datetime": "2026-11-29 18:00:00",
+        "open": "1.09485",
+        "high": "1.09512",
+        "low": "1.0948",
+        "close": "1.09482"
+      },
+      {
+        "datetime": "2026-11-29 17:00:00",
+        "open": "1.09471",
+        "high": "1.09521",
+        "low": "1.09468",
+        "close": "1.09485"
+      }
+    ]
+  },
+  "stream": {
+    "transport": "websocket",
+    "firstPriceEvent": {
+      "symbol": "EUR/USD",
+      "price": 1.09439,
+      "timestamp": 1795946700
+    }
+  }
+}

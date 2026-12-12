@@ -5,6 +5,8 @@ const {
     validateProviderPlugin
 } = require("./ProviderPluginContract");
 const { loadProviderEvidenceCatalog } = require("./ProviderEvidenceCatalog");
+const { getManifest, registerManifest } = require("./ProviderManifest");
+const { registerProviderSideEffectRisk, registerAccountConnectorSchema } = require("./ProviderConnectorSchemas");
 
 function cloneAndFreeze(value) {
     if (Array.isArray(value)) return Object.freeze(value.map(cloneAndFreeze));
@@ -18,8 +20,9 @@ function cloneAndFreeze(value) {
 
 /**
  * Explicit v1 plugin registry. Registration and construction are both gated
- * by the provider's reviewed evidence record; this registry is separate from
- * the legacy DataProviderFactory compatibility path.
+ * by reviewed provider evidence. Registration also contributes a runtime
+ * manifest and, when supplied, a safe account-connector schema. This registry
+ * is separate from the legacy DataProviderFactory compatibility path.
  */
 class ProviderPluginRegistry {
     constructor(options = {}) {
@@ -27,7 +30,7 @@ class ProviderPluginRegistry {
         this._entries = new Map();
     }
 
-    register(descriptor, factory) {
+    register(descriptor, factory, { accountConnectorSchema } = {}) {
         const id = descriptor && descriptor.id;
         if (typeof factory !== "function") {
             throw new TypeError("provider plugin factory must be a function");
@@ -42,6 +45,26 @@ class ProviderPluginRegistry {
         }
 
         const immutableDescriptor = cloneAndFreeze(descriptor);
+        const sideEffectRisk = immutableDescriptor.sideEffectRisk || "unknown";
+        if (accountConnectorSchema && !["none", "read-only"].includes(sideEffectRisk)) {
+            throw new Error("account connector requires a provider explicitly classified as none or read-only");
+        }
+        registerProviderSideEffectRisk(id, sideEffectRisk);
+        if (accountConnectorSchema) registerAccountConnectorSchema(id, accountConnectorSchema);
+        if (!getManifest(id) && immutableDescriptor.capabilities.historical.supported) {
+            registerManifest({
+                id,
+                version: immutableDescriptor.version,
+                axis: "data",
+                capabilities: {
+                    maxBars: immutableDescriptor.capabilities.historical.maxBars,
+                    supportedIntervals: immutableDescriptor.capabilities.historical.intervals,
+                    streaming: immutableDescriptor.capabilities.realtime.supported
+                },
+                credentialKeys: immutableDescriptor.credentialKeys || [],
+                verified: false
+            });
+        }
         this._entries.set(id, { descriptor: immutableDescriptor, factory });
         return immutableDescriptor;
     }

@@ -4,6 +4,7 @@
 const RuntimeRegistry = require("@core/core/runtime/RuntimeRegistry");
 const { bus, EVENTS } = require("@events/bus");
 const stateManager = require("@utils/stateController");
+const Frame = require("corex-strategy-engine/src/kernel/Frame");
 
 // Placeholder configService layer to connect your database parameters shadow store
 // If you have a centralized config module, require it here.
@@ -156,7 +157,9 @@ class SignalGenerationEngine {
         // Data manager history buffer ingestion
         if (strategyInstance.dataManager) {
             if (context.source === "bar") {
-                strategyInstance.dataManager.ingestBar(packet);
+                const barFrame = new Frame();
+                if (!barFrame.load(packet)) return null;
+                strategyInstance.dataManager.ingestBar(barFrame);
                 strategyInstance.currentBar = packet;
             } else if (typeof strategyInstance.dataManager.updateTick === "function") {
                 const result = strategyInstance.dataManager.updateTick(packet, strategyInstance.tfMs);

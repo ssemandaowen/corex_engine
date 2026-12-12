@@ -15,7 +15,7 @@
 jest.mock("@data", () => ({
     MarketFeed: { subscribe: jest.fn(), unsubscribe: jest.fn(), setDeps: jest.fn() },
     DataProviderFactory: { fetchHistorical: jest.fn(async () => []) },
-    legacyMarketData: {}
+    stop: jest.fn()
 }));
 
 jest.mock("@core/services/postgres", () => {
@@ -59,7 +59,7 @@ function makeFakeDb({ strategies = [], runtimes = [] } = {}) {
             return { rows: reconciled, rowCount: reconciled.length };
         }
 
-        if (text.startsWith("SELECT runtime_id, strategy_name, user_id, symbol")) {
+        if (text.startsWith("SELECT runtime_id, strategy_name, user_id, account_id, symbol")) {
             const rows = [...state.runtimes.values()].filter((r) => r.actual_state === "ACTIVE");
             return { rows, rowCount: rows.length };
         }
@@ -96,6 +96,11 @@ const ACTIVE = (runtimeId, strategyName, extra = {}) => ({
     runtime_mode: "PAPER",
     actual_state: "ACTIVE",
     params: {},
+    // Current runtimes always carry an account-owned connection pin. Legacy
+    // rows are covered explicitly by the retirement test below.
+    data_connection_id: "conn-u1",
+    data_connection_settings_version: 1,
+    data_connection_mode: "PINNED",
     ...extra
 });
 
@@ -176,6 +181,41 @@ describe("B10 startup reconciliation", () => {
             .map((c) => c.params[0]);
         expect(attempted).toEqual(expect.arrayContaining(["u1::GoodB", "u2::OtherB"]));
         expect(attempted).not.toContain("u1::OrphanB");
+    });
+
+    test("an ACTIVE pre-migration runtime with unresolved data identity is not restored", async () => {
+        install({
+            strategies: [{ name: "u1::UnknownFeed", script_body: "class X {}" }],
+            runtimes: [
+                ACTIVE("u1::UnknownFeed::EURUSD::PAPER", "u1::UnknownFeed", {
+                    data_connection_mode: "UNRESOLVED"
+                })
+            ]
+        });
+
+        await strategyLoader.init({});
+
+        expect(statements().some((s) => s.startsWith("SELECT name, script_body"))).toBe(false);
+        expect(fake.state.runtimes.get("u1::UnknownFeed::EURUSD::PAPER").actual_state).toBe("ACTIVE");
+    });
+
+    test("an ACTIVE legacy global-provider runtime is not restored", async () => {
+        install({
+            strategies: [{ name: "u1::LegacyFeed", script_body: "class X {}" }],
+            runtimes: [
+                ACTIVE("u1::LegacyFeed::EURUSD::PAPER", "u1::LegacyFeed", {
+                    data_connection_id: null,
+                    data_connection_settings_version: null,
+                    data_connection_mode: "LEGACY"
+                })
+            ]
+        });
+
+        await strategyLoader.init({});
+
+        // The process-wide provider is retired; restoring would create an
+        // ACTIVE runtime with no account-owned feed. Require a manual re-pin.
+        expect(statements().some((s) => s.startsWith("SELECT name, script_body"))).toBe(false);
     });
 
     test("7. a second startup does not retry the reconciled orphan", async () => {

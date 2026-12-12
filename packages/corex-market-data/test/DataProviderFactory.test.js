@@ -15,8 +15,8 @@ class MockProvider {
     async unsubscribe(symbols) {
         this.subscribed = this.subscribed.filter((s) => !symbols.includes(s));
     }
-    async fetchHistory({ symbol, interval, outputsize }) {
-        this.historyCalls.push({ symbol, interval, outputsize });
+    async fetchHistory({ symbol, interval, outputsize, signal }) {
+        this.historyCalls.push({ symbol, interval, outputsize, signal });
         return Array.from({ length: Math.min(outputsize || 10, 10) }, (_, i) => ({
             time: Date.now() - (10 - i) * 60000,
             open: 100, high: 101, low: 99, close: 100.5, volume: 100, symbol
@@ -126,6 +126,20 @@ describe("DataProviderFactory", () => {
             expect(bars).toHaveLength(5);
             expect(provider.historyCalls).toHaveLength(1);
             expect(provider.historyCalls[0].outputsize).toBe(5);
+        });
+
+        test("forwards AbortSignal through the single-shot warmup fetch path", async () => {
+            const provider = new MockProvider();
+            factory.register("mock", provider);
+            factory.setActive("mock");
+            const controller = new AbortController();
+
+            await factory.fetchHistorical({
+                symbol: "EURUSD", interval: "1m", max_candles: 10,
+                signal: controller.signal
+            });
+
+            expect(provider.historyCalls[0].signal).toBe(controller.signal);
         });
 
         test("max_candles caps at MAX_BARS_LIMIT (5000)", async () => {

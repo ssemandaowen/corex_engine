@@ -10,33 +10,35 @@
 
 const { Strategy } = require("corex-strategy-engine");
 const { StrategyCompiler } = require("@core/services/strategyCompiler");
-const backtestManager = require("@core/backtestManager");
+const { runEngineBacktest } = require("@core/services/backtestRunner");
 const db = require("@core/services/postgres");
 
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 
-const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "corex-p2-identity-"));
-const CSV_PATH = path.join(TMP_DIR, "identity_1m.csv");
+const REPORT_ID = "p2-identity-bt";
+const REPORT_PATH = path.join(process.cwd(), "data", "backtests", `${REPORT_ID}.json`);
 
-function buildSyntheticCsv(bars = 30) {
+function buildSyntheticBars(bars = 30) {
     const base = Date.UTC(2026, 0, 1, 0, 0, 0);
-    const rows = ["time,open,high,low,close,volume"];
+    const output = [];
     let price = 100;
     for (let i = 0; i < bars; i++) {
         const close = Number((price + 0.01).toFixed(2));
-        rows.push(
-            `${base + i * 60000},${price.toFixed(2)},${(price + 0.02).toFixed(2)},` +
-            `${(price - 0.02).toFixed(2)},${close.toFixed(2)},10`
-        );
+        output.push({
+            time: base + i * 60000,
+            open: price,
+            high: Number((price + 0.02).toFixed(2)),
+            low: Number((price - 0.02).toFixed(2)),
+            close,
+            volume: 10
+        });
         price = close;
     }
-    return rows.join("\n");
+    return output;
 }
 
 beforeAll(() => {
-    fs.writeFileSync(CSV_PATH, buildSyntheticCsv(30), "utf8");
     jest
         .spyOn(db, "hasDbConfig")
         .mockReturnValue(true);
@@ -48,7 +50,7 @@ beforeAll(() => {
 afterAll(() => {
     jest.restoreAllMocks();
     try {
-        fs.rmSync(TMP_DIR, { recursive: true, force: true });
+        fs.rmSync(REPORT_PATH, { force: true });
     } catch {
         /* best effort */
     }
@@ -135,24 +137,36 @@ describe("Strategy class identity regression (P2)", () => {
             timeframe: "1m",
         });
 
-        const report = await backtestManager.run(strategy, {
-            runtimeId: "p2-identity-bt",
-            userId: "p2-user",
-            dataMode: "offline",
-            symbol: "EURUSD",
-            interval: "1m",
-            initialCapital: 10000,
-            file: { path: CSV_PATH },
-            rangeMode: "points",
-            rangePoints: 30,
-            includeTrades: true,
+        const { report } = await runEngineBacktest({
+            instance: strategy,
+            options: {
+                runtimeId: REPORT_ID,
+                userId: "p2-user",
+                dataMode: "online",
+                symbol: "EURUSD",
+                interval: "1m",
+                initialCapital: 10000,
+                rangeMode: "points",
+                rangePoints: 30,
+                includeTrades: true,
+                providerPin: {
+                    accountId: "p2-account",
+                    connectionId: "p2-connection",
+                    providerId: "yahoo",
+                    settingsVersion: 1,
+                    manifestVersion: "1.0.0",
+                    settingsHash: "b".repeat(64),
+                    options: {}
+                },
+                dataProvider: { fetchHistory: async () => buildSyntheticBars(30) }
+            },
+            sourceHash: "a".repeat(64),
+            onProgress: () => {}
         });
 
         expect(report).toBeTruthy();
         expect(report.meta).toBeTruthy();
         expect(report.meta.symbol).toBe("EURUSD");
         expect(Array.isArray(report.trades)).toBe(true);
-
-        strategy.destroy();
     });
 });

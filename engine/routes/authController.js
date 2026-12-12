@@ -17,6 +17,8 @@ const crypto  = require("crypto");
 const db      = require("@core/services/postgres");
 const pgStore = require("@core/services/pgStore");
 const { hashPassword, verifyPassword, signToken, verifyToken } = require("@core/services/authService");
+const authGuard = require("@core/middleware/authGuard");
+const wsTicketService = require("@core/services/wsTicketService");
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -172,6 +174,26 @@ router.post("/signin", async (req, res) => {
 
     } catch (err) {
         return res.status(500).json({ success: false, error: "SIGNIN_FAILED", message: err.message });
+    }
+});
+
+// Browser WebSocket clients cannot attach an Authorization header. Exchange the
+// authenticated REST bearer token for a short-lived, single-use upgrade ticket.
+// The original JWT is kept server-side and revalidated when the ticket is consumed.
+router.post("/ws-ticket", authGuard, (req, res) => {
+    try {
+        const token = readBearerToken(req);
+        if (!token || !req.user?.sub) {
+            return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+        }
+        const payload = wsTicketService.issue(token);
+        return res.status(201).json({ success: true, payload });
+    } catch (err) {
+        const status = err.message === "WS_TICKET_CAPACITY_EXCEEDED" ? 503 : 500;
+        return res.status(status).json({
+            success: false,
+            error: status === 503 ? "WS_TICKET_CAPACITY_EXCEEDED" : "WS_TICKET_ISSUE_FAILED",
+        });
     }
 });
 

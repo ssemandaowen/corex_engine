@@ -19,7 +19,7 @@ describe("corex-broker-contract public API", () => {
         expect(brokerContract.CoreXPaperDriver).toBeDefined();
         expect(brokerContract.MetaApiDriver).toBeDefined();
         expect(brokerContract.MetaApiConnector).toBeDefined();
-        expect(brokerContract.MT5MQL5Connector).toBeDefined();
+        expect(brokerContract.MT5MQL5Connector).toBeUndefined();
         expect(brokerContract.SharedFillSim).toBeDefined();
         expect(brokerContract.SymbolNormalizer).toBeDefined();
         expect(brokerContract.DataPaginationLayer).toBeDefined();

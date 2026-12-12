@@ -1,0 +1,6 @@
+.ide-split.inspector-collapsed{grid-template-columns:minmax(0,1fr)}
+.inspector-toggle{width:34px;display:flex;align-items:center;justify-content:center;gap:0;padding:0 5px;border-color:var(--line);background:#101823;color:#9db4cc}
+.inspector-toggle svg+svg{margin-left:-4px;margin-top:13px;background:#101823}
+.ide-header-actions{display:none}
+.strategy-tabs-empty{padding-left:10px}
+@media(max-width:1180px) and (hover:none) and (pointer:coarse){.ide-split.inspector-collapsed{display:flex}.ide-split.inspector-collapsed .ide-editor-column{width:100%}}

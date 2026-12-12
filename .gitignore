@@ -8,6 +8,7 @@ repomix-output.xml
 repomix.xml
 
 # Local environment / secrets - never commit
+.qoder/
 .env
 .env.*
 !.env.example

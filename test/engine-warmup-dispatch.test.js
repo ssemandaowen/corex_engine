@@ -18,7 +18,7 @@
 jest.mock("@data", () => ({
     DataProviderFactory: { fetchHistorical: jest.fn() },
     MarketFeed: { setDeps: jest.fn() },
-    legacyMarketData: {}
+    stop: jest.fn()
 }));
 
 jest.mock("@core/strategyLoader", () => ({}));

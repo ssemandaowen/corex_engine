@@ -15,7 +15,7 @@ class StateController {
         // strategyLoader.stopStrategy, the runtime_state DB column convention);
         // both are accepted here so those calls aren't silently rejected.
         this.rules = {
-            "OFFLINE": ["STAGED", "WARMING_UP", "STOPPING"],
+            "OFFLINE": ["STAGED", "WARMING_UP", "STOPPING", "ERROR"],
             // Recovery stops a failed runtime before retrying, so the ledger is STOPPED by
             // the time recovery gives up: exhausted recovery must be able to end in
             // DISABLED from there.

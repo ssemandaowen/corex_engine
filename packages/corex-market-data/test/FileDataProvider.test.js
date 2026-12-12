@@ -39,6 +39,10 @@ describe("FileDataProvider", () => {
     };
 
     describe("config shape (decision #4)", () => {
+        test("rejects negative or non-finite replay speed", () => {
+            expect(() => new FileDataProvider({ path: "/tmp/test.csv", speed: -1 }))
+                .toThrow("Replay speed must be a finite non-negative number.");
+        });
         test("accepts structured config object", () => {
             const provider = new FileDataProvider({
                 type: "file",
@@ -82,6 +86,17 @@ describe("FileDataProvider", () => {
             expect(provider._bars).toHaveLength(3);
         });
 
+        test("rejects malformed JSONL with a typed data error", async () => {
+            const provider = new FileDataProvider({ path: writeCsv("bad.jsonl", "{not-json}\n") });
+            await expect(provider.connect()).rejects.toMatchObject({ code: "DATA_INVALID" });
+        });
+
+        test("rejects files with no valid OHLC bars", async () => {
+            const csv = "time,open,high,low,close\n1700000000000,0,1,0,1\n";
+            const provider = new FileDataProvider({ path: writeCsv("invalid.csv", csv) });
+            await expect(provider.connect()).rejects.toMatchObject({ code: "DATA_INVALID" });
+        });
+
         test("throws DataProviderError for missing file", async () => {
             const provider = new FileDataProvider({ type: "file", path: "/nonexistent/path.csv" });
             await expect(provider.connect()).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
@@ -98,6 +113,26 @@ describe("FileDataProvider", () => {
             expect(bars).toHaveLength(2);
         });
 
+        test("filters multi-symbol files to the requested canonical symbol", async () => {
+            const csv = [
+                "time,open,high,low,close,volume,symbol",
+                "1700000000000,1.1,1.2,1.0,1.15,10,EUR/USD",
+                "1700000060000,150,152,149,151,20,AAPL"
+            ].join("\n");
+            const provider = new FileDataProvider({ path: writeCsv("multi.csv", csv) });
+            await provider.connect();
+            const bars = await provider.fetchHistory({ symbol: "EURUSD", interval: "1m" });
+            expect(bars).toHaveLength(1);
+            expect(bars[0].symbol).toBe("EURUSD");
+        });
+
+        test("rejects non-positive output limits", async () => {
+            const provider = new FileDataProvider({ path: writeCsv("data.csv", CSV_CONTENT) });
+            await provider.connect();
+            await expect(provider.fetchHistory({ symbol: "AAPL", interval: "1m", outputsize: 0 }))
+                .rejects.toMatchObject({ code: "DATA_INVALID" });
+        });
+
         test("returns all bars when outputsize is omitted", async () => {
             const p = writeCsv("data.csv", CSV_CONTENT);
             const provider = new FileDataProvider({ type: "file", path: p });
@@ -105,6 +140,21 @@ describe("FileDataProvider", () => {
 
             const bars = await provider.fetchHistory({ symbol: "AAPL", interval: "1m" });
             expect(bars).toHaveLength(3);
+        });
+    });
+
+    describe("data validation", () => {
+        test("parses ISO timestamps and preserves missing volume as null", async () => {
+            const csv = [
+                "time,open,high,low,close,volume",
+                "2026-11-28T10:00:00.000Z,1.1,1.2,1.0,1.15,",
+                "2026-11-28T10:01:00.000Z,,,,1.2,10"
+            ].join("\n");
+            const provider = new FileDataProvider({ path: writeCsv("iso.csv", csv) });
+            await provider.connect();
+            expect(provider._bars).toHaveLength(1);
+            expect(provider._bars[0].time).toBe(Date.parse("2026-11-28T10:00:00.000Z"));
+            expect(provider._bars[0].volume).toBeNull();
         });
     });
 
@@ -149,13 +199,13 @@ describe("FileDataProvider", () => {
     });
 
     describe("getCapabilities / getStatus", () => {
-        test("returns capabilities with streaming=true", async () => {
+        test("returns replay-only capabilities with streaming=false", async () => {
             const p = writeCsv("data.csv", CSV_CONTENT);
             const provider = new FileDataProvider({ type: "file", path: p });
             await provider.connect();
 
             const caps = provider.getCapabilities();
-            expect(caps.streaming).toBe(true);
+            expect(caps.streaming).toBe(false);
             expect(caps.maxBars).toBe(3);
         });
 
@@ -167,6 +217,55 @@ describe("FileDataProvider", () => {
             const status = provider.getStatus();
             expect(status.connected).toBe(true);
             expect(status.authorized).toBe(true);
+        });
+    });
+
+    describe("replay cancellation", () => {
+        test("returns a cancellable handle and stops timed replay on AbortSignal", async () => {
+            jest.useFakeTimers();
+            const provider = new FileDataProvider({ path: writeCsv("replay.csv", CSV_CONTENT), speed: 0.1 });
+            await provider.connect();
+            const emitSpy = jest.spyOn(provider, "_emitBarAsTick");
+            const controller = new AbortController();
+            try {
+                const handle = await provider.startReplay({ symbol: "AAPL", signal: controller.signal });
+                expect(typeof handle.stop).toBe("function");
+                expect(emitSpy).toHaveBeenCalledTimes(1);
+                controller.abort();
+                jest.advanceTimersByTime(5000);
+                expect(emitSpy).toHaveBeenCalledTimes(1);
+                expect(provider._replaying).toBe(false);
+            } finally {
+                await provider.cleanup();
+                emitSpy.mockRestore();
+                jest.useRealTimers();
+            }
+        });
+
+        test("tags replay ticks with the provider source identity", async () => {
+            const { bus, EVENTS } = require("@events/bus");
+            const provider = new FileDataProvider({
+                path: writeCsv("tagged-replay.csv", CSV_CONTENT), speed: 0, sourceId: "runtime-file-1"
+            });
+            await provider.connect();
+            const emitSpy = jest.spyOn(bus, "emit");
+            try {
+                await provider.startReplay({ symbol: "AAPL" });
+                const tickCall = emitSpy.mock.calls.find(([event]) => event === EVENTS.MARKET.TICK);
+                expect(tickCall[1]).toMatchObject({ providerSourceId: "runtime-file-1", symbol: "AAPL" });
+            } finally {
+                emitSpy.mockRestore();
+                await provider.cleanup();
+            }
+        });
+
+        test("rejects a replay request whose AbortSignal is already aborted", async () => {
+            const provider = new FileDataProvider({ path: writeCsv("replay.csv", CSV_CONTENT) });
+            await provider.connect();
+            const controller = new AbortController();
+            controller.abort();
+            await expect(provider.startReplay({ signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+            await provider.cleanup();
         });
     });
 

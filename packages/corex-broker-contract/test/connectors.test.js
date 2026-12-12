@@ -1,25 +1,8 @@
 "use strict";
 
-const MT5MQL5Connector = require("../src/connectors/MT5MQL5Connector");
 const MetaApiConnector = require("../src/connectors/MetaApiConnector");
-const { NETWORK_TUNING, EVENTS } = require("@config/constants");
 
 describe("Connectors", () => {
-    describe("MT5MQL5Connector", () => {
-        test("constructor sets host and port from NETWORK_TUNING", () => {
-            const connector = new MT5MQL5Connector();
-            expect(connector.host).toBe(NETWORK_TUNING.MT5_HOST || "127.0.0.1");
-            expect(connector.port).toBe(NETWORK_TUNING.MT5_PORT || 8082);
-        });
-
-        test("executeOrder returns error object on failure", async () => {
-            const connector = new MT5MQL5Connector();
-            const result = await connector.executeOrder({ symbol: "EURUSD", side: "long", quantity: 1, runtimeId: "r1" });
-            expect(result.success).toBe(false);
-            expect(result).toHaveProperty("error");
-        });
-    });
-
     describe("MetaApiConnector", () => {
         test("constructor stores config, userId, mode", () => {
             const connector = new MetaApiConnector({ userId: "u1", mode: "LIVE" });
@@ -28,31 +11,28 @@ describe("Connectors", () => {
             expect(connector.mode).toBe("LIVE");
         });
 
-        test("executeOrder returns skeleton success response", async () => {
+        test("execution fails closed until a verified transport exists", async () => {
             const connector = new MetaApiConnector({ userId: "u1", mode: "LIVE" });
-            const result = await connector.executeOrder({ symbol: "EURUSD", side: "long", quantity: 1, price: 1.1 });
-            expect(result.success).toBe(true);
-            expect(result).toHaveProperty("orderId");
-            expect(result.executionPrice).toBe(1.1);
+            await expect(connector.executeOrder({ symbol: "EURUSD", side: "long", quantity: 1, price: 1.1 }))
+                .resolves.toMatchObject({ success: false, code: "LIVE_CONNECTOR_NOT_IMPLEMENTED" });
         });
 
-        test("getPositionSnapshot returns empty structure", async () => {
+        test("position snapshot is unavailable rather than a fabricated empty account", async () => {
             const connector = new MetaApiConnector();
-            const snap = await connector.getPositionSnapshot("EURUSD");
-            expect(snap.positions).toEqual({});
-            expect(snap.openCount).toBe(0);
-            expect(snap.totalUnrealized).toBe(0);
+            await expect(connector.getPositionSnapshot("EURUSD"))
+                .rejects.toMatchObject({ code: "LIVE_CONNECTOR_NOT_IMPLEMENTED" });
         });
 
-        test("getEquity returns 0", async () => {
+        test("equity snapshot is unavailable rather than a fabricated zero", async () => {
             const connector = new MetaApiConnector();
-            expect(await connector.getEquity()).toBe(0);
+            await expect(connector.getEquity())
+                .rejects.toMatchObject({ code: "LIVE_CONNECTOR_NOT_IMPLEMENTED" });
         });
 
-        test("liquidatePosition returns success", async () => {
+        test("liquidation fails closed until a verified transport exists", async () => {
             const connector = new MetaApiConnector();
-            const result = await connector.liquidatePosition("EURUSD", "r1");
-            expect(result.success).toBe(true);
+            await expect(connector.liquidatePosition("EURUSD", "r1"))
+                .resolves.toMatchObject({ success: false, code: "LIVE_CONNECTOR_NOT_IMPLEMENTED" });
         });
     });
 });

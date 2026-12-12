@@ -1,9 +1,11 @@
 "use strict";
 
+const crypto = require("crypto");
 const BaseBroker = require("../base/BaseBroker");
 const UnsupportedOperationError = require("../base/UnsupportedOperationError");
 const SharedFillSim = require("../utils/SharedFillSim");
 const SymbolNormalizer = require("../utils/SymbolNormalizer");
+const { MetricsAccumulator: LegacyMetricsAccumulator } = require("@utils/metrics");
 const { bus, EVENTS } = require("@events/bus");
 
 class CoreXPaperDriver extends BaseBroker {
@@ -15,6 +17,13 @@ class CoreXPaperDriver extends BaseBroker {
 
         this.initialCash = Number(config.initialCash || config.initialBalance || 10000);
         this.balance = this.initialCash;
+        this._metrics = config.metricsAccumulator || new LegacyMetricsAccumulator();
+        this._resetMetrics(this.initialCash);
+        this._metricsPublishIntervalMs = Number.isFinite(config.metricsPublishIntervalMs)
+            ? Math.max(0, config.metricsPublishIntervalMs)
+            : 250;
+        this._lastMetricsPublishedAt = 0;
+        this._closedTrades = [];
         this.trades = [];
         this.positions = new Map();
         this._lastPrice = 0;
@@ -30,10 +39,34 @@ class CoreXPaperDriver extends BaseBroker {
         });
 
         this.dataSource = config.dataSource || null;
+        this.onExecutionFill = typeof config.onExecutionFill === "function" ? config.onExecutionFill : null;
+    }
+
+    _emitOrderRejected({ symbol, side, quantity, reason, orderId } = {}) {
+        try {
+            bus.emit(EVENTS.ORDER.REJECTED, {
+                orderId: orderId || `reject_${Date.now()}`,
+                runtimeId: this.runtimeId,
+                accountId: this.accountId,
+                userId: this.userId,
+                environment: String(this.mode || "PAPER").toUpperCase(),
+                symbol: symbol || this.symbol,
+                side: String(side || "").toUpperCase(),
+                quantity: Number(quantity) || 0,
+                status: "REJECTED",
+                reason: String(reason || "ORDER_REJECTED").slice(0, 120),
+                timestamp: Date.now(),
+            }, { userId: this.userId, accountId: this.accountId, runtimeId: this.runtimeId, ts: Date.now() });
+        } catch (_) {
+            // Notifications must never interrupt broker execution.
+        }
     }
 
     async submit(payload) {
-        if (!this._ready) return { status: "REJECTED", reason: "Broker not ready" };
+        if (!this._ready) {
+            this._emitOrderRejected({ symbol: payload?.Symbol, side: payload?.Side, quantity: payload?.Volume, reason: "BROKER_NOT_READY" });
+            return { status: "REJECTED", reason: "Broker not ready" };
+        }
 
         const { symbol: canonical } = SymbolNormalizer.normalize(payload.Symbol);
         const side = String(payload.Side || "BUY").toUpperCase();
@@ -41,7 +74,9 @@ class CoreXPaperDriver extends BaseBroker {
         const orderType = String(payload.OrderType || "MARKET").toUpperCase();
 
         if (!quantity || quantity <= 0) {
-            return { status: "REJECTED", reason: "Invalid quantity", orderId: `reject_${Date.now()}` };
+            const orderId = `reject_${Date.now()}`;
+            this._emitOrderRejected({ symbol: canonical, side, quantity, reason: "INVALID_QUANTITY", orderId });
+            return { status: "REJECTED", reason: "Invalid quantity", orderId };
         }
 
         const fillPolicy = String(this.config?.fillPolicy || "instant").toLowerCase();
@@ -63,6 +98,8 @@ class CoreXPaperDriver extends BaseBroker {
 
         const bar = { close: this._lastPrice, open: this._lastPrice, time: Date.now() };
         if (this._lastPrice <= 0) {
+            const orderId = `reject_${Date.now()}`;
+            this._emitOrderRejected({ symbol: canonical, side, quantity, reason: "NO_MARKET_PRICE", orderId });
             return {
                 status: "REJECTED",
                 reason: "No market data available (price is zero)",
@@ -78,7 +115,9 @@ class CoreXPaperDriver extends BaseBroker {
             };
         }
 
+        const orderId = payload.OrderId || payload.orderId || ("paper_" + crypto.randomUUID());
         const intent = {
+            orderId,
             symbol: canonical,
             side: side === "SELL" ? "short" : "long",
             quantity,
@@ -90,17 +129,59 @@ class CoreXPaperDriver extends BaseBroker {
         };
 
         const result = this._fillSim.execute(intent, bar);
-        if (!result) return { status: "REJECTED", reason: "Fill simulation returned null", orderId: `reject_${Date.now()}` };
+        if (!result || result.status === "REJECTED") {
+            const orderId = result?.orderId || `reject_${Date.now()}`;
+            const reason = result?.reason || "FILL_SIMULATION_REJECTED";
+            this._emitOrderRejected({ symbol: canonical, side, quantity, reason, orderId });
+            return result || { status: "REJECTED", reason: "Fill simulation returned null", orderId };
+        }
 
         const entryPrice = result.avgFillPrice;
         const posSide = result.side;
+        result.orderId = orderId;
+        result.executionId = orderId + ":fill:1";
 
-        this._settlePosition(canonical, result.filled, entryPrice, posSide, result.commission, payload.StopLoss, payload.TakeProfit, result.timestamp);
+        await this._settlePosition(
+            canonical, result.filled, entryPrice, posSide, result.commission,
+            payload.StopLoss, payload.TakeProfit, result.timestamp, result.orderId, result.executionId
+        );
 
         return result;
     }
 
-    _settlePosition(symbol, quantity, price, side, commission, sl, tp, timestamp) {
+    async _publishAccountingFill({ orderId, executionId, symbol, side, quantity, price, commission, timestamp }) {
+        if (!this.onExecutionFill) return null;
+        const instrument = this.config?.accountingInstrument || this.config?.instrument || null;
+        const commissionCurrency = this.config?.commissionCurrency
+            || instrument?.settlementCurrency
+            || instrument?.quoteCurrency
+            || null;
+        return this.onExecutionFill({
+            userId: this.userId,
+            accountId: this.accountId,
+            tradingAccountId: this.accountId,
+            runtimeId: this.runtimeId,
+            mode: "PAPER",
+            environment: "PAPER",
+            sourceSystem: "PAPER",
+            orderId,
+            executionId,
+            symbol,
+            side: side === "long" ? "BUY" : "SELL",
+            quantity: String(quantity),
+            price: String(price),
+            commission: String(commission || 0),
+            commissionCurrency,
+            accountCurrency: this.config?.baseCurrency || "USD",
+            reportingCurrency: this.config?.reportingCurrency || this.config?.baseCurrency || "USD",
+            initialCash: String(this.initialCash),
+            instrument,
+            timestamp: timestamp || Date.now(),
+        });
+    }
+
+    async _settlePosition(symbol, quantity, price, side, commission, sl, tp, timestamp, orderId, executionId) {
+        await this._publishAccountingFill({ orderId, executionId, symbol, side, quantity, price, commission, timestamp });
         const existing = this.positions.get(symbol);
         const isBuy = side === "long";
 
@@ -139,9 +220,10 @@ class CoreXPaperDriver extends BaseBroker {
         this._emitPortfolioUpdate();
 
         try {
-            const orderId = `order_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
             bus.emit(EVENTS.ORDER.FILLED, {
                 orderId,
+                executionId,
+                runtimeId: this.runtimeId,
                 accountId: this.accountId,
                 userId: this.userId,
                 environment: this.mode.toUpperCase(),
@@ -183,6 +265,7 @@ class CoreXPaperDriver extends BaseBroker {
         this.runtimeId = config.runtimeId || this.runtimeId;
         this.initialCash = Number(config.initialCash || this.initialCash || 10000);
         this.balance = this.initialCash;
+        this._metrics.init(this.initialCash);
         this._ready = true;
 
         await this._initDataSource();
@@ -263,8 +346,16 @@ class CoreXPaperDriver extends BaseBroker {
     }
 
     getEquity() {
-        const snapshot = this.getPositionSnapshot();
-        return this.balance + snapshot.totalUnrealized;
+        // Entry notional is reserved from cash when a position opens. Add that
+        // reserved value back, then apply mark-to-market PnL, so equity does not
+        // incorrectly fall by the full purchase cost while the position is open.
+        let reservedPositionValue = 0;
+        for (const position of this.positions.values()) {
+            const entryNotional = Number(position.entryPrice) * Number(position.quantity);
+            if (!Number.isFinite(entryNotional)) continue;
+            reservedPositionValue += entryNotional + this._computeUnrealized(position);
+        }
+        return this.balance + reservedPositionValue;
     }
 
     getPositionSnapshot(symbol) {
@@ -286,14 +377,89 @@ class CoreXPaperDriver extends BaseBroker {
         return Object.freeze(snapshot);
     }
 
+    _resetMetrics(initialCapital) {
+        if (this._metrics && typeof this._metrics.reset === "function") {
+            this._metrics.reset(initialCapital);
+        } else if (this._metrics && typeof this._metrics.init === "function") {
+            this._metrics.init(initialCapital);
+        }
+    }
+
+    _recordClosedTrade(trade) {
+        if (!trade) return;
+        this._closedTrades.push(Object.freeze({ ...trade }));
+        if (this._metrics && typeof this._metrics.updateTrade === "function") {
+            this._metrics.updateTrade({
+                netProfit: Number(trade.netProfit),
+                commission: Number(trade.commission || 0),
+                fees: Number(trade.fees ?? trade.commission ?? 0)
+            });
+        } else if (this._metrics && typeof this._metrics.recordTrade === "function") {
+            this._metrics.recordTrade({
+                entryTime: trade.entryTime,
+                exitTime: trade.exitTime,
+                direction: trade.direction,
+                entryPrice: trade.entryPrice,
+                exitPrice: trade.exitPrice,
+                quantity: trade.quantity,
+                profit: trade.netProfit,
+                profitPct: trade.profitPct,
+                symbol: trade.symbol,
+                commissionPaid: trade.commission
+            });
+        }
+    }
+
+    _getMetricsSnapshot() {
+        if (this._metrics && typeof this._metrics.snapshot === "function") return this._metrics.snapshot();
+        if (this._metrics && typeof this._metrics.getSnapshot === "function") return this._metrics.getSnapshot();
+        return {};
+    }
+
+    _emitMetricsTick(trade = null) {
+        if (!this.runtimeId || !this.userId) return;
+        const timestamp = Date.now();
+        const metrics = this._getMetricsSnapshot();
+        bus.emit(EVENTS.STRATEGY.METRICS_TICK, {
+            runtimeId: this.runtimeId,
+            userId: this.userId,
+            accountId: this.accountId,
+            timestamp,
+            equity: this.getEquity(),
+            unrealizedPnl: Number(metrics.unrealizedPnl || 0),
+            metrics,
+            ...(trade ? { trade } : {})
+        }, { userId: this.userId, accountId: this.accountId, runtimeId: this.runtimeId, ts: timestamp });
+        this._lastMetricsPublishedAt = timestamp;
+    }
+
+    _updateMetrics({ time, bar = false, trade = null, force = false } = {}) {
+        const equity = this.getEquity();
+        const unrealizedPnl = Array.from(this.positions.values())
+            .reduce((total, position) => total + this._computeUnrealized(position), 0);
+
+        if (this._metrics && typeof this._metrics.updateMarkToMarket === "function") {
+            const sampleTime = Number(time);
+            if (bar && Number.isFinite(sampleTime) && sampleTime > this._metrics.previousTime) {
+                this._metrics.updateBar({ time: sampleTime, equity, unrealizedPnl });
+            } else {
+                this._metrics.updateMarkToMarket({ equity, unrealizedPnl });
+            }
+        }
+
+        const now = Date.now();
+        const shouldPublish = force || bar || !this._lastMetricsPublishedAt ||
+            now - this._lastMetricsPublishedAt >= this._metricsPublishIntervalMs;
+        if (shouldPublish) this._emitMetricsTick(trade);
+    }
+
     getPerformanceMetrics() {
-        const trades = Array.from(this.positions.values()).map(p => ({
-            symbol: p.symbol,
-            side: p.side,
-            quantity: p.quantity,
-            entryPrice: p.entryPrice
-        }));
-        return { trades, finalEquity: this.getEquity() };
+        return {
+            ...this._getMetricsSnapshot(),
+            finalEquity: this.getEquity(),
+            trades: this._closedTrades.map((trade) => ({ ...trade })),
+            openPositionCount: this.positions.size
+        };
     }
 
     async onBar(bar) {
@@ -305,7 +471,7 @@ class CoreXPaperDriver extends BaseBroker {
             const queued = this._pendingOrders.splice(0, this._pendingOrders.length);
             for (const intent of queued) {
                 const barForFill = { ...bar, close: fillPrice, time: bar.time || Date.now() };
-                await this._executeIntent(intent, barForFill);
+                await this._executeIntent(intent.intent || intent, barForFill);
             }
         }
 
@@ -338,11 +504,18 @@ class CoreXPaperDriver extends BaseBroker {
         await this._checkMarginGuardrails();
     }
 
-    _executeIntent(intent, marketData) {
-        const result = this._fillSim.execute(intent, marketData);
+    async _executeIntent(intent, marketData) {
+        const orderId = intent.orderId || ("paper_" + crypto.randomUUID());
+        const result = this._fillSim.execute({ ...intent, orderId }, marketData);
         if (result && result.status === "FILLED") {
             const { symbol: canonical } = SymbolNormalizer.normalize(intent.symbol || this.symbol);
-            this._settlePosition(canonical, result.filled, result.avgFillPrice, result.side, result.commission, intent.sl, intent.tp, result.timestamp);
+            result.orderId = orderId;
+            result.executionId = orderId + ":fill:1";
+            await this._settlePosition(
+                canonical, result.filled, result.avgFillPrice, result.side,
+                result.commission, intent.sl, intent.tp, result.timestamp,
+                result.orderId, result.executionId
+            );
         }
         return result;
     }
@@ -353,6 +526,7 @@ class CoreXPaperDriver extends BaseBroker {
         this.positions.clear();
         this._pendingOrders = [];
         this._lastPrice = 0;
+        this._metrics.reset();
         this._fillSim = new SharedFillSim({
             commissionPct: this.config?.commissionPct || 0,
             slippageBps: this.config?.slippageBps || 0,
@@ -391,10 +565,13 @@ class CoreXPaperDriver extends BaseBroker {
 
     resetAccount(initialCash) {
         const n = initialCash != null ? Number(initialCash) : this.initialCash || 0;
-        this.balance = Number.isFinite(n) ? n : 0;
+        this.initialCash = Number.isFinite(n) ? n : 0;
+        this.balance = this.initialCash;
         this.trades = [];
         this.positions.clear();
         this._pendingOrders = [];
+        this._lastPrice = 0;
+        this._metrics.init(this.initialCash);
         this._emitBrokerState({ cash: this.balance, initialCash: this.initialCash, config: this.config || {} });
     }
 
@@ -440,11 +617,15 @@ class CoreXPaperDriver extends BaseBroker {
             const price = marketData.close || marketData.price || this._lastPrice;
             const qty = Number(intent.quantity) || 0;
             if (qty > 0 && !this._checkEntryMargin(qty, price)) {
+                this._emitOrderRejected({ symbol: intent.symbol || this.symbol, side: intent.side, quantity: qty, reason: "INSUFFICIENT_MARGIN" });
                 return { status: "REJECTED", reason: "INSUFFICIENT_MARGIN" };
             }
         }
 
         const result = await this._settle(intent, marketData);
+        if (result?.status === "REJECTED") {
+            this._emitOrderRejected({ symbol: intent.symbol || this.symbol, side: intent.side, quantity: intent.quantity, reason: result.reason || "ORDER_REJECTED", orderId: result.orderId });
+        }
         if (result) await this._checkMarginGuardrails();
         return result;
     }
@@ -464,6 +645,8 @@ class CoreXPaperDriver extends BaseBroker {
         const slippageOffset = price * (this.slippage || 0);
         const spreadOffset = (this.spread || 0) / 2;
         const executionPrice = price + sideFactor * (slippageOffset + spreadOffset);
+        const orderId = intent.orderId || ("paper_" + crypto.randomUUID());
+        const executionId = intent.executionId || orderId + ":fill:1";
 
         if (intent.intent === "ENTER") {
             const qty = Number(intent.quantity) || 0;
@@ -471,6 +654,11 @@ class CoreXPaperDriver extends BaseBroker {
 
             const cost = qty * executionPrice;
             const commissionCost = cost * (this.commission || 0);
+            await this._publishAccountingFill({
+                orderId, executionId, symbol, side, quantity: qty,
+                price: executionPrice, commission: commissionCost,
+                timestamp: marketData.time || Date.now(),
+            });
 
             this.balance -= (cost + commissionCost);
 
@@ -486,6 +674,8 @@ class CoreXPaperDriver extends BaseBroker {
                 hwm: executionPrice,
                 lwm: executionPrice,
                 commissionPaid: commissionCost,
+                orderId,
+                executionId,
             };
 
             this.positions.set(symbol, posRecord);
@@ -507,6 +697,13 @@ class CoreXPaperDriver extends BaseBroker {
             const qtyToClose = Number(intent.quantity) || pos.quantity;
             const proceeds = qtyToClose * exitPrice;
             const commissionCost = proceeds * (this.commission || 0);
+            await this._publishAccountingFill({
+                orderId, executionId, symbol,
+                side: posSide === "long" ? "short" : "long",
+                quantity: qtyToClose, price: exitPrice,
+                commission: commissionCost,
+                timestamp: marketData.time || Date.now(),
+            });
 
             const pnl = posSide === "long"
                 ? (exitPrice - pos.entryPrice) * qtyToClose
@@ -522,6 +719,8 @@ class CoreXPaperDriver extends BaseBroker {
                 pnl,
                 commission: commissionCost,
                 timestamp: marketData.time || Date.now(),
+                orderId,
+                executionId,
             };
 
             this.trades.push(exitRecord);
@@ -544,9 +743,11 @@ class CoreXPaperDriver extends BaseBroker {
 
             bus.emit(EVENTS.STRATEGY.METRICS_TICK, {
                 runtimeId: this.runtimeId,
+                userId: this.userId,
+                accountId: this.accountId,
                 metrics: this._metrics.getSnapshot(),
                 trade: exitRecord,
-            });
+            }, { userId: this.userId, ts: Date.now() });
 
             return exitRecord;
         }

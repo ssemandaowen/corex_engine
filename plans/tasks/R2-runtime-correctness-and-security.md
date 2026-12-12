@@ -1,6 +1,6 @@
 # R2 — Strategy API Runtime Correctness and Security
 
-**Status:** EVIDENCE COMPLETE — committed as `19ec013` on branch `r2/runtime-correctness-and-security` (base `de33ad8`). Remaining unrelated worktree edits stay uncommitted per the preserve-worktree constraint.
+**Status:** ACCEPTED — evidence commit `19ec013` on branch `r2/runtime-correctness-and-security`, PR #86 (base `engine/s0-safety-net`). CI: Kilo Code Review `action_required` (insufficient account credits, not a code failure); Graphify checks neutral/advisory. Remaining unrelated worktree edits stay uncommitted per the preserve-worktree constraint. Next stage: R3.
 **Started:** 2026-12-12
 **Owner:** Owen Ssemanda
 **Authority:** `plans/architecture/STRATEGY_API_TARGET_ARCHITECTURE.md` v1.0.0 (APPROVED)
@@ -137,6 +137,8 @@ Evidence commit: `19ec013` on `r2/runtime-correctness-and-security` (base `de33a
 | 2026-12-12 | Consolidated R2 run | 9 engine-level suites | `npx jest engine/test/engineStopRuntimes.test.js engine/test/runtimeWarmupPreRoll.test.js engine/test/runtimeRestartIdentity.test.js engine/test/runtimeTerminateIdempotent.test.js engine/test/workerPoolOptIn.test.js engine/test/runtimeBootSecretIsolation.test.js engine/test/strategyAuthoringRoutes.test.js test/strategyWorker.warmup.test.js test/marketfeed-dispatch-timeout.test.js --runInBand` | 36/36 PASS |
 | 2026-12-12 | Regression baseline | Full repo engine/package sweep | `npx jest engine/test --runInBand` | 695 passed, 3 failed |
 | 2026-12-12 | Regression baseline | Full `corex-strategy-engine` package | `npx jest --runInBand` in package | 557 passed, 3 failed |
+| 2026-12-12 | R2 gate | CI status on PR #86 | `gh pr checks 86` | Kilo Code Review `action_required` (insufficient credits); Graphify + Formal Verification neutral |
+| 2026-12-12 | R2 acceptance | Owner-directed stage advance to R3 | ROADMAP `4B` updated; R3 task created | ACCEPTED |
 
 ### Known pre-existing failures (not caused by R2)
 

@@ -11,7 +11,10 @@ Package: `corex-accounts` — Account identity, connection credential management
 - **Pure-logic package** (for services) + **DB-coupled** (via direct `pg` pool).
 - Accounts: `cx_pap_<ulid>` / `cx_liv_<ulid>` identity management.
 - Connections: Credentials encrypted with same AES scheme as `connectorSettingsService.js`.
-- **Constraint:** Unique (account_id, connector_type).
+- **Constraint:** Multiple connections of the same connector type per account are supported. Connection identity is `connection_id`; provider lookup by type is legacy convenience only.
+- **Connector discovery:** Provider packages register their connector schema at engine startup with `registerConnectorSchema(connectorType, schema)`. The authenticated catalogue is generated from the registry via `listConnectorSchemas()`; the frontend must never own a provider allow-list.
+- **Schema contract:** `{ axis: "data" | "execution", config: Record<string, { type?, required?, default?, description? }>, secrets: string[], version? }`. Reject duplicate registrations unless an explicit controlled replacement is intended. Credentials are always encrypted and scoped to an account connection.
+- **Important:** registering a schema makes a connector configurable/discoverable only. The provider package must separately register a real runtime adapter, declare capabilities/credential requirements and pass provider conformance tests before it can be advertised as operational or assigned to a live runtime.
 
 ## Boundaries
 - Do not bypass `connectionsService` to manipulate `connections` table directly.

@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Play, 
+  Loader2,
   Square, 
-  Settings, 
   HelpCircle, 
-  Loader2, 
   Search, 
   CheckCircle2, 
   XCircle, 
@@ -28,7 +27,7 @@ import { useToast } from '../context/ToastContext';
 import { useDataStore, Strategy } from '../store/dataStore';
 import { strategiesApi } from '../api/strategies';
 import { runApi } from '../api/run';
-import { systemApi } from '../api/system';
+import { accountsApi, TradingAccount } from '../api/accounts';
 
 export default function WorkspaceView({ 
   onMonitor,
@@ -38,7 +37,7 @@ export default function WorkspaceView({
   onBacktestStart?: (strategyId: string, symbol: string, params: any) => void;
 }) {
   const { showToast } = useToast();
-  const { strategies, setStrategies, updateStrategyStatus } = useDataStore();
+  const { strategies, setStrategies, updateStrategyStatus, feedMetrics } = useDataStore();
 
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -55,17 +54,8 @@ export default function WorkspaceView({
   // Active runtime instances mapped by strategy ID
   const [activeRuntimes, setActiveRuntimes] = useState<Record<string, any>>({});
   const [allRuntimes, setAllRuntimes] = useState<any[]>([]);
-
-  // LIVE CONNECTOR MODAL
-  const [isLiveModalOpen, setIsLiveModalOpen] = useState(false);
-  const [selectedLiveStrategyId, setSelectedLiveStrategyId] = useState<string | null>(null);
-  const [connectorType, setConnectorType] = useState<'mt5' | 'metaapi'>('mt5');
-  const [liveAccountId, setLiveAccountId] = useState('');
-  const [liveServer, setLiveServer] = useState('');
-  const [liveToken, setLiveToken] = useState('');
-  const [livePlatform, setLivePlatform] = useState('MT5');
-  const [isSavingConnector, setIsSavingConnector] = useState(false);
-  const [connectorSaved, setConnectorSaved] = useState(false);
+  const [tradingAccounts, setTradingAccounts] = useState<TradingAccount[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
 
   // Initial loads and background sync
   const fetchData = async () => {
@@ -94,7 +84,17 @@ export default function WorkspaceView({
               initParams[key] = config.default !== undefined ? config.default : '';
             });
           }
-          params[strat.id] = { ...initParams, ...strat.runtime_params };
+          // Only strategy-schema keys belong in `params`. Runtime metadata
+          // such as mode/symbol is sent through its own request fields.
+          const savedParams = strat.runtime_params && typeof strat.runtime_params === 'object'
+            ? strat.runtime_params
+            : {};
+          params[strat.id] = Object.fromEntries(
+            Object.keys(strat.schema || {}).map((key) => [
+              key,
+              savedParams[key] !== undefined ? savedParams[key] : initParams[key]
+            ])
+          );
         });
 
         setRowModes(prev => ({ ...modes, ...prev }));
@@ -109,105 +109,64 @@ export default function WorkspaceView({
     }
   };
 
-  const fetchActiveRuntimes = async () => {
-    try {
-      const res = await runApi.getOpsTelemetry();
-      if (res && res.success && res.payload && res.payload.runtimes) {
-        const runtimesList = res.payload.runtimes || [];
-        setAllRuntimes(runtimesList);
-        const runtimesMap: Record<string, any> = {};
-        runtimesList.forEach((run: any) => {
-          // Identify strategy ID
-          if (run.strategyId) {
-            runtimesMap[run.strategyId] = run;
-          } else {
-            // fallback search in list
-            const matched = strategies.find(s => s.name === run.name || s.name === run.strategyName);
-            if (matched) {
-              runtimesMap[matched.id] = run;
-            }
-          }
-        });
-        setActiveRuntimes(runtimesMap);
-      }
-    } catch (e) {
-      console.error('Failed to sync active runtimes telemetry', e);
-    }
-  };
-
-  const fetchLiveConnectorSettings = async () => {
-    try {
-      const res = await systemApi.getAccountSettings('live');
-      if (res.success && res.payload) {
-        setLiveAccountId(res.payload.accountId || '');
-        setLiveServer(res.payload.server || '');
-        setLivePlatform(res.payload.platform || 'MT5');
-        setLiveToken(res.payload.token || '');
-        setConnectorType(res.payload.token ? 'metaapi' : 'mt5');
-        setConnectorSaved(true);
-      }
-    } catch (e) {
-      console.error('Failed to load live settings', e);
-    }
-  };
-
   useEffect(() => {
     fetchData();
-    fetchLiveConnectorSettings();
+    accountsApi.list().then((response) => {
+      if (!response?.success || !Array.isArray(response.payload)) return;
+      const available = response.payload.filter((account: TradingAccount) => account.status === 'active');
+      setTradingAccounts(available);
+      const savedId = window.localStorage.getItem('corex_selected_trading_account');
+      const saved = available.find((account: TradingAccount) => account.accountId === savedId && account.type === 'paper');
+      const defaultPaper = available.find((account: TradingAccount) => account.type === 'paper' && account.isDefault);
+      const firstPaper = available.find((account: TradingAccount) => account.type === 'paper');
+      setSelectedAccountId((saved || defaultPaper || firstPaper)?.accountId || '');
+    }).catch((error) => console.error('Failed to load trading accounts', error));
+    const handleAccountSelected = (event: Event) => {
+      const detail = (event as CustomEvent<{ accountId?: string; type?: string }>).detail;
+      if (detail?.accountId && detail.type === 'paper') setSelectedAccountId(detail.accountId);
+    };
+    window.addEventListener('corex:account-selected', handleAccountSelected);
+    return () => window.removeEventListener('corex:account-selected', handleAccountSelected);
   }, []);
 
+  // Runtime membership and state are authoritative WebSocket data. Do not
+  // overwrite it with REST snapshots or timer-driven refreshes.
   useEffect(() => {
-    if (strategies.length > 0) {
-      fetchActiveRuntimes();
-    }
-    const timer = setInterval(() => {
-      if (!document.hidden && strategies.length > 0) {
-        fetchActiveRuntimes();
-      }
-    }, 4000);
-    return () => clearInterval(timer);
-  }, [strategies]);
-
-  // Open modal for live setup
-  const openLiveSettings = (strategyId: string) => {
-    setSelectedLiveStrategyId(strategyId);
-    setIsLiveModalOpen(true);
-  };
-
-  // Handle saving live connector config
-  const handleSaveConnector = async () => {
-    setIsSavingConnector(true);
-    try {
-      const payload: Record<string, any> = {
-        accountId: liveAccountId,
-        platform: livePlatform
+    const entries = feedMetrics?.engine?.strategies || [];
+    const runtimes = entries.map((entry: any) => {
+      const scopedName = String(entry.strategyName || '');
+      const strategyId = scopedName.includes('::') ? scopedName.split('::').slice(1).join('::') : scopedName;
+      const rawStatus = String(entry.status || '').toUpperCase();
+      const status = ['ACTIVE', 'RUNNING', 'STARTING', 'STAGED', 'WARMING', 'WARMING_UP', 'STOPPING'].includes(rawStatus)
+        ? 'running'
+        : ['ERROR', 'CRASHED', 'FAILED'].includes(rawStatus)
+          ? 'error'
+          : rawStatus === 'PAUSED'
+            ? 'paused'
+            : ['STOPPED', 'OFFLINE', 'DISABLED'].includes(rawStatus)
+              ? 'stopped'
+              : 'unknown';
+      return {
+        ...entry,
+        id: strategyId,
+        strategyId,
+        runtimeId: entry.id,
+        name: strategyId || entry.strategyName || 'Unnamed Strategy',
+        status,
       };
-      if (connectorType === 'mt5') {
-        payload.server = liveServer;
-      } else {
-        payload.token = liveToken;
+    }).filter((entry: any) => !!entry.strategyId);
+    setAllRuntimes(runtimes);
+    const selectedAccountRuntimes = runtimes.filter((runtime: any) =>
+      !selectedAccountId || runtime.accountId === selectedAccountId
+    );
+    const runtimesMap: Record<string, any> = {};
+    for (const runtime of selectedAccountRuntimes) {
+      if (!runtimesMap[runtime.strategyId] || runtime.status === 'running') {
+        runtimesMap[runtime.strategyId] = runtime;
       }
-
-      const res = await systemApi.patchAccountSettings('live', payload);
-      if (res.success) {
-        showToast('Live connector settings saved and verified', 'success');
-        setConnectorSaved(true);
-        setIsLiveModalOpen(false);
-        
-        // If we were about to start a strategy, start it now
-        if (selectedLiveStrategyId) {
-          triggerStart(selectedLiveStrategyId, 'LIVE');
-        }
-      } else {
-        showToast(res.error || 'Failed to save credentials', 'error');
-      }
-    } catch (e: any) {
-      console.error(e);
-      showToast(e.response?.data?.error || 'Failed to sync connector configurations', 'error');
-    } finally {
-      setIsSavingConnector(false);
     }
-  };
+    setActiveRuntimes(runtimesMap);
+  }, [feedMetrics, selectedAccountId]);
 
   // Dispatch parameters and navigate to backtest lab
   const handleTransportBacktest = (strategyId: string) => {
@@ -224,13 +183,12 @@ export default function WorkspaceView({
   };
 
   // Trigger strategy stop signal
-  const handleStop = async (id: string, name: string) => {
+  const handleStop = async (id: string, name: string, runtimeId?: string) => {
     try {
-      const res = await runApi.stop(id);
+      const res = await runApi.stop(id, runtimeId);
       if (res.success) {
         showToast(`Dispatched halt signal. Thread stopped for '${name}'`, 'warning');
         updateStrategyStatus(id, 'stopped');
-        fetchActiveRuntimes();
       } else {
         showToast(res.error || 'Failed to stop execution runtime', 'error');
       }
@@ -246,7 +204,7 @@ export default function WorkspaceView({
     if (!strat) return;
 
     // Confinement check: maximum active strategies limit (e.g. max 5 active threads)
-    const runningCount = Object.values(activeRuntimes).filter((r: any) => r.status === 'running').length;
+    const runningCount = allRuntimes.filter((runtime: any) => runtime.status === 'running').length;
     if (runningCount >= 5) {
       showToast('Workspace limit reached. Maximum of 5 concurrent running strategy instances allowed.', 'warning');
       return;
@@ -254,10 +212,29 @@ export default function WorkspaceView({
 
     const symbol = rowSymbols[id] || 'EURUSD';
     const params = rowParams[id] || {};
+    const selectedAccount = tradingAccounts.find(account => account.accountId === selectedAccountId);
+    if (!selectedAccount || selectedAccount.type !== 'paper') {
+      showToast('Select or create an active paper account under Trading Accounts before starting a paper runtime.', 'warning');
+      window.dispatchEvent(new CustomEvent('corex:navigate', { detail: { tab: 'account' } }));
+      return;
+    }
+    const canonicalSymbol = symbol.toUpperCase().replace(/[\\/_.-]/g, '');
+    const duplicate = allRuntimes.find((runtime: any) =>
+      runtime.strategyId === id &&
+      runtime.accountId === selectedAccount.accountId &&
+      String(runtime.symbol || '').toUpperCase().replace(/[\\/_.-]/g, '') === canonicalSymbol &&
+      String(runtime.mode || '').toUpperCase() === mode &&
+      runtime.status === 'running'
+    );
+    if (duplicate) {
+      showToast('This strategy is already running for that symbol in the selected account.', 'warning');
+      return;
+    }
 
     try {
       const res = await runApi.start(id, {
         mode,
+        accountId: selectedAccount.accountId,
         symbol,
         params
       });
@@ -265,7 +242,6 @@ export default function WorkspaceView({
       if (res.success) {
         updateStrategyStatus(id, 'running');
         showToast(`Core thread active. Running '${strat.name}' in ${mode} mode.`, 'success');
-        fetchActiveRuntimes();
       } else {
         showToast(res.error || 'Failed to boot sandbox engine thread', 'error');
       }
@@ -280,14 +256,10 @@ export default function WorkspaceView({
     const mode = rowModes[id] || 'PAPER';
     
     if (mode === 'LIVE') {
-      if (!connectorSaved) {
-        openLiveSettings(id);
-      } else {
-        triggerStart(id, 'LIVE');
-      }
-    } else {
-      triggerStart(id, 'PAPER');
+      showToast('Live execution is disabled until an account-bound broker adapter is implemented and validated. Configure the account under Trading Accounts.', 'warning');
+      return;
     }
+    triggerStart(id, 'PAPER');
   };
 
   // Toggle Row parameter dropdown expander
@@ -299,6 +271,11 @@ export default function WorkspaceView({
   const filteredStrategies = strategies.filter(strat => 
     strat.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
+  // FEED_METRICS is wrapped by the broadcaster as { broker, engine }.
+  const feedEngineMetrics = feedMetrics?.engine || feedMetrics || {};
+  const feedProvider = feedEngineMetrics.provider || feedMetrics?.broker || {};
+  const feedDelivery = feedEngineMetrics.delivery || {};
+  const feedSymbols = feedEngineMetrics.symbols || feedMetrics?.broker?.symbols || [];
 
   return (
     <div className="flex flex-col h-full overflow-hidden select-none bg-[var(--ui-bg)]">
@@ -328,18 +305,62 @@ export default function WorkspaceView({
             />
           </div>
 
-          <button
-            onClick={() => {
-              setLoading(true);
-              fetchData();
-              fetchActiveRuntimes();
-              fetchLiveConnectorSettings();
+          <select
+            value={selectedAccountId}
+            onChange={(event) => {
+              setSelectedAccountId(event.target.value);
+              window.localStorage.setItem('corex_selected_trading_account', event.target.value);
             }}
+            className="w-full sm:w-52 rounded border border-[var(--ui-border)] bg-[#020617] px-2 py-1.5 text-[10px] font-bold text-white"
+            title="Selected paper trading account"
+          >
+            <option value="">Select paper account</option>
+            {tradingAccounts.filter(account => account.type === 'paper').map(account => (
+              <option key={account.accountId} value={account.accountId}>
+                {account.label || account.accountId}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={() => fetchData()}
             className="p-1.5 rounded border border-[var(--ui-border)] hover:bg-[var(--ui-panel-soft)] text-white transition-all cursor-pointer flex items-center justify-center active:scale-95 self-end sm:self-auto"
-            title="Refresh workspace telemetry"
+            title="Refresh strategy library"
           >
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
           </button>
+        </div>
+      </div>
+
+      {/* Market-data delivery health: browser socket health is not proof that a
+          provider tick reached a Paper strategy. Keep provider and runtime
+          delivery counters visible beside the launcher. */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-2 px-4 pt-3 shrink-0">
+        <div className="rounded-lg border p-3 min-w-0" style={{ borderColor: 'var(--ui-border)', background: 'var(--ui-panel)' }}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[9px] uppercase tracking-wider font-bold text-[var(--ui-muted)]">Market provider</span>
+            <span className={`h-2 w-2 rounded-full shrink-0 ${feedProvider.connected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+          </div>
+          <div className="text-xs font-black text-white mt-1 truncate">{feedProvider.name || 'Awaiting telemetry'}</div>
+          <div className={`text-[9px] font-mono mt-1 ${feedProvider.connected ? 'text-emerald-400' : 'text-amber-400'}`}>
+            {feedProvider.connected ? 'TRANSPORT CONNECTED' : 'TRANSPORT NOT CONFIRMED'}
+          </div>
+        </div>
+        <div className="rounded-lg border p-3 min-w-0" style={{ borderColor: 'var(--ui-border)', background: 'var(--ui-panel)' }}>
+          <span className="text-[9px] uppercase tracking-wider font-bold text-[var(--ui-muted)]">Market events</span>
+          <div className="text-lg font-mono font-black text-white mt-1">{Number(feedEngineMetrics.totalTicks || 0).toLocaleString()}</div>
+          <div className="text-[9px] text-[var(--ui-muted)] mt-1 truncate">{(feedSymbols || []).map((item: any) => item.symbol).join(', ') || 'No symbols observed yet'}</div>
+        </div>
+        <div className="rounded-lg border p-3 min-w-0" style={{ borderColor: 'var(--ui-border)', background: 'var(--ui-panel)' }}>
+          <span className="text-[9px] uppercase tracking-wider font-bold text-[var(--ui-muted)]">Strategy callbacks</span>
+          <div className="text-lg font-mono font-black text-white mt-1">{Number(feedDelivery.processedRuntimeTicks || 0).toLocaleString()}</div>
+          <div className="text-[9px] text-[var(--ui-muted)] mt-1">Matched: {Number(feedDelivery.matchedRuntimeTicks || 0).toLocaleString()}</div>
+        </div>
+        <div className="rounded-lg border p-3 min-w-0" style={{ borderColor: 'var(--ui-border)', background: 'var(--ui-panel)' }}>
+          <span className="text-[9px] uppercase tracking-wider font-bold text-[var(--ui-muted)]">Delivery health</span>
+          <div className={`text-lg font-mono font-black mt-1 ${Number(feedDelivery.failedRuntimeTicks || 0) > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+            {Number(feedDelivery.failedRuntimeTicks || 0).toLocaleString()} failed
+          </div>
+          <div className="text-[9px] text-[var(--ui-muted)] mt-1">Unmatched: {Number(feedDelivery.unmatchedTicks || 0).toLocaleString()} · Subs: {Number(feedDelivery.activeSubscriptions || 0)}</div>
         </div>
       </div>
 
@@ -492,10 +513,12 @@ export default function WorkspaceView({
                               const rSide = runtime.positionSnapshot?.side || runtime.side || 'FLAT';
                               const rQty = runtime.positionSnapshot?.qty || runtime.qty || 0;
                               const rEntry = runtime.positionSnapshot?.entryPrice || runtime.entryPrice || 0;
+                              const runtimeFeed = feedDelivery.runtimes?.find((item: any) => item.runtimeId === (runtime.runtimeId || runtime.id));
+                              const runtimeIsRunning = ['active', 'running', 'online'].includes(rStatus);
                               
                               return (
                                 <div 
-                                  key={runtime.id || idx} 
+                                  key={runtime.runtimeId || runtime.id || idx}
                                   className="p-3 rounded-lg border bg-[#070e20]/90 border-[var(--ui-border)]/50 hover:border-[var(--ui-border-strong)] transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-3 group/row"
                                 >
                                   {/* Thread ID & Mode & Symbol */}
@@ -517,19 +540,21 @@ export default function WorkspaceView({
                                           {runtime.symbol}
                                         </span>
                                         <div className="flex items-center gap-1">
-                                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                                          <span className="text-[9px] font-bold text-emerald-400 uppercase font-sans">
+                                          <span className={`h-1.5 w-1.5 rounded-full ${runtimeIsRunning ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`} />
+                                          <span className={`text-[9px] font-bold uppercase font-sans ${runtimeIsRunning ? 'text-emerald-400' : 'text-red-400'}`}>
                                             {rStatus}
                                           </span>
                                         </div>
                                       </div>
 
                                       <div className="flex items-center gap-2 mt-1 font-mono text-[9px] text-[var(--ui-muted)] flex-wrap">
-                                        <span>UPTIME: {runtime.uptime || '00:14:42'}</span>
+                                        <span>UPTIME: {runtime.uptime != null ? runtime.uptime : '—'}</span>
                                         <span>•</span>
-                                        <span>LATENCY: {runtime.latency || '24'}ms</span>
+                                        <span>TICKS: {Number(runtimeFeed?.processedTicks || 0)}/{Number(runtimeFeed?.receivedTicks || 0)}</span>
                                         <span>•</span>
-                                        <span>ID: {runtime.id ? runtime.id.slice(0, 10) : 'N/A'}</span>
+                                        <span>LAST TICK: {runtimeFeed?.lastTickAt ? new Date(runtimeFeed.lastTickAt).toLocaleTimeString() : '—'}</span>
+                                        <span>•</span>
+                                        <span>ID: {runtime.runtimeId ? runtime.runtimeId.slice(0, 10) : 'N/A'}</span>
                                       </div>
                                     </div>
                                   </div>
@@ -577,7 +602,7 @@ export default function WorkspaceView({
                                       </button>
                                     )}
                                     <button
-                                      onClick={() => handleStop(runtime.id || runtime.runtimeId, `${strat.name} [T#${idx + 1}]`)}
+                                      onClick={() => handleStop(runtime.id || runtime.runtimeId, `${strat.name} [T#${idx + 1}]`, runtime.runtimeId)}
                                       className="flex-1 md:flex-none px-2.5 py-1.5 rounded text-[9px] font-black uppercase tracking-wider bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 transition-all cursor-pointer flex items-center justify-center gap-1 active:scale-95"
                                       title="Dispatch emergency stop signal to strategy container"
                                     >
@@ -643,13 +668,14 @@ export default function WorkspaceView({
 
                               {activeMode === 'LIVE' && (
                                 <div>
-                                  <label className="text-[9px] text-[var(--ui-muted)] uppercase tracking-wider font-bold block mb-1.5">Live Connection Credentials</label>
+                                  <p className="text-[10px] leading-relaxed text-amber-400">
+                                    Live execution is not enabled yet. Configure a live trading account under Accounts; CoreX will enable execution only after its broker adapter is validated.
+                                  </p>
                                   <button
-                                    onClick={() => openLiveSettings(strat.id)}
-                                    className={`w-full py-1.5 rounded text-[10px] font-bold uppercase tracking-wide border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${connectorSaved ? "bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20" : "bg-red-500/10 border-red-500/30 text-red-400 hover:bg-red-500/20"}`}
+                                    onClick={() => window.dispatchEvent(new CustomEvent('corex:navigate', { detail: { tab: 'account' } }))}
+                                    className="w-full rounded border border-amber-500/30 px-2 py-1.5 text-[9px] font-bold uppercase text-amber-400 hover:bg-amber-500/10"
                                   >
-                                    <Settings size={11} className={connectorSaved ? "" : "animate-spin"} />
-                                    <span>{connectorSaved ? 'Broker Connection Valid' : 'Connect Account Now'}</span>
+                                    Open Trading Accounts
                                   </button>
                                 </div>
                               )}
@@ -769,113 +795,6 @@ export default function WorkspaceView({
         )}
       </div>
 
-      {/* MODAL: LIVE ACCOUNT INTEGRATION SETUP */}
-      {isLiveModalOpen && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="w-full max-w-md bg-[#0a0f1d] border border-amber-500/20 rounded-xl overflow-hidden shadow-2xl relative flex flex-col">
-            <div className="absolute top-0 left-0 right-0 h-1 bg-amber-500/40" />
-
-            <div className="p-4 border-b border-[var(--ui-border)] bg-slate-900/40 flex items-center justify-between shrink-0">
-              <div>
-                <h3 className="text-xs font-display font-black uppercase tracking-wider text-amber-500 flex items-center gap-1.5">
-                  <Settings size={14} className="text-amber-500" />
-                  MetaTrader 5 LIVE CONNECT Gateway
-                </h3>
-                <span className="text-[9px] text-[var(--ui-muted)] uppercase tracking-wider font-semibold block mt-0.5">
-                  Configure high-performance secure live-tick feed bridge credentials
-                </span>
-              </div>
-              <button 
-                onClick={() => setIsLiveModalOpen(false)}
-                className="text-[var(--ui-muted)] hover:text-white font-mono text-xs cursor-pointer p-1"
-                disabled={isSavingConnector}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="p-4 space-y-4">
-              <div className="flex rounded border border-[var(--ui-border)] bg-[#020617] p-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setConnectorType('mt5')}
-                  className={`flex-1 py-1 text-[9px] font-black uppercase rounded transition-all cursor-pointer ${connectorType === 'mt5' ? "bg-amber-500/15 text-amber-500 border border-amber-500/20" : "text-[var(--ui-muted)] hover:text-white"}`}
-                >
-                  Direct MT5 Server
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConnectorType('metaapi')}
-                  className={`flex-1 py-1 text-[9px] font-black uppercase rounded transition-all cursor-pointer ${connectorType === 'metaapi' ? "bg-amber-500/15 text-amber-500 border border-amber-500/20" : "text-[var(--ui-muted)] hover:text-white"}`}
-                >
-                  MetaAPI Cloud API
-                </button>
-              </div>
-
-              <div className="space-y-3.5">
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-[9px] font-sans font-bold uppercase tracking-widest text-[var(--ui-muted)]">
-                    Broker MT5 Account ID
-                  </label>
-                  <input
-                    type="text"
-                    value={liveAccountId}
-                    onChange={(e) => setLiveAccountId(e.target.value)}
-                    placeholder="Enter terminal login credential ID..."
-                    className="w-full text-xs p-2 rounded border focus:outline-none bg-slate-900 border-[var(--ui-border)] text-white font-mono font-bold"
-                  />
-                </div>
-
-                {connectorType === 'mt5' ? (
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[9px] font-sans font-bold uppercase tracking-widest text-[var(--ui-muted)]">
-                      Broker Server Name
-                    </label>
-                    <input
-                      type="text"
-                      value={liveServer}
-                      onChange={(e) => setLiveServer(e.target.value)}
-                      placeholder="e.g. MetaQuotes-Demo, IC-Markets-Live..."
-                      className="w-full text-xs p-2 rounded border focus:outline-none bg-slate-900 border-[var(--ui-border)] text-white font-mono"
-                    />
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[9px] font-sans font-bold uppercase tracking-widest text-[var(--ui-muted)]">
-                      MetaAPI Auth Token
-                    </label>
-                    <input
-                      type="password"
-                      value={liveToken}
-                      onChange={(e) => setLiveToken(e.target.value)}
-                      placeholder="Paste your API security token..."
-                      className="w-full text-xs p-2 rounded border focus:outline-none bg-slate-900 border-[var(--ui-border)] text-white font-mono"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="p-3 bg-slate-950 border-t border-[var(--ui-border)] flex items-center justify-end gap-2.5 shrink-0">
-              <button
-                onClick={() => setIsLiveModalOpen(false)}
-                className="px-3 py-1.5 rounded text-xs font-bold uppercase tracking-wide bg-[var(--ui-panel-soft)] text-white hover:bg-slate-800 transition-all cursor-pointer"
-                disabled={isSavingConnector}
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleSaveConnector}
-                disabled={isSavingConnector}
-                className="px-4 py-1.5 rounded text-xs font-bold uppercase tracking-wider bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-500 transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer disabled:opacity-50"
-              >
-                {isSavingConnector ? <Loader2 className="animate-spin" size={12} /> : null}
-                <span>Verify &amp; Save Connector</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

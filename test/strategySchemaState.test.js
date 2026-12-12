@@ -14,7 +14,7 @@ jest.mock("@core/core/runtime/RuntimeLifecycle", () => class RuntimeLifecycle {}
 jest.mock("@core/core/runtime/RuntimeRegistry", () => ({
     all: () => [],
     forStrategy: () => [],
-    findOwnedByStrategy: () => [],
+    findOwnedByStrategy: jest.fn(() => []),
     registeredEntries: () => [],
     parkedReservations: () => [],
     has: () => false,
@@ -27,6 +27,8 @@ const crypto = require("crypto");
 const db = require("@core/services/postgres");
 const { StrategyCompiler } = require("@core/services/strategyCompiler");
 const loader = require("@core/strategyLoader");
+const stateManager = require("@utils/stateController");
+const runtimeRegistry = require("@core/core/runtime/RuntimeRegistry");
 
 const sha256 = (code) => crypto.createHash("sha256").update(code).digest("hex");
 
@@ -87,6 +89,8 @@ describe("StrategyCompiler schema extraction errors", () => {
 describe("StrategyLoader.getSchemaState", () => {
     beforeEach(() => {
         db.query.mockReset();
+        runtimeRegistry.findOwnedByStrategy.mockReturnValue([]);
+        stateManager.resetAll();
     });
 
     test("returns OK with schema and persists it before resolving", async () => {
@@ -257,6 +261,61 @@ describe("StrategyLoader.getSchemaState", () => {
 
         expect(state.status).toBe("COMPILE_ERROR");
         expect(state.error).toBeTruthy();
+    });
+
+    test("compilation preserves ACTIVE runtime state", async () => {
+        const id = "u1::ActiveSchemaCompile";
+        const code = strategySource("ActiveSchemaCompile", "return {};");
+        stateManager.resetAll();
+        stateManager.commit(id, "STAGED");
+        stateManager.commit(id, "WARMING_UP");
+        stateManager.commit(id, "ACTIVE");
+
+        db.query.mockImplementation(async (sql) => {
+            if (selectSql(sql)) return { rows: [rowFor(id, code)] };
+            return { rows: [] };
+        });
+
+        const state = await loader.getSchemaState(id);
+
+        expect(state.status).toBe("NO_PARAMS");
+        expect(stateManager.getStatus(id)).toBe("ACTIVE");
+    });
+
+    test("a compile failure does not overwrite an ACTIVE runtime state", async () => {
+        const id = "u1::ActiveSchemaCompileFailure";
+        stateManager.resetAll();
+        stateManager.commit(id, "STAGED");
+        stateManager.commit(id, "WARMING_UP");
+        stateManager.commit(id, "ACTIVE");
+
+        db.query.mockImplementation(async (sql) => {
+            if (selectSql(sql)) return { rows: [rowFor(id, "module.exports = class {")] };
+            return { rows: [] };
+        });
+
+        const state = await loader.getSchemaState(id);
+
+        expect(state.status).toBe("COMPILE_ERROR");
+        expect(stateManager.getStatus(id)).toBe("ACTIVE");
+    });
+
+    test("compilation preserves lifecycle state while RuntimeRegistry owns a reservation", async () => {
+        const id = "u1::ReservedSchemaCompile";
+        const code = strategySource("ReservedSchemaCompile", "return {};");
+        runtimeRegistry.findOwnedByStrategy.mockReturnValue([
+            { runtimeId: "u1::ReservedSchemaCompile::EURUSD::PAPER", phase: "reserved" }
+        ]);
+
+        db.query.mockImplementation(async (sql) => {
+            if (selectSql(sql)) return { rows: [rowFor(id, code)] };
+            return { rows: [] };
+        });
+
+        const state = await loader.getSchemaState(id);
+
+        expect(state.status).toBe("NO_PARAMS");
+        expect(stateManager.getStatus(id)).toBe("OFFLINE");
     });
 
     test("returns null when the strategy row does not exist", async () => {

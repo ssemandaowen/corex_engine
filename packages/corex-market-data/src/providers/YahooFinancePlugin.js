@@ -2,19 +2,22 @@
 
 const { YahooFinanceProvider } = require("./YahooFinanceProvider");
 const { DATA_PROVIDER_PLUGIN_CONTRACT_VERSION } = require("../ProviderPluginContract");
+const { YAHOO_ACCOUNT_CONNECTOR_SCHEMA: ACCOUNT_CONNECTOR_SCHEMA } = require("../ProviderConnectorSchemas");
 
 const YAHOO_PLUGIN_DESCRIPTOR = Object.freeze({
     contractVersion: DATA_PROVIDER_PLUGIN_CONTRACT_VERSION,
     id: "yahoo",
     version: "1.0.0",
+    credentialKeys: Object.freeze([]),
+    sideEffectRisk: "read-only",
     capabilities: Object.freeze({
         historical: Object.freeze({
             supported: true,
-            intervals: Object.freeze(["1m", "2m", "5m", "15m", "30m", "1h", "1d", "1wk"]),
+            intervals: Object.freeze(["1m", "2m", "5m", "15m", "30m", "60m", "1h", "1d", "1wk"]),
             maxBars: 5000,
             pagination: "time-range",
             evidenceCapability: "candles / rest-range / bar-open-time",
-            evidence: Object.freeze({ state: "documented", recordRef: "evidence/yahoo.md" })
+            evidence: Object.freeze({ state: "observed", recordRef: "evidence/yahoo.md" })
         }),
         realtime: Object.freeze({ supported: false, transport: null }),
         replay: Object.freeze({ supported: false }),
@@ -37,7 +40,9 @@ class YahooFinancePluginAdapter {
 
 function registerYahooFinancePlugin(registry) {
     if (!registry || typeof registry.register !== "function") throw new TypeError("a ProviderPluginRegistry instance is required");
-    return registry.register(YAHOO_PLUGIN_DESCRIPTOR, (options) => new YahooFinancePluginAdapter(options));
+    return registry.register(YAHOO_PLUGIN_DESCRIPTOR, (options) => new YahooFinancePluginAdapter(options), {
+        accountConnectorSchema: ACCOUNT_CONNECTOR_SCHEMA
+    });
 }
 
-module.exports = { YAHOO_PLUGIN_DESCRIPTOR, YahooFinancePluginAdapter, registerYahooFinancePlugin };
+module.exports = { ACCOUNT_CONNECTOR_SCHEMA, YAHOO_PLUGIN_DESCRIPTOR, YahooFinancePluginAdapter, registerYahooFinancePlugin };

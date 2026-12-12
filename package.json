@@ -14,9 +14,9 @@
     "test:auth": "jest --runInBand test/auth.service.test.js test/auth.integration.test.js",
     "status:set": "node scripts/gh-project-status.js",
     "account:reset": "node scripts/reset-paper-account.js",
-    "ui:dev": "npm --prefix front_end run dev",
-    "ui:build": "npm --prefix front_end run build",
-    "ui:preview": "npm --prefix front_end run preview",
+    "ui:dev": "npm --prefix front_end_next run dev",
+    "ui:build": "npm --prefix front_end_next run build",
+    "ui:preview": "npm --prefix front_end_next run preview",
     "db:migrate": "node db/migrate.js",
     "strategies:migrate": "node db/migrate_strategies_to_db.js",
     "core:clean": "node -e \"const fs=require('fs'); fs.rmSync('./data/backtests/', {recursive:true, force:true})\"",
@@ -48,7 +48,9 @@
     "corex-auth": "./packages/corex-auth",
     "corex-gateway": "./packages/corex-gateway",
     "corex-portfolio": "./packages/corex-portfolio",
-    "corex-strategy-engine": "./packages/corex-strategy-engine"
+    "corex-strategy-engine": "./packages/corex-strategy-engine",
+    "corex-backtest": "./packages/corex-backtest",
+    "corex-accounting": "./packages/corex-accounting"
   },
   "author": "Ssemanda Owen (Apex Trait Ltd)",
   "license": "UNLICENSED",
@@ -97,10 +99,13 @@
       "^@portfolio/(.*)$": "<rootDir>/packages/corex-portfolio/$1",
       "^@events/(.*)$": "<rootDir>/events/$1",
       "^@config/(.*)$": "<rootDir>/config/$1",
+      "^corex-accounts$": "<rootDir>/packages/corex-accounts/index.js",
       "^corex-broker-contract$": "<rootDir>/packages/corex-broker-contract/index.js",
       "^corex-market-data$": "<rootDir>/packages/corex-market-data/index.js",
       "^corex-gateway$": "<rootDir>/packages/corex-gateway/index.js",
-      "^corex-strategy-engine$": "<rootDir>/packages/corex-strategy-engine/index.js"
+      "^corex-strategy-engine$": "<rootDir>/packages/corex-strategy-engine/index.js",
+      "^corex-backtest$": "<rootDir>/packages/corex-backtest/index.js",
+      "^corex-accounting$": "<rootDir>/packages/corex-accounting/index.js"
     }
   }
 }

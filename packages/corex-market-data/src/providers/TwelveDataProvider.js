@@ -3,23 +3,22 @@
 /**
  * TwelveDataProvider.js
  *
- * Adapter that wraps the package-internal legacy TwelveData singleton
- * (`src/legacy/twelvedata.js`) behind the DataProviderContract. Moves from
- * engine/core/data/providers/ to packages/corex-market-data/src/providers/.
+ * Account-scoped Twelve Data adapter. Owns a dedicated transport instance
+ * for REST history and WebSocket streaming; no process-wide broker transport instance.
  *
  * DESIGN NOTES
  * ────────────
- * - Thin adapter: delegates transport/reconnection/fallback logic to the
- *   singleton. Does NOT reimplement those.
+ * - Provider adapter owns an isolated transport instance. The transport owns
+ *   HTTP/WebSocket resources, subscription state and reconnection.
  * - Canonical symbols stay internal; the adapter formats them for Twelve Data
  *   (EURUSD → EUR/USD) on every outbound path (REST history, WS subscribe,
  *   WS unsubscribe, REST price polling). Inbound ticks and returned bars are
  *   normalized back to the canonical identity.
- * - Behavior-preserving otherwise: adapter output is identical to calling
- *   twelvedata.js directly, except symbols are translated at the boundary.
+ * - Provider output uses canonical CoreX symbols; Twelve Data wire formatting
+ *   remains contained at this provider boundary.
  */
 
-const { TwelveDataBroker } = require("../legacy/twelvedata");
+const { TwelveDataTransport } = require("./twelvedata/TwelveDataTransport");
 const { SymbolNormalizer } = require("corex-broker-contract");
 const {
     DataProviderContract,
@@ -34,12 +33,12 @@ const MAX_BARS = 5000;
 class TwelveDataProvider extends DataProviderContract {
     /**
      * @param {Object} [opts]
-     * @param {string} [opts.apiKey]           — overrides the singleton's key for this instance
-     * @param {Object} [opts.broker]           — injects a different broker (for testing)
+     * @param {string} [opts.apiKey] — injected account-owned API key
+     * @param {Object} [opts.transport] — injected provider transport (tests)
      */
     constructor(opts = {}) {
         super();
-        this._broker = opts.broker || new TwelveDataBroker({ apiKey: opts.apiKey });
+        this._transport = opts.transport || new TwelveDataTransport({ apiKey: opts.apiKey });
         this._apiKey = opts.apiKey || null;
         this._sourceId = opts.sourceId || null;
         // Credentials are injected from the account-owned connection snapshot.
@@ -52,16 +51,16 @@ class TwelveDataProvider extends DataProviderContract {
     }
 
     /**
-     * Wrap the singleton's _normalize and fetchLatestPrice so that every
+     * Wrap the transport instance's _normalize and fetchLatestPrice so that every
      * tick emitted on the bus carries a canonical symbol.
-     * Idempotent — safe if the singleton is shared across multiple adapters.
+     * Each provider owns its transport; the marker prevents accidental double wrapping.
      */
     _wrapTickNormalization() {
-        if (!this._broker || this._broker.__symbolNormalized) return;
+        if (!this._transport || this._transport.__symbolNormalized) return;
 
-        if (typeof this._broker._normalize === "function") {
-            const originalNormalize = this._broker._normalize.bind(this._broker);
-            this._broker._normalize = (data, symbolOverride = null) => {
+        if (typeof this._transport._normalize === "function") {
+            const originalNormalize = this._transport._normalize.bind(this._transport);
+            this._transport._normalize = (data, symbolOverride = null) => {
                 const tick = originalNormalize(data, symbolOverride);
                 if (tick && tick.symbol) {
                     const { symbol } = SymbolNormalizer.normalize(tick.symbol);
@@ -72,9 +71,9 @@ class TwelveDataProvider extends DataProviderContract {
             };
         }
 
-        if (typeof this._broker.fetchLatestPrice === "function") {
-            const originalFetchLatest = this._broker.fetchLatestPrice.bind(this._broker);
-            this._broker.fetchLatestPrice = async (symbol) => {
+        if (typeof this._transport.fetchLatestPrice === "function") {
+            const originalFetchLatest = this._transport.fetchLatestPrice.bind(this._transport);
+            this._transport.fetchLatestPrice = async (symbol) => {
                 const canonical = SymbolNormalizer.normalize(symbol).symbol;
                 const tick = await originalFetchLatest(this.toProviderSymbol(canonical));
                 if (tick) tick.symbol = canonical || SymbolNormalizer.normalize(tick.symbol).symbol;
@@ -82,20 +81,24 @@ class TwelveDataProvider extends DataProviderContract {
             };
         }
 
-        this._broker.__symbolNormalized = true;
+        this._transport.__symbolNormalized = true;
     }
 
     /**
      * connect()
-     * Delegates to the singleton's connect(). If a runtime API key was
+     * Delegates to the transport instance's connect(). If a runtime API key was
      * supplied via constructor opts, it is applied first via
      * applyRuntimeConfig().
      */
     async connect() {
         if (this._apiKey) {
-            try { this._broker.applyRuntimeConfig({ apiKey: this._apiKey }); } catch { /* no-op */ }
+            this._transport.applyRuntimeConfig({ apiKey: this._apiKey });
         }
-        return this._broker.connect();
+        const status = this._transport.getStatus?.() || {};
+        if (!Array.isArray(status.symbols) || status.symbols.length === 0) {
+            return { connected: false, deferred: true, reason: "SYMBOLS_NOT_REGISTERED" };
+        }
+        return this._transport.connect();
     }
 
     /**
@@ -113,11 +116,8 @@ class TwelveDataProvider extends DataProviderContract {
     /**
      * subscribe(symbols)
      *
-     * Canonicalizes caller symbols, formats them for Twelve Data, then adds
-     * them to the singleton's tracked subscription set. The legacy
-     * subscribe() only queues a message and never updates that set, so
-     * unsubscribe() (a set replacement) must go through updateSymbols() to
-     * keep the upstream state authoritative.
+     * Canonicalizes caller symbols, formats them for Twelve Data and updates
+     * this provider instance's authoritative subscription set.
      */
     async subscribe(symbols) {
         const arr = Array.isArray(symbols) ? symbols : [];
@@ -126,22 +126,22 @@ class TwelveDataProvider extends DataProviderContract {
             .filter(Boolean);
         if (providerSymbols.length === 0) return;
 
-        const current = this._broker.getStatus().symbols || [];
+        const current = this._transport.getStatus().symbols || [];
         const next = Array.from(new Set([...current, ...providerSymbols]));
-        await this._broker.updateSymbols(next);
+        await this._transport.updateSymbols(next);
 
         // Provider selection happens during engine boot, before any strategy
         // runtime exists. In that case connect() correctly declines because
         // the symbol registry is empty. A later runtime subscription must
         // therefore start the transport after registering its first symbols.
-        // Do not open a second socket while the legacy transport is already
+        // Do not open a second socket while the provider transport is already
         // connecting, open, or closing; its open/close handlers own that race.
-        const status = typeof this._broker.getStatus === "function"
-            ? this._broker.getStatus()
+        const status = typeof this._transport.getStatus === "function"
+            ? this._transport.getStatus()
             : {};
-        const socketState = this._broker.stream?.readyState;
+        const socketState = this._transport.stream?.readyState;
         const socketBusy = socketState === 0 || socketState === 1 || socketState === 2;
-        if (!status.connected && !socketBusy && typeof this._broker.connect === "function") {
+        if (!status.connected && !socketBusy && typeof this._transport.connect === "function") {
             await this.connect();
         }
     }
@@ -149,10 +149,8 @@ class TwelveDataProvider extends DataProviderContract {
     /**
      * unsubscribe(symbols)
      *
-     * TwelveData's broker exposes updateSymbols() (set replacement) but no
-     * direct unsubscribe(). Implemented via set-difference on the current
-     * symbol set; comparisons happen in canonical space, the remaining set
-     * stays in provider form.
+     * The provider transport exposes updateSymbols() as an authoritative set
+     * replacement. Remove symbols by set-difference in canonical symbol space.
      */
     async unsubscribe(symbols) {
         const toRemove = new Set(
@@ -160,9 +158,9 @@ class TwelveDataProvider extends DataProviderContract {
         );
         if (toRemove.size === 0) return;
 
-        const current = this._broker.getStatus().symbols || [];
+        const current = this._transport.getStatus().symbols || [];
         const remaining = current.filter((s) => !toRemove.has(SymbolNormalizer.normalize(s).symbol));
-        this._broker.updateSymbols(remaining);
+        this._transport.updateSymbols(remaining);
     }
 
     /**
@@ -181,7 +179,7 @@ class TwelveDataProvider extends DataProviderContract {
         }
 
         try {
-            const bars = await this._broker.fetchHistory({
+            const bars = await this._transport.fetchHistory({
                 symbol: this.toProviderSymbol(canonical),
                 interval,
                 outputsize,
@@ -193,15 +191,15 @@ class TwelveDataProvider extends DataProviderContract {
             if (signal?.aborted || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
                 throw err;
             }
-            throw this._mapLegacyError(err, canonical);
+            throw this._mapTransportError(err, canonical);
         }
     }
 
     /**
-     * Map legacy/transport failures onto the typed provider error set.
+     * Map transport failures onto the typed provider error set.
      * DataProviderError instances are passed through untouched.
      */
-    _mapLegacyError(err, symbol) {
+    _mapTransportError(err, symbol) {
         if (err instanceof DataProviderError) return err;
 
         const message = String(err?.message || err || "");
@@ -257,14 +255,14 @@ class TwelveDataProvider extends DataProviderContract {
 
     /**
      * getStatus()
-     * Delegates to the singleton's getStatus() and augments with the
+     * Delegates to the transport instance's getStatus() and augments with the
      * contract-required `authorized` and `lastHeartbeat` fields.
      */
     getStatus() {
-        const base = typeof this._broker.getStatus === "function"
-            ? this._broker.getStatus()
+        const base = typeof this._transport.getStatus === "function"
+            ? this._transport.getStatus()
             : {};
-        const apiKey = this._apiKey || this._broker?.config?.apiKey;
+        const apiKey = this._apiKey || this._transport?.config?.apiKey;
         return {
             connected: !!base.connected,
             authorized: !!apiKey,
@@ -275,10 +273,10 @@ class TwelveDataProvider extends DataProviderContract {
 
     /**
      * cleanup()
-     * Delegates to the singleton's cleanup().
+     * Delegates to the transport instance's cleanup().
      */
     async cleanup() {
-        return this._broker.cleanup();
+        return this._transport.cleanup();
     }
 }
 

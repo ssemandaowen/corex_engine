@@ -3,9 +3,9 @@
 const { TwelveDataProvider } = require("../src/providers/TwelveDataProvider");
 const { DataProviderError } = require("../src/DataProviderContract");
 const { SymbolNormalizer } = require("corex-broker-contract");
-const legacyTwelveData = require("../src/legacy/twelvedata");
+const { TwelveDataTransport } = require("../src/providers/twelvedata/TwelveDataTransport");
 
-class MockBroker {
+class MockTransport {
     constructor() {
         this.config = { apiKey: "test" };
         this.connected = false;
@@ -20,12 +20,11 @@ class MockBroker {
 
     connect() {
         this.connectCalls += 1;
-        // The real legacy provider refuses to open its socket until a symbol exists.
+        // The transport requires at least one symbol before opening a socket.
         if (this.symbols.size > 0) this.connected = true;
     }
     subscribe(symbols) { this.subscribed.push(...symbols); }
-    // Mirror the legacy singleton: updateSymbols() is a set replacement that
-    // emits the add/remove deltas upstream and tracks the current set.
+    // Replaces the transport's tracked symbol set and emits add/remove deltas.
     updateSymbols(symbols) {
         const next = new Set(symbols);
         for (const s of next) if (!this.symbols.has(s)) this.subscribed.push(s);
@@ -35,8 +34,7 @@ class MockBroker {
     async fetchHistory({ symbol, interval, outputsize, signal }) {
         this.historyCalls.push({ symbol, interval, outputsize, signal });
         if (this.historyError) throw this.historyError;
-        // Mimic the legacy layer: bars are tagged with the symbol it was given
-        // (the provider form), which the adapter must translate back.
+        // Transport bars use provider-form symbols; the adapter returns canonical symbols.
         return [{ time: 1000, open: 100, high: 101, low: 99, close: 100.5, volume: 100, symbol }];
     }
     getStatus() { return { connected: this.connected, symbols: Array.from(this.symbols) }; }
@@ -74,23 +72,25 @@ const CASES = [
 ];
 
 describe("TwelveDataProvider", () => {
-    let mockBroker;
+    let mockTransport;
 
-    test("live WebSocket outages do not enable REST fallback polling", () => {
-        expect(legacyTwelveData.config.restFallbackEnabled).toBe(false);
-        legacyTwelveData._startRestPolling("test");
-        expect(legacyTwelveData.restPollTimer).toBeNull();
+    test("constructs separate REST and WebSocket clients for each provider connection", async () => {
+        const transport = new TwelveDataTransport({ apiKey: "test-key" });
+        expect(transport.restClient).toBeDefined();
+        expect(transport.websocketClient).toBeDefined();
+        expect(transport.restClient).not.toBe(transport.websocketClient);
+        await transport.cleanup();
     });
 
     beforeEach(() => {
-        mockBroker = new MockBroker();
+        mockTransport = new MockTransport();
     });
 
     describe("account-scoped construction", () => {
         test("creates an isolated transport instance for each provider", () => {
             const first = new TwelveDataProvider();
             const second = new TwelveDataProvider();
-            expect(first._broker).not.toBe(second._broker);
+            expect(first._transport).not.toBe(second._transport);
         });
 
         test("does not read provider credentials from process.env", () => {
@@ -108,7 +108,7 @@ describe("TwelveDataProvider", () => {
 
     describe("contract compliance", () => {
         test("implements all required DataProviderContract methods", () => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             expect(typeof provider.connect).toBe("function");
             expect(typeof provider.subscribe).toBe("function");
             expect(typeof provider.unsubscribe).toBe("function");
@@ -121,89 +121,89 @@ describe("TwelveDataProvider", () => {
 
     describe("provider symbol boundary", () => {
         test.each(CASES)("format: $input -> $outbound", ({ input, outbound }) => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             expect(provider.toProviderSymbol(input)).toBe(outbound);
         });
 
         test.each(CASES)("subscribe sends $outbound", async ({ input, outbound }) => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             await provider.subscribe([input]);
-            expect(mockBroker.subscribed).toContain(outbound);
+            expect(mockTransport.subscribed).toContain(outbound);
         });
 
         test.each(CASES)("fetchHistory sends $outbound and returns canonical $inbound", async ({ input, outbound, inbound }) => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             const bars = await provider.fetchHistory({ symbol: input, interval: "1m", outputsize: 50 });
 
-            expect(mockBroker.historyCalls[0].symbol).toBe(outbound);
+            expect(mockTransport.historyCalls[0].symbol).toBe(outbound);
             expect(bars[0].symbol).toBe(inbound);
         });
 
         test.each(CASES)("WS ticks normalize $outbound back to $inbound", ({ outbound, inbound }) => {
-            new TwelveDataProvider({ broker: mockBroker });
+            new TwelveDataProvider({ transport: mockTransport });
 
             const data = { symbol: outbound, price: "1.1000", timestamp: "1700000000" };
-            const tick = mockBroker._normalize(data);
+            const tick = mockTransport._normalize(data);
             expect(tick.symbol).toBe(inbound);
         });
 
         test("tags emitted ticks with the runtime provider source identity", () => {
-            new TwelveDataProvider({ broker: mockBroker, sourceId: "runtime-123" });
-            const tick = mockBroker._normalize({ symbol: "EUR/USD", price: "1.1" });
+            new TwelveDataProvider({ transport: mockTransport, sourceId: "runtime-123" });
+            const tick = mockTransport._normalize({ symbol: "EUR/USD", price: "1.1" });
             expect(tick.providerSourceId).toBe("runtime-123");
         });
 
         test.each(CASES)("fetchLatestPrice formats outbound and returns $inbound", async ({ input, outbound, inbound }) => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             const seen = [];
-            const original = mockBroker.fetchLatestPrice;
+            const original = mockTransport.fetchLatestPrice;
             // The wrapper installed by the provider delegates to the broker; capture
             // the formatted symbol by replacing the underlying implementation.
-            mockBroker.fetchLatestPrice = async (symbol) => {
+            mockTransport.fetchLatestPrice = async (symbol) => {
                 seen.push(symbol);
                 return original(symbol);
             };
 
-            const tick = await mockBroker.fetchLatestPrice.call(mockBroker, input);
+            const tick = await mockTransport.fetchLatestPrice.call(mockTransport, input);
             expect(seen[0]).toBe(input); // call site still passes canonical/UI form
             expect(tick.symbol).toBe(inbound || SymbolNormalizer.normalize(input).symbol);
             expect(typeof provider.toProviderSymbol).toBe("function");
         });
 
         test("subscribe tracks the provider set so unsubscribe removes only the requested symbol", async () => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
 
             await provider.subscribe(["AAPL", "EURUSD"]);
             await provider.unsubscribe(["EURUSD"]);
 
-            expect(Array.from(mockBroker.symbols)).toEqual(["AAPL"]);
-            expect(mockBroker.unsubscribed).toEqual(["EUR/USD"]);
+            expect(Array.from(mockTransport.symbols)).toEqual(["AAPL"]);
+            expect(mockTransport.unsubscribed).toEqual(["EUR/USD"]);
         });
 
-        test("first runtime subscription connects after an empty-registry boot attempt", async () => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+        test("defers connection until the first runtime symbol is registered", async () => {
+            const provider = new TwelveDataProvider({ transport: mockTransport });
 
             // Engine boot selects the provider before any Paper runtime exists.
             await provider.connect();
-            expect(mockBroker.connected).toBe(false);
-            expect(mockBroker.connectCalls).toBe(1);
+            expect(mockTransport.connected).toBe(false);
+            expect(mockTransport.connectCalls).toBe(0);
 
-            // The first runtime adds its symbol after the earlier empty-registry attempt.
+            // The first runtime adds its symbol, then starts the transport.
             await provider.subscribe(["EURUSD"]);
 
-            expect(mockBroker.symbols.has("EUR/USD")).toBe(true);
-            expect(mockBroker.connectCalls).toBe(2);
-            expect(mockBroker.connected).toBe(true);
+            expect(mockTransport.symbols.has("EUR/USD")).toBe(true);
+            expect(mockTransport.connectCalls).toBe(1);
+            expect(mockTransport.connected).toBe(true);
         });
 
         test("subscribe is additive across calls", async () => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
 
             await provider.subscribe(["EURUSD"]);
             await provider.subscribe(["GBPUSD"]);
 
-            expect(Array.from(mockBroker.symbols)).toEqual(["EUR/USD", "GBP/USD"]);
-            expect(mockBroker.subscribed).toEqual(["EUR/USD", "GBP/USD"]);
+            expect(Array.from(mockTransport.symbols)).toEqual(["EUR/USD", "GBP/USD"]);
+            expect(mockTransport.subscribed).toEqual(["EUR/USD", "GBP/USD"]);
         });
 
         test("SymbolNormalizer.fromProvider uses the same Twelve Data formatter", () => {
@@ -215,7 +215,7 @@ describe("TwelveDataProvider", () => {
 
     describe("cancellation", () => {
         test("passes AbortSignal to the HTTP transport boundary", async () => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             const controller = new AbortController();
             await provider.fetchHistory({
                 symbol: "EURUSD",
@@ -223,14 +223,14 @@ describe("TwelveDataProvider", () => {
                 outputsize: 20,
                 signal: controller.signal
             });
-            expect(mockBroker.historyCalls[0].signal).toBe(controller.signal);
+            expect(mockTransport.historyCalls[0].signal).toBe(controller.signal);
         });
     });
 
     describe("typed failures", () => {
         test("a mocked upstream rejection surfaces as SYMBOL_NOT_FOUND", async () => {
-            mockBroker.historyError = new Error("DATA_UNAVAILABLE: FAKE is not supported by the market data provider");
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            mockTransport.historyError = new Error("DATA_UNAVAILABLE: FAKE is not supported by the market data provider");
+            const provider = new TwelveDataProvider({ transport: mockTransport });
 
             await expect(
                 provider.fetchHistory({ symbol: "FAKE", interval: "1m", outputsize: 10 })
@@ -238,11 +238,11 @@ describe("TwelveDataProvider", () => {
         });
 
         test("missing key surfaces as PROVIDER_KEY_MISSING", async () => {
-            mockBroker.historyError = new DataProviderError("PROVIDER_KEY_MISSING", {
+            mockTransport.historyError = new DataProviderError("PROVIDER_KEY_MISSING", {
                 provider: "twelvedata",
-                message: "TwelveData API key is missing; historical fetch is unavailable."
+                message: "This TwelveData connection instance has no injected account API key; historical fetch is unavailable."
             });
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
 
             await expect(
                 provider.fetchHistory({ symbol: "EURUSD", interval: "1m", outputsize: 10 })
@@ -250,8 +250,8 @@ describe("TwelveDataProvider", () => {
         });
 
         test("genuine transport failures stay PROVIDER_UNAVAILABLE", async () => {
-            mockBroker.historyError = new Error("socket hang up");
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            mockTransport.historyError = new Error("socket hang up");
+            const provider = new TwelveDataProvider({ transport: mockTransport });
 
             await expect(
                 provider.fetchHistory({ symbol: "EURUSD", interval: "1m", outputsize: 10 })
@@ -259,17 +259,17 @@ describe("TwelveDataProvider", () => {
         });
 
         test("an empty symbol is rejected before reaching the provider", async () => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             await expect(
                 provider.fetchHistory({ symbol: "", interval: "1m", outputsize: 10 })
             ).rejects.toMatchObject({ code: "SYMBOL_NOT_FOUND" });
-            expect(mockBroker.historyCalls).toHaveLength(0);
+            expect(mockTransport.historyCalls).toHaveLength(0);
         });
     });
 
     describe("getCapabilities", () => {
         test("returns maxBars=5000 and supported intervals", () => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             const caps = provider.getCapabilities();
             expect(caps.maxBars).toBe(5000);
             expect(caps.streaming).toBe(true);
@@ -279,7 +279,7 @@ describe("TwelveDataProvider", () => {
 
     describe("getStatus", () => {
         test("returns connected + authorized + lastHeartbeat", () => {
-            const provider = new TwelveDataProvider({ broker: mockBroker });
+            const provider = new TwelveDataProvider({ transport: mockTransport });
             const status = provider.getStatus();
             expect(status.connected).toBe(false);
             expect(status.authorized).toBe(true);

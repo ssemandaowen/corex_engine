@@ -34,8 +34,18 @@ const log = logger.createModuleLogger("STRATEGY_COMPILER", {
     uiLevels: ["warn", "error"],
 });
 
-const REQUIRED_FIELDS   = ["symbols"];
 const METHOD_CANDIDATES = ["next", "onBar", "onTick", "_processData"];
+
+function getDeclaredSymbols(instance) {
+    const declared = Array.isArray(instance?.symbols) ? instance.symbols : [];
+    const symbols = declared
+        .map((symbol) => String(symbol == null ? "" : symbol).trim())
+        .filter(Boolean);
+    if (symbols.length) return symbols;
+
+    const legacySymbol = typeof instance?.symbol === "string" ? instance.symbol.trim() : "";
+    return legacySymbol ? [legacySymbol.toUpperCase()] : [];
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Internal: load a JS module from a string (no filesystem)
@@ -119,11 +129,8 @@ class StrategyCompiler {
             assertSafeInstance(tmp, StrategyClass);
 
             // Validate required fields
-            const symbols = Array.isArray(tmp.symbols) ? tmp.symbols :
-                (typeof tmp.symbol === "string" ? [tmp.symbol] : []);
-            if (symbols.length === 0) {
-                return { ok: false, error: "Strategy must define symbols" };
-            }
+            // Empty universes are valid for strategies that bind their symbol at runtime.
+            const symbols = getDeclaredSymbols(tmp);
 
             const hasMethod = METHOD_CANDIDATES.some(m => typeof tmp[m] === "function");
             if (!hasMethod) {
@@ -212,11 +219,11 @@ class StrategyCompiler {
                 log.warn(`[${id}] schema extraction failed during compile: ${schemaError}`);
             }
 
-            if (!Array.isArray(instance.symbols) || instance.symbols.length === 0) {
-                if (typeof instance.destroy === "function") instance.destroy();
-                this.stats.failedCompilations++;
-                return CompilationResult.failure("symbols must be a non-empty array");
-            }
+            // An empty declared universe is valid: SymbolBinder resolves the
+            // selected instrument at runtime for dynamic-registration strategies.
+            // Normalize legacy singular `symbol` declarations into the shared array.
+            const symbols = getDeclaredSymbols(instance);
+            instance.symbols = symbols;
 
             const hasMethod = METHOD_CANDIDATES.some(m => typeof instance[m] === "function");
             if (!hasMethod) {
@@ -248,7 +255,7 @@ class StrategyCompiler {
                 id,
                 className:  StrategyClass.name || id,
                 methods:    methods,
-                symbols:    instance.symbols,
+                symbols,
                 timeframe:  instance.timeframe,
                 schema,
                 schemaError,

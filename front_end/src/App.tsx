@@ -65,8 +65,6 @@ export default function App() {
     setToken,
     activeAccountMode,
     setActiveAccountMode,
-    realtimeMode,
-    setRealtimeMode,
     engineStatus,
     setEngineStatus
   } = useUiStore();
@@ -263,11 +261,6 @@ export default function App() {
             e.stopPropagation();
             setActiveAccountMode(activeAccountMode === 'PAPER' ? 'LIVE' : 'PAPER');
             break;
-          case 'R':
-            e.preventDefault();
-            e.stopPropagation();
-            setRealtimeMode(realtimeMode === 'WS' ? 'POLL' : 'WS');
-            break;
           default:
             break;
         }
@@ -279,12 +272,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
   }, [
     activeAccountMode,
-    realtimeMode,
     isTerminalVisible,
     setActiveTab,
     setIsTerminalVisible,
     setActiveAccountMode,
-    setRealtimeMode
   ]);
 
   // FIX (Owen, Jul 2026): the WebSocket used to be opened/closed inside
@@ -641,19 +632,14 @@ export default function App() {
               <span className="hidden sm:inline">{activeAccountMode}</span>
             </div>
 
-            {/* Realtime chip */}
-            <div 
-              className="px-1.5 sm:px-2 py-0.5 rounded text-[9px] font-sans font-bold uppercase tracking-wider border cursor-pointer select-none flex items-center gap-1 hover:opacity-90 active:scale-95 transition-all"
-              style={{
-                backgroundColor: realtimeMode === 'WS' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-                borderColor: realtimeMode === 'WS' ? 'var(--ui-positive)' : 'var(--ui-warning)',
-                color: realtimeMode === 'WS' ? 'var(--ui-positive)' : 'var(--ui-warning)'
-              }}
-              onClick={() => setRealtimeMode(realtimeMode === 'WS' ? 'POLL' : 'WS')}
-              title={`Stream Protocol (Current: ${realtimeMode})`}
+            {/* Realtime transport is fixed to the WebSocket event stream. */}
+            <div
+              className="px-1.5 sm:px-2 py-0.5 rounded text-[9px] font-sans font-bold uppercase tracking-wider border flex items-center gap-1"
+              style={{ backgroundColor: 'rgba(16, 185, 129, 0.12)', borderColor: 'var(--ui-positive)', color: 'var(--ui-positive)' }}
+              title="Realtime updates use the authenticated WebSocket event stream"
             >
-              {realtimeMode === 'WS' ? <Radio size={10} className="animate-pulse" /> : <RefreshCw size={10} />}
-              <span className="hidden sm:inline">{realtimeMode}</span>
+              <Radio size={10} className="animate-pulse" />
+              <span className="hidden sm:inline">WEBSOCKET</span>
             </div>
 
             {/* Engine status pulse */}
@@ -827,7 +813,7 @@ export default function App() {
                       className="w-full text-left p-2 rounded text-xs flex items-center gap-2 hover:bg-[var(--ui-border)] text-[var(--ui-text)] cursor-pointer"
                     >
                       <Settings size={13} style={{ color: 'var(--ui-accent)' }} />
-                      MT5/MetaAPI Settings
+                      System Settings
                     </button>
                     
                     <button

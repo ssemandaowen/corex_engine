@@ -1,6 +1,6 @@
 "use strict";
 
-jest.mock("@core/services/postgres", () => ({ query: jest.fn() }));
+jest.mock("@core/services/postgres", () => ({ query: jest.fn(), getPool: jest.fn(() => ({})) }));
 jest.mock("@core/services/pgStore", () => ({ get: jest.fn(), set: jest.fn() }));
 jest.mock("@core/services/historicalCache", () => ({ get: jest.fn(), set: jest.fn(), invalidate: jest.fn() }));
 
@@ -21,16 +21,40 @@ jest.mock("@core/services/connectorSettingsService", () => ({
 }));
 
 const mockGetDefaultForUser = jest.fn();
+const mockGetByAccountId = jest.fn();
+const mockArchiveAccount = jest.fn();
+const mockRestoreAccount = jest.fn();
+const mockRuntimeAll = jest.fn(() => []);
 jest.mock("../../packages/corex-gateway/src/account/TradingAccountRepository", () => ({
     TradingAccountRepository: jest.fn(() => ({
         getDefaultForUser: (userId, mode) => mockGetDefaultForUser(userId, mode),
+        getByAccountId: (accountId) => mockGetByAccountId(accountId),
+        archive: (accountId) => mockArchiveAccount(accountId),
+        restore: (accountId) => mockRestoreAccount(accountId),
     })),
+}));
+jest.mock("../core/runtime/RuntimeRegistry", () => ({
+    all: (...args) => mockRuntimeAll(...args),
 }));
 
 // Capture the convenience route handler by inspecting the exported router stack.
 const settingsController = require("../routes/settingsController");
 const convenienceRoute = settingsController.stack.find(
     (l) => l.route && l.route.path === "/connectors/:type" && l.route.methods.get
+);
+
+const accountConnectorRouter = settingsController.accountConnectorRouter;
+const accountConnectorPutRoute = accountConnectorRouter.stack.find(
+    (l) => l.route && l.route.path === "/:accountId/connectors/:type" && l.route.methods.put
+);
+const accountConnectorGetRoute = accountConnectorRouter.stack.find(
+    (l) => l.route && l.route.path === "/:accountId/connectors/:type" && l.route.methods.get
+);
+const accountArchiveRoute = accountConnectorRouter.stack.find(
+    (l) => l.route && l.route.path === "/:accountId/archive" && l.route.methods.patch
+);
+const accountRestoreRoute = accountConnectorRouter.stack.find(
+    (l) => l.route && l.route.path === "/:accountId/restore" && l.route.methods.patch
 );
 
 function makeReqRes({ query = {}, params = {}, user = { sub: "u1" } } = {}) {
@@ -119,5 +143,84 @@ describe("settingsController GET /connectors/:type convenience route", () => {
         const r = getResult();
         expect(r.status).toBe(404);
         expect(r.body.error).toBe("NO_DEFAULT_ACCOUNT");
+    });
+});
+
+describe("account-scoped connector ownership", () => {
+    beforeEach(() => {
+        mockGetByAccountId.mockReset();
+    });
+
+    test("rejects saving connector settings for another user's account", async () => {
+        mockGetByAccountId.mockResolvedValue({ accountId: "cx_pap_other", userId: "u2" });
+        const { req, res, getResult } = makeReqRes({
+            params: { accountId: "cx_pap_other", type: "metaapi" },
+            user: { sub: "u1" }
+        });
+        await accountConnectorPutRoute.route.stack[0].handle(req, res);
+        expect(getResult().status).toBe(404);
+        expect(getResult().body.error).toBe("ACCOUNT_NOT_FOUND");
+    });
+
+    test("rejects reading connector settings for another user's account", async () => {
+        mockGetByAccountId.mockResolvedValue({ accountId: "cx_pap_other", userId: "u2" });
+        const { req, res, getResult } = makeReqRes({
+            params: { accountId: "cx_pap_other", type: "metaapi" },
+            user: { sub: "u1" }
+        });
+        await accountConnectorGetRoute.route.stack[0].handle(req, res);
+        expect(getResult().status).toBe(404);
+        expect(getResult().body.error).toBe("ACCOUNT_NOT_FOUND");
+    });
+});
+
+describe("account archive runtime safety", () => {
+    beforeEach(() => {
+        mockGetByAccountId.mockReset();
+        mockArchiveAccount.mockReset();
+        mockRestoreAccount.mockReset();
+        mockRuntimeAll.mockReset();
+        mockRuntimeAll.mockReturnValue([]);
+    });
+
+    test("refuses to archive an account while it owns a non-terminal runtime", async () => {
+        mockGetByAccountId.mockResolvedValue({ accountId: "cx_pap_owned", userId: "u1" });
+        mockRuntimeAll.mockReturnValue([{
+            runtimeId: "runtime-1",
+            accountId: "cx_pap_owned",
+            actualState: "ACTIVE",
+        }]);
+        const { req, res, getResult } = makeReqRes({ params: { accountId: "cx_pap_owned" } });
+        await accountArchiveRoute.route.stack[0].handle(req, res);
+        expect(getResult().status).toBe(409);
+        expect(getResult().body.error).toBe("ACCOUNT_HAS_ACTIVE_RUNTIMES");
+        expect(getResult().body.runtimeIds).toEqual(["runtime-1"]);
+        expect(mockArchiveAccount).not.toHaveBeenCalled();
+    });
+
+    test("archives an owned account when no active runtime uses it", async () => {
+        mockGetByAccountId.mockResolvedValue({ accountId: "cx_pap_owned", userId: "u1" });
+        mockRuntimeAll.mockReturnValue([]);
+        mockArchiveAccount.mockResolvedValue({ ok: true, account: { accountId: "cx_pap_owned", status: "archived" } });
+        const { req, res, getResult } = makeReqRes({ params: { accountId: "cx_pap_owned" } });
+        await accountArchiveRoute.route.stack[0].handle(req, res);
+        expect(getResult().status).toBe(200);
+        expect(mockArchiveAccount).toHaveBeenCalledWith("cx_pap_owned");
+    });
+    test("restores only an account owned by the signed-in user", async () => {
+        mockGetByAccountId.mockResolvedValue({ accountId: "cx_pap_owned", userId: "u1" });
+        mockRestoreAccount.mockResolvedValue({ ok: true, account: { accountId: "cx_pap_owned", status: "active" } });
+        const { req, res, getResult } = makeReqRes({ params: { accountId: "cx_pap_owned" } });
+        await accountRestoreRoute.route.stack[0].handle(req, res);
+        expect(getResult().status).toBe(200);
+        expect(mockRestoreAccount).toHaveBeenCalledWith("cx_pap_owned");
+    });
+
+    test("does not restore an account owned by another user", async () => {
+        mockGetByAccountId.mockResolvedValue({ accountId: "cx_pap_other", userId: "u2" });
+        const { req, res, getResult } = makeReqRes({ params: { accountId: "cx_pap_other" } });
+        await accountRestoreRoute.route.stack[0].handle(req, res);
+        expect(getResult().status).toBe(404);
+        expect(mockRestoreAccount).not.toHaveBeenCalled();
     });
 });

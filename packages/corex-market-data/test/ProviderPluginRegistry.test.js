@@ -53,6 +53,54 @@ describe("ProviderPluginRegistry evidence gates", () => {
         expect(instance.getCapabilities().historical.supported).toBe(true);
     });
 
+    test("registers a manifest automatically for a new evidence-backed provider plugin", () => {
+        const fs = require("fs");
+        const os = require("os");
+        const path = require("path");
+        const sourceDir = path.join(__dirname, "..", "evidence");
+        const source = fs.readFileSync(path.join(sourceDir, "twelvedata.md"), "utf8");
+        const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), "corex-provider-manifest-"));
+        try {
+            for (const file of fs.readdirSync(sourceDir).filter((name) => name.endsWith(".md"))) {
+                fs.copyFileSync(path.join(sourceDir, file), path.join(evidenceDir, file));
+            }
+            fs.writeFileSync(path.join(evidenceDir, "futurefeed.md"), source.replaceAll("twelvedata", "futurefeed"), "utf8");
+            const evidenceCatalog = loadProviderEvidenceCatalog({ evidenceDir });
+            const dynamicRegistry = new ProviderPluginRegistry({ evidenceCatalog });
+            const value = descriptor({
+                id: "futurefeed",
+                credentialKeys: ["apiKey"],
+                capabilities: {
+                    historical: {
+                        supported: true, intervals: ["1m", "5m"], maxBars: 5000,
+                        pagination: "time-range", evidenceCapability: "candles / rest-range / bar-open-time",
+                        evidence: { state: "documented", recordRef: "evidence/futurefeed.md" }
+                    },
+                    realtime: { supported: false, transport: null },
+                    replay: { supported: false },
+                    priceComponents: ["mid"]
+                }
+            });
+            dynamicRegistry.register(value, () => provider());
+            const manifest = require("../src/ProviderManifest").getManifest("futurefeed");
+            expect(manifest).toMatchObject({
+                id: "futurefeed", axis: "data", credentialKeys: ["apiKey"],
+                capabilities: { maxBars: 5000, supportedIntervals: ["1m", "5m"], streaming: false },
+                verified: false
+            });
+        } finally {
+            fs.rmSync(evidenceDir, { recursive: true, force: true });
+        }
+    });
+
+    test("blocks account-connector registration for a can-trade provider without read-only scope", () => {
+        const value = descriptor({ sideEffectRisk: "can-trade" });
+        expect(() => registry.register(value, () => provider(), {
+            accountConnectorSchema: { axis: "data", config: {}, secrets: ["apiKey"], version: "1" }
+        })).toThrow(/requires a provider explicitly classified as none or read-only/);
+        expect(registry.has("twelvedata")).toBe(false);
+    });
+
     test("rejects supported capabilities with no evidence binding", () => {
         const value = descriptor();
         delete value.capabilities.historical.evidence;

@@ -44,4 +44,13 @@ describe("StrategyDataManager candle close contract", () => {
         expect(manager.ingestBar(bar)).toEqual({ time: 1, open: 10, high: 12, low: 9, close: 11, volume: 3 });
         expect(manager.getLatest("EURUSD")).toEqual({ time: 1, open: 10, high: 12, low: 9, close: 11, volume: 3 });
     });
+
+    test("exposes the forming candle as a detached snapshot", () => {
+        const manager = new StrategyDataManager({ symbols: ["EURUSD"], maxHistory: 10 });
+        manager.updateTick(frame({ symbol: "EURUSD", time: 1000, price: 10, volume: 2 }), 60000);
+        const active = manager.getActiveCandle("EURUSD");
+        expect(active).toEqual({ time: 0, open: 10, high: 10, low: 10, close: 10, volume: 2 });
+        active.close = 999;
+        expect(manager.getActiveCandle("EURUSD").close).toBe(10);
+    });
 });

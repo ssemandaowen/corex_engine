@@ -118,9 +118,14 @@ describe("Account model", () => {
         expect(errors.length).toBeGreaterThan(0);
     });
 
-    test("live account without brokerBinding fails", () => {
+    test("live account may be created before a broker connection is attached", () => {
         const errors = Account.validate({ userId: "u1", type: "live" });
-        expect(errors.length).toBeGreaterThan(0);
+        expect(errors).toEqual([]);
+    });
+
+    test("live account rejects an incomplete broker binding", () => {
+        const errors = Account.validate({ userId: "u1", type: "live", brokerBinding: { adapter: "metaapi" } });
+        expect(errors).toContain("brokerBinding.credentialRef is required");
     });
 
     test("invalid type fails", () => {

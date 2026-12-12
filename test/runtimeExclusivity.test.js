@@ -28,7 +28,7 @@ describe("Symbol-Level Runtime Exclusivity", () => {
         runtimeRegistry.clear();
     });
 
-    test("Scenario 1: Two different strategies, same symbol, same account/mode -> second rejected", async () => {
+    test("Scenario 1: Two different strategies, same symbol, same account/mode -> both allowed", async () => {
         const lifecycle = new RuntimeLifecycle();
         const strat1 = new StratA();
         const strat2 = new StratB();
@@ -53,7 +53,9 @@ describe("Symbol-Level Runtime Exclusivity", () => {
             runtimeId: "acc1::StratB::EURUSD::PAPER",
             strategyInstance: strat2,
             profile: { ...profile, strategyName: "StratB" }
-        })).rejects.toThrow(/Exclusivity Violation/);
+        })).resolves.toBe(true);
+
+        expect(runtimeRegistry.size).toBe(2);
     });
 
     test("Scenario 2: Same strategy, same symbol, different timeframes, same account/mode -> second rejected", async () => {

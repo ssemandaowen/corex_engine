@@ -2,7 +2,6 @@ import React, { useEffect, useState, useRef, useMemo } from 'react';
 import useDataStore from '../store/dataStore';
 import useUiStore from '../store/uiStore';
 import { useTerminalContext } from '../context/TerminalContext';
-import { runApi } from '../api/run';
 import {
   Trash2,
   ChevronLeft,
@@ -74,28 +73,35 @@ export default function HomeView() {
     }
   }, [sysStatus, setEngineStatus]);
 
-  // Fetch running instances (still REST until WS push is added server-side)
-  const fetchOpsTelemetry = async () => {
-    try {
-      const opsRes = await runApi.getOpsTelemetry();
-      if (opsRes.success) {
-        const p = opsRes.payload || {};
-        setOpsTelemetry({
-          runtimes: p.runtimes || [],
-          feed: { eventsPerSec: num(p.feed?.eventsPerSec), latencyMs: num(p.feed?.latencyMs) },
-          engine: { activeWorkerCount: num(p.engine?.activeWorkerCount), memoryUseMb: num(p.engine?.memoryUseMb) }
-        });
-      }
-    } catch (e) {
-      console.error('Failed to poll ops telemetry', e);
-    }
-  };
-
+  // Runtime and feed telemetry is pushed by the authenticated CoreX WebSocket.
   useEffect(() => {
-    fetchOpsTelemetry();
-    const interval = setInterval(fetchOpsTelemetry, 20000);
-    return () => clearInterval(interval);
-  }, []);
+    const engine = feedMetrics?.engine || {};
+    const broker = feedMetrics?.broker || {};
+    const uptimeMs = num(engine.uptimeMs);
+    const runtimes = (engine.strategies || []).map((entry: any) => {
+      const scopedName = String(entry.strategyName || '');
+      const strategyId = scopedName.includes('::') ? scopedName.split('::').slice(1).join('::') : scopedName;
+      return {
+        ...entry,
+        id: strategyId,
+        strategyId,
+        runtimeId: entry.id,
+        name: strategyId,
+        status: String(entry.status || '').toUpperCase() === 'ACTIVE' ? 'running' : 'stopped',
+      };
+    });
+    setOpsTelemetry({
+      runtimes,
+      feed: {
+        eventsPerSec: uptimeMs > 0 ? num(engine.totalTicks) / (uptimeMs / 1000) : 0,
+        latencyMs: num(broker.lastLatency),
+      },
+      engine: {
+        activeWorkerCount: sysStatus?.worker === 'CONNECTED' ? 1 : 0,
+        memoryUseMb: num(sysStatus?.resources?.ramUsedMb),
+      },
+    });
+  }, [feedMetrics, sysStatus]);
 
   // Auto-scroll terminal
   useEffect(() => {
@@ -351,15 +357,6 @@ export default function HomeView() {
             title="Recent Backtests → Analytics"
           >
             <BarChart3 size={12} />
-          </button>
-
-          <button
-            onClick={fetchOpsTelemetry}
-            className="p-1.5 rounded border transition-all cursor-pointer hover:border-[var(--ui-accent)]"
-            style={{ color: 'var(--ui-muted)', borderColor: 'var(--ui-border)' }}
-            title="Refresh Instances"
-          >
-            <RefreshCw size={12} />
           </button>
 
           <button

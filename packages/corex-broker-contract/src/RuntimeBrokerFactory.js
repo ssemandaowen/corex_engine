@@ -15,6 +15,14 @@ const DRIVER_REGISTRY = {
 class RuntimeBrokerFactory {
     constructor() {
         this._sessions = new Map();
+        this._executionFillHandler = null;
+    }
+
+    setExecutionFillHandler(handler) {
+        if (handler !== null && typeof handler !== "function") {
+            throw new TypeError("Execution fill handler must be a function or null.");
+        }
+        this._executionFillHandler = handler;
     }
 
     _getSessionKey(mode, opts = {}) {
@@ -63,6 +71,7 @@ class RuntimeBrokerFactory {
             broker = new CoreXPaperDriver({
                 runtimeId: opts.runtimeId,
                 symbol: assetSymbol,
+                onExecutionFill: opts.onExecutionFill || this._executionFillHandler,
                 userId: opts.userId || "system_fallback",
                 accountId: opts.accountId || opts.brokerConfig?.accountId || null,
                 initialCash: Number(opts.initialCash || PAPER_BROKER_DEFAULTS.INITIAL_CASH),
@@ -82,6 +91,7 @@ class RuntimeBrokerFactory {
             broker = new MetaApiDriver({
                 runtimeId: opts.runtimeId,
                 symbol: assetSymbol,
+                onExecutionFill: opts.onExecutionFill || this._executionFillHandler,
                 userId: opts.userId,
                 accountId: opts.accountId || opts.brokerConfig?.accountId || null,
                 connectorType: opts.connectorType || "metaapi",

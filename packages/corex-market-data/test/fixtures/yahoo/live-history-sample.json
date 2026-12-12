@@ -1,0 +1,21 @@
+{
+  "capturedAt": "2026-11-29T01:10:45.618Z",
+  "source": "Yahoo Finance public chart endpoint via yahoo-finance2; unauthenticated",
+  "accountType": "public unauthenticated access",
+  "requestShape": { "interval": "1d", "outputsize": 5, "symbols": ["AAPL", "BTCUSD", "EURUSD"] },
+  "redaction": "No credentials used; normalized OHLCV samples only; no raw response headers retained.",
+  "symbols": {
+    "AAPL": [
+      { "time": 1795617000000, "open": 353.4800109863281, "high": 356.75, "low": 345.1300048828125, "close": 355.5799865722656, "volume": 54285300 },
+      { "time": 1795789800000, "open": 358.2099914550781, "high": 359.5, "low": 355.6400146484375, "close": 358.5400085449219, "volume": 22683900 }
+    ],
+    "BTC/USD": [
+      { "time": 1795651200000, "open": 60378.19921875, "high": 61532.5546875, "low": 59879.4453125, "close": 60494.7109375, "volume": 21740250213 },
+      { "time": 1795737600000, "open": 60494.7109375, "high": 62104.90234375, "low": 58759.46875, "close": 59866.37109375, "volume": 32034442369 }
+    ],
+    "EUR/USD": [
+      { "time": 1795651200000, "open": 1.097044587135315, "high": 1.0990219116210938, "low": 1.0958184003829956, "close": 1.097008466720581, "volume": null },
+      { "time": 1795737600000, "open": 1.0969603061676025, "high": 1.098659634590149, "low": 1.0935295820236206, "close": 1.0972130298614502, "volume": null }
+    ]
+  }
+}

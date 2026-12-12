@@ -2,7 +2,7 @@
 
 const { ProviderPluginRegistry } = require("../src/ProviderPluginRegistry");
 const { loadProviderEvidenceCatalog } = require("../src/ProviderEvidenceCatalog");
-const { TwelveDataBroker } = require("../src/legacy/twelvedata");
+const { TwelveDataTransport } = require("../src/providers/twelvedata/TwelveDataTransport");
 const { bus, EVENTS } = require("@events/bus");
 const {
     TWELVEDATA_PLUGIN_DESCRIPTOR,
@@ -21,7 +21,7 @@ describe("Twelve Data v1 plugin adapter", () => {
     test("registry constructs the Twelve Data v1 adapter from injected connection options", async () => {
         const registry = new ProviderPluginRegistry({ evidenceCatalog: loadProviderEvidenceCatalog() });
         registerTwelveDataPlugin(registry);
-        const broker = {
+        const transport = {
             config: { apiKey: "connection-owned-key" },
             getStatus() { return { connected: false, symbols: [] }; },
             async connect() {},
@@ -30,7 +30,7 @@ describe("Twelve Data v1 plugin adapter", () => {
             async cleanup() {},
             _normalize(value) { return value; }
         };
-        const adapter = await registry.create("twelvedata", { broker });
+        const adapter = await registry.create("twelvedata", { transport });
         expect(adapter.getCapabilities()).toEqual({
             historical: { supported: true },
             realtime: { supported: true },
@@ -68,18 +68,20 @@ describe("Twelve Data v1 plugin adapter", () => {
             .toEqual(["connect", "subscribe", "unsubscribe", "history", "cleanup"]);
     });
 
-    test("cleans up its configuration-refresh listener", async () => {
+    test("owns REST and WebSocket resources without global config-refresh listeners", async () => {
         const before = bus.listenerCount(EVENTS.SYSTEM.CONFIG_REFRESH);
-        const broker = new TwelveDataBroker({ apiKey: "test-key" });
-        expect(bus.listenerCount(EVENTS.SYSTEM.CONFIG_REFRESH)).toBe(before + 1);
-        await broker.cleanup();
+        const transport = new TwelveDataTransport({ apiKey: "test-key" });
+        expect(transport.restClient).toBeDefined();
+        expect(transport.websocketClient).toBeDefined();
+        expect(bus.listenerCount(EVENTS.SYSTEM.CONFIG_REFRESH)).toBe(before);
+        await transport.cleanup();
         expect(bus.listenerCount(EVENTS.SYSTEM.CONFIG_REFRESH)).toBe(before);
     });
 
     test("uses the supplied AbortSignal in the actual Twelve Data HTTP request config", async () => {
-        const broker = new TwelveDataBroker({ apiKey: "test-key" });
-        broker.config.restBase = "https://api.twelvedata.com";
-        broker.httpClient.get = jest.fn().mockResolvedValue({
+        const transport = new TwelveDataTransport({ apiKey: "test-key" });
+        transport.config.restBase = "https://api.twelvedata.com";
+        transport.httpClient.get = jest.fn().mockResolvedValue({
             data: {
                 values: [{
                     datetime: "2026-11-28 10:00:00",
@@ -92,14 +94,14 @@ describe("Twelve Data v1 plugin adapter", () => {
             }
         });
         const controller = new AbortController();
-        await broker.fetchHistory({
+        await transport.fetchHistory({
             symbol: "EUR/USD",
             interval: "1m",
             outputsize: 1,
             signal: controller.signal
         });
-        expect(broker.httpClient.get.mock.calls[0][1].signal).toBe(controller.signal);
-        await broker.cleanup();
+        expect(transport.httpClient.get.mock.calls[0][1].signal).toBe(controller.signal);
+        await transport.cleanup();
     });
 
     test("passes cancellation signal through the v1 boundary", async () => {

@@ -11,6 +11,8 @@ const db = require("@core/services/postgres");
 const pgStore = require("@core/services/pgStore"); 
 const jobQueue = require("@core/services/jobQueue"); 
 const { MAX_BARS_LIMIT } = require("@data");
+const ConnectionRuntimeResolver = require("../services/connectionRuntimeResolver");
+const { resolveBacktestProviderSelection, resolveJobAnnualization } = require("../adapters/backtest/backtestSelection");
 const { bus, EVENTS } = require("@events/bus"); 
 const { BACKTEST, TIME } = require("@config/constants"); 
 const { toScopedId, fromScopedId, sanitizeEntityId, safeFilename } = require("@core/services/userScope");
@@ -726,7 +728,8 @@ router.post("/:id", upload.single("dataset"), async (req, res) => {
         const takeProfitPct = clampPct(readNumber(req.body.takeProfitPct, 0));
         const trailingStopLossPct = clampPct(readNumber(req.body.trailingStopLossPct, 0));
 
-        const includeTrades = String(req.body?.includeTrades || "true") === "true";
+        // Preserve an explicit false from the UI; logical OR would silently turn it back on.
+        const includeTrades = String(req.body?.includeTrades ?? "true").toLowerCase() === "true";
         const rangeMode = String(req.body?.rangeMode || "points").toLowerCase();
 
         const rangePoints = readNumber(req.body?.rangePoints ?? req.body?.outputsize, null);
@@ -787,6 +790,56 @@ router.post("/:id", upload.single("dataset"), async (req, res) => {
             });
         }
 
+        // D2: online jobs must carry an account-owned data-connection pin,
+        // resolved server-side and frozen before enqueue. There is no
+        // process-wide provider fallback.
+        let providerPin = null;
+        const requestedAccountId = String(req.body?.accountId || "").trim();
+        const requestedConnectionId = String(req.body?.dataConnectionId || "").trim();
+        if (dataSourceType === "ONLINE_API") {
+            if (!requestedConnectionId) {
+                return res.status(400).json({
+                    success: false,
+                    error: "DATA_CONNECTION_REQUIRED",
+                    message: "Select an account-owned data connection for online backtests."
+                });
+            }
+            try {
+                providerPin = await resolveBacktestProviderSelection({
+                    db,
+                    resolver: new ConnectionRuntimeResolver(),
+                    userId,
+                    accountId: requestedAccountId || undefined,
+                    connectionId: requestedConnectionId
+                });
+            } catch (error) {
+                const status = error.code === "TRADING_ACCOUNT_NOT_FOUND_OR_NOT_OWNED" ? 404 : 400;
+                return res.status(status).json({
+                    success: false,
+                    error: error.code || "PROVIDER_SELECTION_FAILED",
+                    message: error.message
+                });
+            }
+        } else if (requestedAccountId || requestedConnectionId) {
+            return res.status(400).json({ success: false, error: "PROVIDER_SELECTION_ONLINE_ONLY" });
+        }
+
+        // D1: validate the market calendar before enqueue so an unsupported
+        // symbol fails at the API boundary instead of inside the worker.
+        try {
+            resolveJobAnnualization({
+                symbol,
+                timeframe: interval || "1m",
+                requestedCalendar: req.body?.marketCalendar
+            });
+        } catch (error) {
+            return res.status(400).json({
+                success: false,
+                error: error.code || "MARKET_CALENDAR_REQUIRED",
+                message: error.message
+            });
+        }
+
         let resolvedFile = null;
         if (selectedUpload) {
             const symbolPath = selectedUpload.symbolPath ? String(selectedUpload.symbolPath) : "";
@@ -810,26 +863,35 @@ router.post("/:id", upload.single("dataset"), async (req, res) => {
             }
         }
 
-        // Package options for the BacktestManager configuration resolver
+        // Package options for the single backtest composition root. The queue
+        // carries dataset/provider identity only; physical file paths never
+        // leave the engine boundary.
         const options = {
             runtimeId,
             userId,
             dataMode: dataSourceType === "OFFLINE_CSV" ? "offline" : "online",
-            file: resolvedFile,
+            ...(providerPin ? { providerPin, accountId: providerPin.accountId } : {}),
             symbol,
             interval: interval, // Aligned with internal engine expectations
             initialCapital,
             includeTrades,
             rangeMode,
             rangePoints: rangePoints || 1000,
+            ...(rangeMode === "dates"
+                ? {
+                    rangeStart: new Date(rangeStartRaw).toISOString(),
+                    rangeEnd: new Date(rangeEndRaw).toISOString()
+                }
+                : {}),
+            marketCalendar: String(req.body?.marketCalendar || "").trim() || undefined,
             stopLossPct,
             takeProfitPct,
             trailingStopLossPct,
-            // ── Realism config (passed through to BacktestBroker) ────────────
+            // ── Realism config (passed through to the execution driver) ──────
             commissionPct:  Number(req.body.commissionPct  ?? 0) || 0,
             slippageBps:    Number(req.body.slippageBps    ?? 0) || 0,
             spread:         Number(req.body.spread         ?? 0) || 0,
-            // ── Execution quota (passed to _runSimulation) ───────────────────
+            // ── Execution quota (enforced by the package simulation runner) ──
             barBudgetMs:     Number(req.body.barBudgetMs     ?? 100) || 100,
             barBudgetStrikes: Number(req.body.barBudgetStrikes ?? 5)  || 5,
             batchSize:       Number(req.body.batchSize       ?? 500) || 500,
@@ -837,6 +899,16 @@ router.post("/:id", upload.single("dataset"), async (req, res) => {
             // Absent/false keeps the bind-and-reject default.
             allowOutsideUniverse: String(req.body?.allowOutsideUniverse ?? "").toLowerCase() === "true",
         };
+
+        const datasetRef = selectedUpload
+            ? {
+                id: selectedUpload.id,
+                digest: selectedUpload.digest,
+                barsCount: selectedUpload.barsCount == null ? null : Number(selectedUpload.barsCount),
+                symbol: selectedUpload.symbol || symbol,
+                source: selectedUpload.source || null
+            }
+            : null;
         
         let params = req.body.params;
         if (typeof params === "string") {
@@ -855,6 +927,7 @@ router.post("/:id", upload.single("dataset"), async (req, res) => {
                 clientJobId: publicJobId,
                 strategyId: scopedStrategyId,
                 params: params && typeof params === "object" ? params : null,
+                datasetRef,
                 options
             },
             maxAttempts: 2

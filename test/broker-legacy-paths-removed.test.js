@@ -14,11 +14,20 @@ const REMOVED_PATHS = [
     "broker/backtest/BacktestFeed.js",
     "broker/backtest/SignalGenerationEngine.js",
     "broker/twelvedata.js",
+    "packages/corex-market-data/src/legacy/twelvedata.js",
     "broker/liveStore.js",
     "broker/paperStore.js",
     "engine/services/mt5Bridge.js",
     "engine/core/runtime/RuntimeBrokerFactory.js",
-    "engine/core/runtime/MarketFeed.js"
+    "engine/core/runtime/MarketFeed.js",
+    "engine/routes/mt5Controller.js",
+    "engine/routes/bridgeController.js",
+    "engine/services/liveOrderDispatcher.js",
+    "packages/corex-broker-contract/src/mt5Bridge.js",
+    "packages/corex-broker-contract/src/connectors/MT5MQL5Connector.js",
+    "packages/corex-broker-contract/test/mt5Bridge.test.js",
+    "packages/corex-broker-contract/test/mt5Connector.test.js",
+    "front_end/src/components/run/LiveBridgeSubTab.tsx"
 ];
 
 describe("legacy broker forwarding paths", () => {

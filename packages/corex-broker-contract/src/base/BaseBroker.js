@@ -157,6 +157,7 @@ class BaseBroker extends EventEmitter {
             ...account,
             mode: this.mode,
             runtimeId: this.runtimeId,
+            accountId: this.accountId,
             positions,
             openCount: posSnap.openCount ?? positions.length,
             totalUnrealized: posSnap.totalUnrealized ?? 0,

@@ -104,8 +104,12 @@ class DataCuller {
      * Returns null if no cycle has completed yet.
      */
     getStatus() {
+        const config = this._getConfig();
         return {
+            enabled:      config.enabled,
+            initialized:  this._initialized,
             running:      this._running,
+            intervalMs:   config.intervalMs,
             lastRunAt:    this._lastRunAt,
             lastResult:   this._lastResult
         };
@@ -119,7 +123,7 @@ class DataCuller {
 
         this._running = true;
         const startedAt = Date.now();
-        log.info("Starting maintenance cycle...");
+        log.debug("Starting maintenance cycle...");
 
         // Run all three subsystems in parallel.
         // Each returns a result object — errors are captured per-subsystem,
@@ -162,7 +166,7 @@ class DataCuller {
         this._running    = false;
 
         if (ok) {
-            log.info(
+            log.debug(
                 `Cull complete — removed ${uploads.deleted ?? 0} file(s) from uploads.`,
                 { durationMs }
             );

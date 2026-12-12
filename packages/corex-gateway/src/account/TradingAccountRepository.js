@@ -21,28 +21,38 @@ class TradingAccountRepository {
         }
 
         const limit = type === "live" ? this._limits.live : this._limits.paper;
-        const count = await this._countByUserAndType(userId, type);
-        if (count >= limit) {
-            return {
-                ok: false,
-                error: `Account limit reached: max ${limit} ${type} accounts per user`,
-                reasonCode: "ACCOUNT_LIMIT_EXCEEDED",
-            };
-        }
-
-        const isDefault = (await this._countByUserAndType(userId, type)) === 0;
         const accountId = generateAccountId(type);
         const status = "active";
-
         const sql = `
             INSERT INTO trading_accounts (account_id, user_id, type, label, broker_binding, is_default, status, created_at, updated_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
             RETURNING account_id, user_id, type, label, broker_binding, is_default, status, created_at, updated_at
         `;
         const brokerBindingJson = brokerBinding ? JSON.stringify(brokerBinding) : null;
-        const { rows } = await this._pool.query(sql, [accountId, userId, type, label || null, brokerBindingJson, isDefault, status]);
-
-        return { ok: true, account: _rowToAccount(rows[0]) };
+        const client = await this._pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`trading-account:${userId}:${type}`]);
+            const count = await this._countByUserAndType(userId, type, client);
+            if (count >= limit) {
+                await client.query("ROLLBACK");
+                return {
+                    ok: false,
+                    error: `Account limit reached: max ${limit} ${type} accounts per user`,
+                    reasonCode: "ACCOUNT_LIMIT_EXCEEDED",
+                };
+            }
+            const { rows } = await client.query(sql, [
+                accountId, userId, type, label || null, brokerBindingJson, count === 0, status
+            ]);
+            await client.query("COMMIT");
+            return { ok: true, account: _rowToAccount(rows[0]) };
+        } catch (err) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw err;
+        } finally {
+            client.release();
+        }
     }
 
     async listByUser(userId) {
@@ -52,7 +62,7 @@ class TradingAccountRepository {
             WHERE user_id = $1
             ORDER BY created_at DESC
         `;
-        const { rows } = await this._pool.query(sql, userId);
+        const { rows } = await this._pool.query(sql, [userId]);
         return rows.map(_rowToAccount);
     }
 
@@ -87,6 +97,9 @@ class TradingAccountRepository {
         if (!target || target.userId !== userId) {
             return { ok: false, error: "Account not found", reasonCode: "NOT_FOUND" };
         }
+        if (target.status !== "active") {
+            return { ok: false, error: "Archived accounts cannot be set as default", reasonCode: "ACCOUNT_ARCHIVED" };
+        }
 
         await this._pool.query(
             `UPDATE trading_accounts SET is_default = false, updated_at = NOW() WHERE user_id = $1 AND type = $2`,
@@ -101,25 +114,124 @@ class TradingAccountRepository {
     }
 
     async archive(accountId) {
-        const sql = `
-            UPDATE trading_accounts
-            SET status = 'archived', updated_at = NOW()
-            WHERE account_id = $1
-            RETURNING account_id, user_id, type, label, broker_binding, is_default, status, created_at, updated_at
-        `;
-        const { rows } = await this._pool.query(sql, [accountId]);
-        if (rows.length === 0) return { ok: false, error: "Account not found", reasonCode: "NOT_FOUND" };
-        return { ok: true, account: _rowToAccount(rows[0]) };
+        const client = await this._pool.connect();
+        try {
+            await client.query("BEGIN");
+            const current = await client.query(
+                `SELECT account_id, user_id, type, is_default FROM trading_accounts
+                 WHERE account_id = $1 FOR UPDATE`,
+                [accountId]
+            );
+            if (!current.rows.length) {
+                await client.query("ROLLBACK");
+                return { ok: false, error: "Account not found", reasonCode: "NOT_FOUND" };
+            }
+            const previous = current.rows[0];
+            const { rows } = await client.query(
+                `UPDATE trading_accounts
+                 SET status = 'archived', is_default = false, updated_at = NOW()
+                 WHERE account_id = $1
+                 RETURNING account_id, user_id, type, label, broker_binding, is_default, status, created_at, updated_at`,
+                [accountId]
+            );
+            const archived = rows[0];
+            if (previous.is_default) {
+                const next = await client.query(
+                    `SELECT account_id FROM trading_accounts
+                     WHERE user_id = $1 AND type = $2 AND status = 'active'
+                     ORDER BY created_at ASC, account_id ASC LIMIT 1`,
+                    [archived.user_id, archived.type]
+                );
+                if (next.rows[0]) {
+                    await client.query(
+                        "UPDATE trading_accounts SET is_default = true, updated_at = NOW() WHERE account_id = $1",
+                        [next.rows[0].account_id]
+                    );
+                }
+            }
+            await client.query("COMMIT");
+            return { ok: true, account: _rowToAccount(archived) };
+        } catch (err) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw err;
+        } finally {
+            client.release();
+        }
+    }
+
+    async restore(accountId) {
+        const client = await this._pool.connect();
+        try {
+            await client.query("BEGIN");
+            const initial = await client.query(
+                `SELECT account_id, user_id, type, status FROM trading_accounts WHERE account_id = $1`,
+                [accountId]
+            );
+            if (!initial.rows.length) {
+                await client.query("ROLLBACK");
+                return { ok: false, error: "Account not found", reasonCode: "NOT_FOUND" };
+            }
+            const identity = initial.rows[0];
+            await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`trading-account:${identity.user_id}:${identity.type}`]);
+            const current = await client.query(
+                `SELECT account_id, user_id, type, status FROM trading_accounts WHERE account_id = $1 FOR UPDATE`,
+                [accountId]
+            );
+            if (!current.rows.length) {
+                await client.query("ROLLBACK");
+                return { ok: false, error: "Account not found", reasonCode: "NOT_FOUND" };
+            }
+            const previous = current.rows[0];
+            if (previous.status === "active") {
+                const existing = await client.query(
+                    `SELECT account_id, user_id, type, label, broker_binding, is_default, status, created_at, updated_at FROM trading_accounts WHERE account_id = $1`,
+                    [accountId]
+                );
+                await client.query("COMMIT");
+                return { ok: true, account: _rowToAccount(existing.rows[0]), unchanged: true };
+            }
+            const count = await this._countByUserAndType(previous.user_id, previous.type, client);
+            const limit = previous.type === "live" ? this._limits.live : this._limits.paper;
+            if (count >= limit) {
+                await client.query("ROLLBACK");
+                return { ok: false, error: `Account limit reached: max ${limit} ${previous.type} accounts per user`, reasonCode: "ACCOUNT_LIMIT_EXCEEDED" };
+            }
+            const { rows } = await client.query(
+                `UPDATE trading_accounts SET status = 'active', updated_at = NOW() WHERE account_id = $1
+                 RETURNING account_id, user_id, type, label, broker_binding, is_default, status, created_at, updated_at`,
+                [accountId]
+            );
+            let restored = rows[0];
+            const defaultAccount = await client.query(
+                `SELECT account_id FROM trading_accounts WHERE user_id = $1 AND type = $2 AND status = 'active' AND is_default = true LIMIT 1`,
+                [restored.user_id, restored.type]
+            );
+            if (!defaultAccount.rows.length) {
+                const promoted = await client.query(
+                    `UPDATE trading_accounts SET is_default = true, updated_at = NOW() WHERE account_id = $1
+                     RETURNING account_id, user_id, type, label, broker_binding, is_default, status, created_at, updated_at`,
+                    [accountId]
+                );
+                restored = promoted.rows[0];
+            }
+            await client.query("COMMIT");
+            return { ok: true, account: _rowToAccount(restored) };
+        } catch (err) {
+            await client.query("ROLLBACK").catch(() => {});
+            throw err;
+        } finally {
+            client.release();
+        }
     }
 
     async countByType(userId, type) {
         return this._countByUserAndType(userId, type);
     }
 
-    async _countByUserAndType(userId, type) {
+    async _countByUserAndType(userId, type, executor = this._pool) {
         const sql = `SELECT COUNT(*)::int AS n FROM trading_accounts WHERE user_id = $1 AND type = $2 AND status = 'active'`;
-        const { rows } = await this._pool.query(sql, [userId, type]);
-        return rows[0]?.n || 0;
+        const { rows } = await executor.query(sql, [userId, type]);
+        return Number(rows[0]?.n || 0);
     }
 
     async close() {

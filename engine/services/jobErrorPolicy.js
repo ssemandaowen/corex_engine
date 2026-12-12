@@ -23,6 +23,28 @@ const NON_RETRYABLE_CODES = new Set([
     "STRATEGY_NOT_FOUND",
     "COMPILE_FAILED",
     "STRATEGY_COMPILE_FAILED",
+    // D1: strict market-calendar resolution.
+    "MARKET_CALENDAR_REQUIRED",
+    "CONTRACT_CALENDAR_REQUIRED",
+    "CONTRACT_TIMEFRAME_INVALID",
+    // D2: account-owned provider pinning. A revoked/deleted/mismatched
+    // connection fails identically on every attempt, so it is terminal.
+    "AUTHENTICATED_USER_REQUIRED",
+    "DATA_CONNECTION_REQUIRED",
+    "TRADING_ACCOUNT_REQUIRED",
+    "TRADING_ACCOUNT_NOT_FOUND_OR_NOT_OWNED",
+    "PAPER_ACCOUNT_REQUIRED",
+    "CONNECTION_NOT_FOUND",
+    "CONNECTION_NOT_ACTIVE",
+    "CONNECTION_ID_REQUIRED",
+    "CONNECTION_ACCOUNT_MISMATCH",
+    "CONNECTION_SETTINGS_VERSION_UNAVAILABLE",
+    "CONNECTION_SETTINGS_VERSION_MISMATCH",
+    "CONNECTION_PIN_REQUIRED",
+    "CONNECTION_PIN_INVALID",
+    "CONNECTION_PIN_MISMATCH",
+    "PROVIDER_PIN_REQUIRED",
+    "PROVIDER_PIN_INVALID",
 ]);
 
 // Historical upload failures: these never become retryable.

@@ -13,9 +13,6 @@ jest.mock("@core/services/secretsVault", () => {
     const DEFAULT_SECRET_PATHS = [
         "ui.integrations.marketData.twelveDataApiKey",
         "ui.integrations.metaApi.token",
-        "ui.integrations.mt5Bridge.bridgeToken",
-        "ui.integrations.mt5Bridge.httpToken",
-        "ui.integrations.mt5Bridge.http_token"
     ];
     function _getAtPath(obj, dotPath) {
         if (!obj || typeof obj !== "object") return undefined;
@@ -64,20 +61,21 @@ jest.mock("corex-accounts", () => {
         }
         async getConnection(accountId, connectorType) {
             const { rows } = await this._pool.query(
-                `SELECT credentials FROM connections WHERE account_id = $1 AND connector_type = $2 AND status = 'active' LIMIT 1`,
+                `SELECT connection_id, credentials, config_json, settings_version FROM connections WHERE account_id = $1 AND connector_type = $2 AND status = 'active' LIMIT 1`,
                 [accountId, connectorType]
             );
             if (!rows?.[0]) return null;
             const creds = typeof rows[0].credentials === "string" ? JSON.parse(rows[0].credentials) : rows[0].credentials;
             let secrets = {};
             try { secrets = creds && typeof creds === "object" ? this._decryptSecrets(creds) : {}; } catch (e) {}
-            return { config: {}, secrets };
+            const config = typeof rows[0].config_json === "string" ? JSON.parse(rows[0].config_json) : (rows[0].config_json || {});
+            return { connectionId: rows[0].connection_id, settingsVersion: rows[0].settings_version || 1, config, secrets };
         }
-        async saveConnection(accountId, connectorType, credentials) {
+        async saveConnection(accountId, connectorType, config, credentials) {
             const encrypted = this._encryptSecrets(credentials);
-            const sql = `INSERT INTO connections (connection_id, account_id, connector_type, credentials) VALUES ($1, $2, $3, $4) ON CONFLICT (account_id, connector_type) DO UPDATE SET credentials = EXCLUDED.credentials, status = 'active' RETURNING connection_id`;
+            const sql = `INSERT INTO connections (connection_id, account_id, connector_type, credentials, config_json, settings_version) VALUES ($1, $2, $3, $4, $5, 1) ON CONFLICT (account_id, connector_type) DO UPDATE SET credentials = connections.credentials || EXCLUDED.credentials, config_json = EXCLUDED.config_json, settings_version = connections.settings_version + 1, status = 'active' RETURNING connection_id, settings_version`;
             const connectionId = require("crypto").randomUUID();
-            await this._pool.query(sql, [connectionId, accountId, connectorType, JSON.stringify(encrypted)]);
+            await this._pool.query(sql, [connectionId, accountId, connectorType, JSON.stringify(encrypted), JSON.stringify(config)]);
         }
         _encryptSecrets(secrets = {}) {
             const out = {};
@@ -98,18 +96,23 @@ jest.mock("corex-accounts", () => {
             return out;
         }
     }
+    const schemas = {
+        twelvedata: { axis: "data", config: {}, secrets: ["apiKey"] },
+        yahoo: { axis: "data", config: {}, secrets: [] },
+        file: { axis: "data", config: {}, secrets: [] },
+        paper: { axis: "execution", config: {}, secrets: [] },
+        metaapi: {
+            axis: "execution",
+            config: { accountId: { type: "string", required: true }, region: { type: "string", default: "mt4-us-01" } },
+            secrets: ["token"]
+        }
+    };
     return {
         connectionsService: new ConnectionsService({ pool: { query: mockQuery } }),
-        CONNECTOR_SCHEMAS: {
-            twelvedata: {
-                config: { wsEnabled: { type: "boolean", default: true }, restFallback: { type: "boolean", default: true }, rateLimit: { type: "number", default: 8 } },
-                secrets: ["apiKey"]
-            },
-            metaapi: {
-                config: { accountId: { type: "string", required: true }, region: { type: "string", default: "mt4-us-01" } },
-                secrets: ["token"]
-            }
-        }
+        CONNECTOR_SCHEMAS: schemas,
+        registerConnectorSchema: jest.fn(),
+        getConnectorSchema: (type) => schemas[type] || null,
+        listConnectorSchemas: () => Object.entries(schemas).map(([connectorType, schema]) => ({ connectorType, ...schema }))
     };
 });
 
@@ -123,7 +126,7 @@ describe("connectorSettingsService (accountId-based)", () => {
     test("saveConnectorConfig takes accountId directly", async () => {
         const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
         mockQuery.mockResolvedValueOnce({ rows: [{ connection_id: "conn1" }] });
-        await connectorSettingsService.saveConnectorConfig(accId, "metaapi", {}, { token: "tok" });
+        await connectorSettingsService.saveConnectorConfig(accId, "metaapi", { accountId: "ma-account" }, { token: "tok" });
         const params = mockQuery.mock.calls[0][1];
         expect(params[1]).toBe(accId);
         expect(params[2]).toBe("metaapi");
@@ -146,8 +149,8 @@ describe("connectorSettingsService (accountId-based)", () => {
         mockQuery.mockResolvedValueOnce({ rows: [{ connection_id: "conn2" }] });
         mockQuery.mockResolvedValueOnce({ rows: [{ credentials: { token: "secretA" } }] });
         mockQuery.mockResolvedValueOnce({ rows: [{ credentials: { token: "secretB" } }] });
-        await connectorSettingsService.saveConnectorConfig(accA, "metaapi", {}, { token: "secretA" });
-        await connectorSettingsService.saveConnectorConfig(accB, "metaapi", {}, { token: "secretB" });
+        await connectorSettingsService.saveConnectorConfig(accA, "metaapi", { accountId: "ma-account-a" }, { token: "secretA" });
+        await connectorSettingsService.saveConnectorConfig(accB, "metaapi", { accountId: "ma-account-b" }, { token: "secretB" });
         const connA = await connectorSettingsService.getConnectorConfig(accA, "metaapi");
         const connB = await connectorSettingsService.getConnectorConfig(accB, "metaapi");
         expect(connA.secrets.token).toBe("secretA");
@@ -164,10 +167,12 @@ describe("connectorSettingsService (accountId-based)", () => {
         expect(connectorSettingsService.getSchema("twelvedata")).toBeDefined();
     });
 
-    test("listForUser returns only twelvedata and metaapi", () => {
+    test("listForUser exposes the registered data and execution connector catalogue", () => {
         const list = connectorSettingsService.listForUser();
         const types = list.map(l => l.connectorType);
-        expect(types).toEqual(["twelvedata", "metaapi"]);
+        expect(types).toEqual(["twelvedata", "yahoo", "file", "paper", "metaapi"]);
+        expect(list.find((item) => item.connectorType === "yahoo").schema.axis).toBe("data");
+        expect(list.find((item) => item.connectorType === "metaapi").schema.axis).toBe("execution");
     });
 
     test("getPublicConfig returns hasSecrets=true and masked token for metaapi with secret saved", async () => {
@@ -200,6 +205,27 @@ describe("connectorSettingsService (accountId-based)", () => {
         expect(result.hasSecrets).toBe(false);
         expect(result.maskedKeys).toEqual({});
         expect(result.config).toEqual({});
+    });
+
+    test("getPublicConfig returns saved non-secret config and connection version without exposing credentials", async () => {
+        const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
+        mockQuery.mockResolvedValueOnce({
+            rows: [{
+                connection_id: "conn-123",
+                settings_version: 7,
+                config_json: { accountId: "ma-account", region: "mt4-us-01" },
+                credentials: {}
+            }]
+        });
+        const result = await connectorSettingsService.getPublicConfig(accId, "metaapi");
+        expect(result).toEqual({
+            hasSecrets: false,
+            maskedKeys: {},
+            config: { accountId: "ma-account", region: "mt4-us-01" },
+            connectionId: "conn-123",
+            settingsVersion: 7
+        });
+        expect(JSON.stringify(result)).not.toContain("credentials");
     });
 
     test("getPublicConfig uses the connector's specific secret schema, not DEFAULT_SECRET_PATHS", async () => {

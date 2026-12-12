@@ -158,12 +158,12 @@ describe("ProviderManifest", () => {
             expect(m.verified).toBe(true);
         });
 
-        test("file manifest is data-axis, streaming, infinite maxBars", () => {
+        test("file manifest is data-axis, replay-only, infinite maxBars", () => {
             const m = ProviderManifest.getManifest("file");
             expect(m.id).toBe("file");
             expect(m.axis).toBe("data");
             expect(m.capabilities.maxBars).toBe(Infinity);
-            expect(m.capabilities.streaming).toBe(true);
+            expect(m.capabilities.streaming).toBe(false);
             expect(m.verified).toBe(true);
         });
 

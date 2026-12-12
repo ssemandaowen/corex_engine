@@ -5,6 +5,8 @@ class PlotBuffer {
         this.maxSeriesCount = maxSeriesCount;
         this.maxPointsPerSeries = maxPointsPerSeries;
         this.maxMarks = maxMarks;
+        this.onChange = null;
+        this._notifyScheduled = false;
 
         this.seriesMap = new Map();
         this._lastName = null;
@@ -57,6 +59,7 @@ class PlotBuffer {
             series.size++;
         }
         series.totalWritten++;
+        this._notifyChange();
     }
 
     mark(name, message, time = Date.now()) {
@@ -71,6 +74,17 @@ class PlotBuffer {
             this.marksSize++;
         }
         this.marksTotalWritten++;
+        this._notifyChange();
+    }
+
+    _notifyChange() {
+        if (typeof this.onChange !== "function" || this._notifyScheduled) return;
+        this._notifyScheduled = true;
+        queueMicrotask(() => {
+            this._notifyScheduled = false;
+            if (typeof this.onChange !== "function") return;
+            try { this.onChange(); } catch { /* plotting must never break strategy execution */ }
+        });
     }
 
     getPlotDelta() {

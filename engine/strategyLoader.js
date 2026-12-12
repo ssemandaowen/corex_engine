@@ -27,6 +27,8 @@ const { validateStrategyCode } = require('@utils/security');
 const stateManager    = require('@utils/stateController');
 const { verifyStrategyFile } = require('@core/services/hashVerifier');
 const db              = require('@core/services/postgres');
+const RuntimeDesiredStateRepository = require('@core/services/runtimeDesiredStateRepository');
+const runtimeDesiredStateRepository = new RuntimeDesiredStateRepository({ db });
 const { StrategyCompiler } = require('@core/services/strategyCompiler');
 const { ComponentLifecycle, STATES } = require('@core/core/lifecycle/ComponentLifecycle');
 const { assertSafeInstance }           = require('corex-strategy-engine');
@@ -356,24 +358,76 @@ async function _restoreDesiredRuntimeStates() {
         await _reconcileOrphanedRuntimeStates();
 
         // strategy_runtimes holds one row per runtime that was actually
-        // ACTIVE (strategy + symbol + mode + params) — restore exactly
-        // that set. No guessing a symbol, no loading every strategy.
-        const { rows } = await db.query(
-            `SELECT runtime_id, strategy_name, user_id, account_id, symbol, runtime_mode, params
-             FROM strategy_runtimes
-             WHERE actual_state = 'ACTIVE'
-             ORDER BY strategy_name ASC`
-        );
+        // ACTIVE. Read optional provider fields through to_jsonb in the repository
+        // so legacy databases without the additive columns can still restore
+        // legacy runtimes; an explicitly selected provider is restored only with
+        // its exact pinned settings version.
+        const rows = await runtimeDesiredStateRepository.listActive();
         for (const row of rows || []) {
             const id = String(row?.strategy_name || '').trim();
             const symbol = String(row?.symbol || '').trim();
             if (!id || !symbol) continue;
+
+            const dataConnectionId = row.data_connection_id || null;
+            const dataConnectionSettingsVersion = row.data_connection_settings_version == null
+                ? null
+                : Number(row.data_connection_settings_version);
+            const dataConnectionMode = row.data_connection_mode || (dataConnectionId ? "UNRESOLVED" : "LEGACY");
+
+            // Rows that predate durable provider identity are marked UNRESOLVED
+            // by migration 036. Never guess that they used the legacy global
+            // provider: an incorrect feed is worse than requiring a manual restart.
+            if (dataConnectionMode === "UNRESOLVED") {
+                try {
+                    const stopped = await runtimeDesiredStateRepository.markUnpinnedActiveStopped(
+                        row.runtime_id,
+                        dataConnectionMode
+                    );
+                    log.warn(
+                        `[RESTORE] Skipping ${row.runtime_id}: data source identity predates durable connection pinning; ` +
+                        `${stopped ? "marked STOPPED" : "row was already changed"}. Restart it manually with an account-owned data connection.`
+                    );
+                } catch (err) {
+                    log.error(`[RESTORE] Could not reconcile unresolved row ${row.runtime_id}: ${err.message}`);
+                }
+                continue;
+            }
+            if (dataConnectionMode === "PINNED" &&
+                (!dataConnectionId || !Number.isSafeInteger(dataConnectionSettingsVersion) || dataConnectionSettingsVersion < 1)) {
+                log.error(`[RESTORE] Refusing ${row.runtime_id}: pinned data connection identity/version is incomplete.`);
+                continue;
+            }
+            // The process-wide legacy provider is retired: it had no account-owned
+            // credentials and silently produced cold-start runtimes. Legacy rows
+            // must be re-pinned manually instead of restored against no provider.
+            if (dataConnectionMode === "LEGACY") {
+                try {
+                    const stopped = await runtimeDesiredStateRepository.markUnpinnedActiveStopped(
+                        row.runtime_id,
+                        dataConnectionMode
+                    );
+                    log.warn(
+                        `[RESTORE] Skipping ${row.runtime_id}: legacy global-provider mode is retired; ` +
+                        `${stopped ? "marked STOPPED" : "row was already changed"}. Restart it manually with an account-owned data connection.`
+                    );
+                } catch (err) {
+                    log.error(`[RESTORE] Could not reconcile legacy row ${row.runtime_id}: ${err.message}`);
+                }
+                continue;
+            }
+            if (dataConnectionMode !== "PINNED") {
+                log.error(`[RESTORE] Refusing ${row.runtime_id}: unknown data connection mode '${dataConnectionMode}'.`);
+                continue;
+            }
+
             startStrategy(id, {
                 userId: row.user_id,
                 accountId: row.account_id || undefined,
                 symbol,
                 mode: row.runtime_mode,
-                params: row.params || {}
+                params: row.params || {},
+                dataConnectionId: dataConnectionId || undefined,
+                dataConnectionSettingsVersion: dataConnectionSettingsVersion || undefined
             }).catch(err => log.warn(`[RESTORE] Failed to start ${row.runtime_id}: ${err.message}`));
         }
     } catch (err) {
@@ -386,15 +440,14 @@ async function _restoreDesiredRuntimeStates() {
  * restart restores exactly this (strategy, symbol, mode) combo — not a
  * guess at the strategy's first declared symbol.
  */
-async function _saveRuntimeDesiredState({ runtimeId, strategyName, userId, accountId, symbol, mode, params }) {
-    if (!db.hasDbConfig()) return;
-    await db.query(
-        `INSERT INTO strategy_runtimes (runtime_id, user_id, account_id, strategy_name, symbol, runtime_mode, actual_state, params, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, NOW())
-         ON CONFLICT (runtime_id) DO UPDATE
-         SET account_id = EXCLUDED.account_id, actual_state = 'ACTIVE', params = EXCLUDED.params, updated_at = NOW()`,
-        [runtimeId, userId, accountId || null, strategyName, symbol, mode, JSON.stringify(params || {})]
-    );
+async function _saveRuntimeDesiredState({
+    runtimeId, strategyName, userId, accountId, symbol, mode, params,
+    dataConnectionId = null, dataConnectionSettingsVersion = null
+}) {
+    await runtimeDesiredStateRepository.save({
+        runtimeId, strategyName, userId, accountId, symbol, mode, params,
+        dataConnectionId, dataConnectionSettingsVersion
+    });
 }
 
 /**
@@ -402,11 +455,7 @@ async function _saveRuntimeDesiredState({ runtimeId, strategyName, userId, accou
  * excluded from the next boot's restore set.
  */
 async function _clearRuntimeDesiredState(runtimeId) {
-    if (!db.hasDbConfig()) return;
-    await db.query(
-        `UPDATE strategy_runtimes SET actual_state = 'STOPPED', updated_at = NOW() WHERE runtime_id = $1`,
-        [runtimeId]
-    );
+    await runtimeDesiredStateRepository.markStopped(runtimeId);
 }
 
 async function _updateRuntimeStateInDb(id, data) {
@@ -489,6 +538,7 @@ async function startStrategy(id, options = {}) {
     if (engineStatus === "STOPPING" || engineStatus === "IDLE") {
         return { ok: false, reason: "ENGINE_NOT_RUNNING" };
     }
+
     const userId = options.userId || parseScopedId(id).userId || 'system';
 
     _startInFlight.set(id, (_startInFlight.get(id) || 0) + 1);
@@ -634,7 +684,15 @@ async function startStrategy(id, options = {}) {
         // Persist before reporting success. A failed write must not leave a
         // phantom ACTIVE runtime that disappears after restart.
         try {
-            await _saveRuntimeDesiredState({ runtimeId, strategyName: id, userId, accountId: accountId || null, symbol, mode, params: mergedParams });
+            const runtimeEntry = runtimeRegistry.get(runtimeId);
+            const pinnedDataConnectionId = runtimeEntry?.dataConnectionSnapshot?.connectionId || null;
+            const pinnedDataConnectionSettingsVersion = runtimeEntry?.dataConnectionSnapshot?.settingsVersion ?? null;
+            await _saveRuntimeDesiredState({
+                runtimeId, strategyName: id, userId, accountId: accountId || null,
+                symbol, mode, params: mergedParams,
+                dataConnectionId: pinnedDataConnectionId,
+                dataConnectionSettingsVersion: pinnedDataConnectionSettingsVersion
+            });
             await _updateRuntimeStateInDb(id, { runtimeMode: mode, runtimeState: 'RUNNING' });
         } catch (persistError) {
             log.error(`[PERSIST:${runtimeId}] Runtime state persistence failed: ${persistError.message}`);
@@ -642,6 +700,12 @@ async function startStrategy(id, options = {}) {
                 log.error(`[PERSIST:${runtimeId}] Runtime rollback failed: ${stopError.message}`);
             });
             return { ok: false, reason: 'RUNTIME_PERSISTENCE_FAILED' };
+        }
+        // The strategy-level ledger reflects the entity, while RuntimeLifecycle
+        // owns the runtime-level ledger. A stopped strategy must pass through
+        // STAGED before ACTIVE; STOPPED -> ACTIVE is intentionally illegal.
+        if (["STOPPED", "OFFLINE", "ERROR", "DISABLED"].includes(stateManager.getStatus(id))) {
+            stateManager.commit(id, 'STAGED', { runtimeId, reason: 'start_requested' });
         }
         stateManager.commit(id, 'ACTIVE', { runtimeId, reason: 'started' });
 
@@ -727,6 +791,13 @@ async function stopStrategy(id, options = {}) {
     }
 
     if (!targets.length) return false;
+
+    // Stop-origin evidence: a stop log must say WHO asked and WHY. User stops
+    // (internal !== true) are distinct from engine recovery/internal stops.
+    log.info(
+        `[STOP] strategy=${id} user=${userId} source=${options.internal === true ? "engine_internal" : "explicit"} ` +
+        `runtimes=${targets.join(",")}`
+    );
 
     // Record the request before terminating: a stop that lands while the engine's
     // recovery loop is awaiting this call must still be observable to it.

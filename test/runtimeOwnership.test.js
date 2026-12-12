@@ -15,7 +15,8 @@
 jest.mock("@data", () => ({
     MarketFeed: { subscribe: jest.fn(), unsubscribe: jest.fn(), setDeps: jest.fn() },
     DataProviderFactory: { fetchHistorical: jest.fn(async () => []) },
-    legacyMarketData: {}
+    registerAccountConnectorSchemas: jest.fn(),
+    stop: jest.fn()
 }));
 
 jest.mock("@core/services/postgres", () => {
@@ -256,7 +257,7 @@ describe("ENGINE-01 Stage 2 — runtime ownership", () => {
         expect(entry.broker.initializeCalls).toBe(1);
         expect(strategy.attached).toMatchObject({ runtimeId: "u1::OkA::EURUSD::PAPER", mode: "PAPER" });
         expect(runtimeRegistry.pendingSize).toBe(0);
-        expect(MarketFeed.subscribe).toHaveBeenCalledWith("u1::OkA::EURUSD::PAPER", "EURUSD");
+        expect(MarketFeed.subscribe).toHaveBeenCalledWith("u1::OkA::EURUSD::PAPER", "EURUSD", null);
 
         await new RuntimeLifecycle().terminate("u1::OkA::EURUSD::PAPER");
     });
@@ -1177,6 +1178,7 @@ describe("ENGINE-01 Stage 2 — runtime ownership", () => {
             runtimeId,
             userId: "u1",
             strategyName: "u1::RollOwnB",
+            accountId: "paper-u1",
             symbol: "EURUSD",
             mode: "PAPER",
             owner: "test"
@@ -1387,5 +1389,75 @@ describe("B10 atomic strategy deletion", () => {
 
         expect(res.statusCode).toBe(404);
         expect(statements).not.toContain("DELETE FROM strategy_runtimes WHERE strategy_name = $1");
+    });
+});
+
+describe("multiple strategy instances in one paper account", () => {
+    beforeEach(() => {
+        runtimeRegistry.clear();
+        control.brokers = [];
+        control.onInitialize = null;
+        control.onDestroy = null;
+        control.initializeError = null;
+        control.destroyError = null;
+        MarketFeed.subscribe.mockClear();
+        MarketFeed.unsubscribe.mockClear();
+        DataProviderFactory.fetchHistorical.mockReset();
+        DataProviderFactory.fetchHistorical.mockImplementation(async () => []);
+    });
+
+    test("allows different strategies on the same account and symbol while preserving per-strategy identity", async () => {
+        await expect(boot(makeStrategy("MomentumA"))).resolves.toBe(true);
+        await expect(boot(makeStrategy("MeanReversionB"))).resolves.toBe(true);
+
+        const entries = runtimeRegistry.all();
+        expect(entries).toHaveLength(2);
+        expect(entries.map((entry) => entry.strategyName)).toEqual(
+            expect.arrayContaining(["u1::MomentumA", "u1::MeanReversionB"])
+        );
+        expect(entries.every((entry) => entry.accountId === "u1")).toBe(true);
+
+        await new RuntimeLifecycle().terminate(entries[0].runtimeId);
+        await new RuntimeLifecycle().terminate(entries[1].runtimeId);
+    });
+});
+
+describe("explicit runtime stop ownership", () => {
+    beforeEach(() => {
+        runtimeRegistry.clear();
+        control.brokers = [];
+        control.onInitialize = null;
+        control.onDestroy = null;
+        control.initializeError = null;
+        control.destroyError = null;
+        MarketFeed.subscribe.mockClear();
+        MarketFeed.unsubscribe.mockClear();
+        DataProviderFactory.fetchHistorical.mockReset();
+        DataProviderFactory.fetchHistorical.mockImplementation(async () => []);
+    });
+
+    test("rejects a foreign user's or another strategy's explicit runtimeId", async () => {
+        const runtimeId = "user-a::Alpha::EURUSD::PAPER";
+        const strategy = makeStrategy("Alpha");
+        const lifecycle = new RuntimeLifecycle();
+        await expect(lifecycle.boot({
+            runtimeId,
+            strategyInstance: strategy,
+            profile: profile("Alpha", {
+                runtimeId,
+                userId: "user-a",
+                accountId: "paper-a",
+                strategyName: "user-a::Alpha",
+            }),
+        })).resolves.toBe(true);
+
+        await expect(strategyLoader.stopStrategy("user-b::Alpha", { runtimeId })).resolves.toBe(false);
+        expect(runtimeRegistry.has(runtimeId)).toBe(true);
+
+        await expect(strategyLoader.stopStrategy("user-a::DifferentStrategy", { runtimeId })).resolves.toBe(false);
+        expect(runtimeRegistry.has(runtimeId)).toBe(true);
+
+        await expect(strategyLoader.stopStrategy("user-a::Alpha", { runtimeId })).resolves.toBe(true);
+        expect(runtimeRegistry.has(runtimeId)).toBe(false);
     });
 });

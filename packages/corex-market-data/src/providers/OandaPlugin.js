@@ -17,7 +17,7 @@ const OANDA_STREAM_HOSTS = Object.freeze({
 });
 const GRANULARITIES = Object.freeze({
     "1m": "M1", "5m": "M5", "15m": "M15", "30m": "M30",
-    "1h": "H1", "4h": "H4", "1d": "D", "1wk": "W"
+    "1h": "H1", "4h": "H4", "1d": "D", "1wk": "W", "1mo": "M"
 });
 const MAX_BARS = 5000;
 
@@ -56,6 +56,12 @@ class OandaDataProvider {
         this._decoder = new StringDecoder("utf8");
         this._pending = "";
         this._closed = false;
+        this._reconnectAttempt = 0;
+        this._reconnectTimer = null;
+        this._heartbeatTimer = null;
+        this._reconnectBaseDelayMs = Number.isFinite(Number(options.reconnectBaseDelayMs)) ? Math.max(1, Number(options.reconnectBaseDelayMs)) : 1000;
+        this._reconnectMaxDelayMs = Number.isFinite(Number(options.reconnectMaxDelayMs)) ? Math.max(this._reconnectBaseDelayMs, Number(options.reconnectMaxDelayMs)) : 30000;
+        this._heartbeatTimeoutMs = Number.isFinite(Number(options.heartbeatTimeoutMs)) ? Math.max(1000, Number(options.heartbeatTimeoutMs)) : 30000;
     }
 
     _assertCredentials() {
@@ -88,7 +94,16 @@ class OandaDataProvider {
                 message: "Unsupported OANDA candle interval: " + interval
             });
         }
-        const count = Math.min(MAX_BARS, Math.max(1, Number(outputsize) || MAX_BARS));
+        if (signal?.aborted) {
+            const abortError = signal.reason instanceof Error ? signal.reason : new Error("OANDA historical request cancelled");
+            if (!abortError.name || abortError.name === "Error") abortError.name = "AbortError";
+            throw abortError;
+        }
+        const requestedCount = outputsize == null ? MAX_BARS : Number(outputsize);
+        if (!Number.isSafeInteger(requestedCount) || requestedCount < 1) {
+            throw new DataProviderError("DATA_INVALID", { provider: "oanda", symbol, message: "outputsize must be a positive integer." });
+        }
+        const count = Math.min(MAX_BARS, requestedCount);
         try {
             const response = await this._axios.get(
                 OANDA_HOSTS[this._environment] + "/v3/instruments/" + instrument + "/candles",
@@ -114,10 +129,15 @@ class OandaDataProvider {
                     const high = Number(mid.h);
                     const low = Number(mid.l);
                     const close = Number(mid.c);
-                    if (!time || ![open, high, low, close].every(Number.isFinite)) return null;
+                    if (!time || ![open, high, low, close].every(Number.isFinite) ||
+                        open <= 0 || high <= 0 || low <= 0 || close <= 0 ||
+                        high < Math.max(open, close, low) || low > Math.min(open, close, high)) return null;
+                    const priceCount = candle.volume == null ? null : Number(candle.volume);
                     return {
                         time, open, high, low, close,
-                        volume: Number(candle.volume) || 0,
+                        // OANDA's candle volume is a count of prices, not traded units.
+                        volume: null,
+                        metadata: { providerPriceCount: Number.isFinite(priceCount) && priceCount >= 0 ? priceCount : null },
                         symbol: SymbolNormalizer.normalize(symbol).symbol
                     };
                 }).filter(Boolean);
@@ -146,8 +166,15 @@ class OandaDataProvider {
         }
         if (!this._symbols.size || this._closed) return;
         if (this._stream && !changed) return;
-        if (this._stream) this._stopStream();
-        this._streamAbort = new AbortController();
+        if (this._stream || this._reconnectTimer) this._stopStream();
+        this._reconnectAttempt = 0;
+        await this._openStream();
+    }
+
+    async _openStream() {
+        if (this._closed || !this._symbols.size) return;
+        const controller = new AbortController();
+        this._streamAbort = controller;
         const instruments = Array.from(this._symbols.keys()).join(",");
         let response;
         try {
@@ -155,32 +182,82 @@ class OandaDataProvider {
                 OANDA_STREAM_HOSTS[this._environment] + "/v3/accounts/" +
                     encodeURIComponent(this._accountId) + "/pricing/stream",
                 {
-                    headers: this._headers(),
-                    params: { instruments },
-                    responseType: "stream",
-                    signal: this._streamAbort.signal
+                    headers: this._headers(), params: { instruments },
+                    responseType: "stream", signal: controller.signal
                 }
             );
         } catch (error) {
-            this._streamAbort = null;
-            if (error?.name === "AbortError" || error?.code === "ERR_CANCELED") throw error;
+            if (this._streamAbort === controller) this._streamAbort = null;
+            if (controller.signal.aborted || this._closed || error?.name === "AbortError" || error?.code === "ERR_CANCELED") throw error;
             throw new DataProviderError("PROVIDER_UNAVAILABLE", {
-                provider: "oanda",
-                message: "OANDA pricing stream could not be opened."
+                provider: "oanda", message: "OANDA pricing stream could not be opened."
             });
         }
-        const stream = response.data;
+        if (this._closed || controller.signal.aborted) {
+            response?.data?.destroy?.();
+            return;
+        }
+        const stream = response?.data;
+        if (!stream || typeof stream.on !== "function") {
+            if (this._streamAbort === controller) this._streamAbort = null;
+            controller.abort();
+            throw new DataProviderError("PROVIDER_UNAVAILABLE", {
+                provider: "oanda", message: "OANDA returned an invalid pricing stream."
+            });
+        }
         this._stream = stream;
         this._pending = "";
         this._decoder = new StringDecoder("utf8");
-        stream.on("data", (chunk) => this._consumeChunk(chunk));
-        stream.on("end", () => {
-            if (this._stream === stream) { this._stream = null; this._connected = false; }
-        });
-        stream.on("error", () => {
-            if (this._stream === stream) { this._stream = null; this._connected = false; }
-        });
+        this._lastHeartbeat = Date.now();
         this._connected = true;
+        stream.on("data", (chunk) => this._consumeChunk(chunk));
+        stream.once("end", () => this._handleStreamLoss(stream));
+        stream.once("error", () => this._handleStreamLoss(stream));
+        this._startHeartbeatWatchdog();
+    }
+
+    _handleStreamLoss(stream) {
+        if (this._stream !== stream) return;
+        this._stream = null;
+        this._connected = false;
+        this._clearHeartbeatWatchdog();
+        if (this._streamAbort) this._streamAbort.abort();
+        this._streamAbort = null;
+        this._scheduleReconnect();
+    }
+
+    _scheduleReconnect() {
+        if (this._closed || !this._symbols.size || this._reconnectTimer) return;
+        const delay = Math.min(this._reconnectMaxDelayMs, this._reconnectBaseDelayMs * (2 ** this._reconnectAttempt));
+        this._reconnectAttempt += 1;
+        this._reconnectTimer = setTimeout(async () => {
+            this._reconnectTimer = null;
+            if (this._closed || !this._symbols.size) return;
+            try {
+                await this._openStream();
+            } catch (error) {
+                if (!this._closed) this._scheduleReconnect();
+            }
+        }, delay);
+        this._reconnectTimer.unref?.();
+    }
+
+    _startHeartbeatWatchdog() {
+        this._clearHeartbeatWatchdog();
+        const interval = Math.max(250, Math.min(5000, Math.floor(this._heartbeatTimeoutMs / 3)));
+        this._heartbeatTimer = setInterval(() => {
+            if (this._closed || !this._stream || this._lastHeartbeat == null) return;
+            if (Date.now() - this._lastHeartbeat <= this._heartbeatTimeoutMs) return;
+            const staleStream = this._stream;
+            this._handleStreamLoss(staleStream);
+            staleStream.destroy?.();
+        }, interval);
+        this._heartbeatTimer.unref?.();
+    }
+
+    _clearHeartbeatWatchdog() {
+        if (this._heartbeatTimer) clearInterval(this._heartbeatTimer);
+        this._heartbeatTimer = null;
     }
 
     _consumeChunk(chunk) {
@@ -195,21 +272,20 @@ class OandaDataProvider {
         let record;
         try { record = JSON.parse(line); } catch { return; }
         this._lastHeartbeat = Date.now();
+        this._reconnectAttempt = 0;
         if (record.type !== "PRICE" || !record.instrument) return;
         const canonical = this._symbols.get(record.instrument);
         if (!canonical) return;
         const bid = Number(record.bids?.[0]?.price);
         const ask = Number(record.asks?.[0]?.price);
-        const price = Number.isFinite(bid) && Number.isFinite(ask) ? (bid + ask) / 2
-            : Number.isFinite(bid) ? bid : Number.isFinite(ask) ? ask : null;
-        if (price === null) return;
-        const time = toEpochMs(record.time) || Date.now();
+        const time = toEpochMs(record.time);
+        // A midpoint is only meaningful when both sides and event time are valid.
+        if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid || !time) return;
+        const price = (bid + ask) / 2;
         bus.emit(EVENTS.MARKET.TICK, {
             ...(this._sourceId && { providerSourceId: this._sourceId }),
-            symbol: canonical, time, price,
-            ...(Number.isFinite(bid) && { bid }),
-            ...(Number.isFinite(ask) && { ask }),
-            volume: 0
+            symbol: canonical, time, price, mid: price, bid, ask,
+            volume: null
         });
     }
 
@@ -223,6 +299,10 @@ class OandaDataProvider {
     }
 
     _stopStream() {
+        this._clearHeartbeatWatchdog();
+        if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+        this._reconnectTimer = null;
+        this._reconnectAttempt = 0;
         if (this._streamAbort) this._streamAbort.abort();
         if (this._stream && typeof this._stream.destroy === "function") this._stream.destroy();
         this._stream = null;
@@ -240,6 +320,8 @@ class OandaDataProvider {
             connected: this._connected,
             authorized: !!(this._token && this._accountId),
             lastHeartbeat: this._lastHeartbeat,
+            reconnecting: Boolean(this._reconnectTimer),
+            reconnectAttempt: this._reconnectAttempt,
             symbols: Array.from(this._symbols.values())
         };
     }
@@ -256,6 +338,7 @@ const OANDA_PLUGIN_DESCRIPTOR = Object.freeze({
     contractVersion: DATA_PROVIDER_PLUGIN_CONTRACT_VERSION,
     id: "oanda",
     version: "1.0.0",
+    credentialKeys: Object.freeze(["token"]),
     sideEffectRisk: "can-trade",
     capabilities: Object.freeze({
         historical: Object.freeze({
@@ -264,13 +347,13 @@ const OANDA_PLUGIN_DESCRIPTOR = Object.freeze({
             maxBars: MAX_BARS,
             pagination: "none",
             evidenceCapability: "candles / rest-range / bar-open-time",
-            evidence: Object.freeze({ state: "documented", recordRef: "evidence/oanda.md" })
+            evidence: Object.freeze({ state: "observed", recordRef: "evidence/oanda.md" })
         }),
         realtime: Object.freeze({
             supported: true,
             transport: "http-stream",
             evidenceCapability: "quotes / http-stream / event-time",
-            evidence: Object.freeze({ state: "documented", recordRef: "evidence/oanda.md" })
+            evidence: Object.freeze({ state: "observed", recordRef: "evidence/oanda.md" })
         }),
         replay: Object.freeze({ supported: false }),
         priceComponents: Object.freeze(["mid", "bid", "ask"])

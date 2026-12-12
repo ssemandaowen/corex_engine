@@ -9,6 +9,7 @@
  */
 
 const bootloader = require("@core/strategyLoader");
+const { resolveRuntimeDataConnection } = require("@core/services/runtimeConnectionSelection");
 
 class StrategyLoader {
     /**
@@ -37,10 +38,32 @@ class StrategyLoader {
 
     /**
      * Instantiate and start a strategy runtime.
+     *
+     * PAPER/LIVE runtimes are only started with an account-owned market-data
+     * connection, resolved and pinned here. A runtime never inherits a
+     * process-wide provider or the latest settings of a connection it did not
+     * select. There is no automatic cross-connection fallback.
+     *
      * @param {string} id
-     * @param {object} options - { mode, symbol, userId, initialCash, params, connectorType }
+     * @param {object} options - { mode, symbol, userId, accountId, dataConnectionId,
+     *   dataConnectionSettingsVersion, initialCash, params, connectorType }
      */
     async start(id, options = {}) {
+        const mode = String(options.mode || "PAPER").toUpperCase();
+        if (mode === "PAPER" || mode === "LIVE") {
+            const selection = await resolveRuntimeDataConnection({
+                accountId: options.accountId,
+                connectionId: options.dataConnectionId,
+                settingsVersion: options.dataConnectionSettingsVersion
+            });
+            if (!selection.ok) return selection;
+            return bootloader.startStrategy(id, {
+                ...options,
+                mode,
+                dataConnectionId: selection.connectionId,
+                dataConnectionSettingsVersion: selection.settingsVersion
+            });
+        }
         return bootloader.startStrategy(id, options);
     }
 
@@ -126,6 +149,16 @@ class StrategyLoader {
      */
     async saveParams(id, patch) {
         return bootloader.saveParams(id, patch);
+    }
+
+    /**
+     * Dry-run validate arbitrary strategy source against the authoritative
+     * compiler. Nothing is persisted and no registry entry is changed.
+     * @param {string} source
+     * @param {string} id
+     */
+    async validateSource(source, id) {
+        return bootloader.validateSource(source, id);
     }
 
     /**

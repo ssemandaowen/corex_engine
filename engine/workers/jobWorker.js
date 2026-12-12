@@ -83,8 +83,8 @@ async function handleJob(job) {
     const handler = JOB_HANDLERS[jobType];
     if (!handler) throw new Error(`UNKNOWN_JOB_TYPE: ${jobType || "n/a"}`);
 
-    let abortRequested = false;
-    const isAbortRequested = () => abortRequested;
+    const abortController = new AbortController();
+    const isAbortRequested = () => abortController.signal.aborted;
 
     const steps = [];
     const emitProgress = async ({ stage, message, pct, ts, runtimeId } = {}) => {
@@ -138,10 +138,10 @@ async function handleJob(job) {
         hbTimer.unref?.();
 
         cancelTimer = setInterval(async () => {
-            if (abortRequested) return;
+            if (abortController.signal.aborted) return;
             const fresh = await jobQueue.getJob({ id: jobId }).catch(() => null);
             if (fresh?.status === "cancelled") {
-                abortRequested = true;
+                abortController.abort(Object.assign(new Error("JOB_CANCELLED"), { code: "JOB_CANCELLED" }));
                 await emitProgress({ 
                     stage: "CANCEL_REQUESTED", 
                     message: "Cancellation acknowledged. Stopping worker...", 
@@ -156,7 +156,8 @@ async function handleJob(job) {
             result = await handler(job, {
                 compiler,
                 emitProgress,
-                isAbortRequested
+                isAbortRequested,
+                signal: abortController.signal
             });
         } catch (err) {
             const msg = err.message || String(err);

@@ -85,6 +85,11 @@ class StrategyDataManager {
         const store = this.data.get(symbol);
         return store ? store.candles.get(store.candles.size - 1) : null;
     }
+
+    getActiveCandle(symbol) {
+        const candle = this.data.get(symbol)?.activeCandle;
+        return candle ? { ...candle } : null;
+    }
 }
 
 module.exports = StrategyDataManager;

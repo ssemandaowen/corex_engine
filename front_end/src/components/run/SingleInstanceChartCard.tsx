@@ -1,11 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createChart, IChartApi, ISeriesApi, CandlestickSeries, HistogramSeries } from 'lightweight-charts';
 import { toChartTime } from '../../utils/chartTime';
+import { applyRuntimeCandle } from '../../utils/runtimeCandles';
+import { useDataStore } from '../../store/dataStore';
 import { runApi } from '../../api/run';
 import { TrendingUp, TrendingDown, Target, Maximize2, Cpu } from 'lucide-react';
 
 interface SingleInstanceChartCardProps {
   id: string;
+  runtimeId: string;
   name: string;
   symbol: string;
   mode: string;
@@ -16,6 +19,7 @@ interface SingleInstanceChartCardProps {
 
 export default function SingleInstanceChartCard({
   id,
+  runtimeId,
   name,
   symbol,
   mode,
@@ -24,17 +28,23 @@ export default function SingleInstanceChartCard({
   onStop,
 }: SingleInstanceChartCardProps) {
   const [telemetry, setTelemetry] = useState<any | null>(null);
+  const runtimeCandles = useDataStore((state) => state.runtimeCandles[runtimeId] || []);
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const hasSeededChartRef = useRef(false);
 
-  // Poll telemetry for this specific instance
+  // Fetch a single initial snapshot; live updates are delivered over WebSocket.
   const fetchTelemetry = async () => {
     try {
       const res = await runApi.getTelemetry(id);
       if (res.success) {
-        setTelemetry(res.payload);
+        const liveCandles = useDataStore.getState().runtimeCandles[runtimeId] || [];
+        setTelemetry(liveCandles.reduce(
+          (snapshot, candle) => applyRuntimeCandle(snapshot, candle),
+          res.payload,
+        ));
       }
     } catch (e) {
       console.error(`Error loading telemetry for ${id}:`, e);
@@ -42,10 +52,20 @@ export default function SingleInstanceChartCard({
   };
 
   useEffect(() => {
+    hasSeededChartRef.current = false;
+    setTelemetry(null);
+    candleSeriesRef.current?.setData([]);
+    volumeSeriesRef.current?.setData([]);
     fetchTelemetry();
-    const t = setInterval(fetchTelemetry, 3000);
-    return () => clearInterval(t);
   }, [id]);
+
+  useEffect(() => {
+    if (!runtimeCandles.length) return;
+    setTelemetry((current) => runtimeCandles.reduce(
+      (snapshot, candle) => applyRuntimeCandle(snapshot, candle),
+      current,
+    ));
+  }, [runtimeCandles]);
 
   // Initialize Lightweight Chart for this card
   useEffect(() => {
@@ -105,36 +125,53 @@ export default function SingleInstanceChartCard({
     };
   }, []);
 
-  // Set chart data when telemetry updates
+  // Seed history once, then update only the latest candle for each live tick.
+  // Replacing the entire series with setData() on every tick causes visible flashing.
   useEffect(() => {
     if (!telemetry || !candleSeriesRef.current || !volumeSeriesRef.current) return;
-
     const candles = telemetry.candles || [];
-    if (candles.length > 0) {
-      // Backend emits candle.time in milliseconds; lightweight-charts expects
-      // a UNIX timestamp in seconds. Normalize so candles actually render.
-      const formattedCandles = candles.map((c: any) => ({
-        time: toChartTime(c.time),
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      }));
+    if (candles.length === 0) return;
 
-      const formattedVolumes = candles.map((c: any) => ({
-        time: toChartTime(c.time),
-        value: c.volume || 100,
+    if (!hasSeededChartRef.current) {
+      const uniqueCandles = Array.from(new Map(candles.map((c: any) => [toChartTime(c.time), c])).entries())
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([time, candle]: [number, any]) => ({ time, ...candle }));
+      candleSeriesRef.current.setData(uniqueCandles.map((c: any) => ({
+        time: c.time,
+        open: Number(c.open),
+        high: Number(c.high),
+        low: Number(c.low),
+        close: Number(c.close),
+      })));
+      volumeSeriesRef.current.setData(uniqueCandles.map((c: any) => ({
+        time: c.time,
+        value: Number(c.volume || 0),
         color: c.close >= c.open ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-      }));
-
-      candleSeriesRef.current.setData(formattedCandles);
-      volumeSeriesRef.current.setData(formattedVolumes);
+      })));
+      hasSeededChartRef.current = true;
+      return;
     }
+
+    const last = candles[candles.length - 1];
+    const time = toChartTime(last.time);
+    candleSeriesRef.current.update({
+      time,
+      open: Number(last.open),
+      high: Number(last.high),
+      low: Number(last.low),
+      close: Number(last.close),
+    });
+    volumeSeriesRef.current.update({
+      time,
+      value: Number(last.volume || 0),
+      color: Number(last.close) >= Number(last.open) ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)',
+    });
   }, [telemetry]);
 
-  const pnl = telemetry?.engineState?.positionSnapshot?.totalUnrealized ?? 0;
+  const pnl = Number(telemetry?.unrealizedPnl ?? 0);
   const isPositive = pnl >= 0;
-  const currentPrice = telemetry?.candles?.[telemetry.candles.length - 1]?.close ?? 0;
+  const currentPrice = Number(telemetry?.lastPrice ?? telemetry?.candles?.[telemetry.candles.length - 1]?.close ?? 0);
+  const isRunning = ['running', 'active', 'online'].includes(String(status || '').toLowerCase());
 
   return (
     <div 
@@ -144,7 +181,7 @@ export default function SingleInstanceChartCard({
       {/* Card Header */}
       <div className="p-3 border-b border-[var(--ui-border)] bg-[var(--ui-panel-strong)] flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+          <div className={`h-2 w-2 rounded-full ${isRunning ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`} />
           <div>
             <span className="text-xs font-black text-white uppercase">{name}</span>
             <div className="flex items-center gap-1.5 mt-0.5">
@@ -170,8 +207,9 @@ export default function SingleInstanceChartCard({
       {/* Chart Canvas */}
       <div className="flex-1 relative bg-[#070e20]" ref={chartContainerRef}>
         {(!telemetry?.candles || telemetry.candles.length === 0) && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#070e20]/80 z-10 text-[10px] uppercase font-bold text-[var(--ui-muted)] tracking-wider">
-            Initializing candles...
+          <div className="absolute inset-0 flex flex-col gap-1 items-center justify-center bg-[#070e20]/90 z-10 text-[10px] uppercase font-bold text-[var(--ui-muted)] tracking-wider text-center px-3">
+            <span>{telemetry ? 'No candle data received yet' : 'Loading runtime telemetry...'}</span>
+            <span className="text-[9px] font-normal normal-case">{telemetry ? `Waiting for ${symbol} market updates` : 'Checking the runtime data endpoint'}</span>
           </div>
         )}
       </div>

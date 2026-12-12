@@ -188,16 +188,18 @@ const EventPayloadSchemas = {
     },
 
     "market:candle": {
-        description: "Incoming OHLCV candle data",
+        description: "Runtime-scoped strategy OHLCV candle update",
         payload: {
+            runtimeId: "string",
             symbol: "string",
-            timeframe: "string (1m|5m|15m|1h|4h|1d)",
+            timeframe: "string",
+            time: "number (candle start, ms epoch)",
             open: "number",
             high: "number",
             low: "number",
             close: "number",
             volume: "number",
-            ts: "number (ms epoch)"
+            isClosed: "boolean"
         }
     },
 
