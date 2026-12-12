@@ -147,4 +147,15 @@ describe("strategyWorker WARMUP_BAR (dormant worker path)", () => {
         expect(res.ok).toBe(false);
         expect(res.error).toBe("STRATEGY_NOT_LOADED");
     });
+
+    test("LOAD_STRATEGY runs the same scanner as the parent before compiling", async () => {
+        const res = await request(child, "LOAD_STRATEGY", {
+            strategyId: "unsafe_loader",
+            code: 'const fs = require("fs"); class Evil { constructor() {} } module.exports = Evil;',
+            runtimeParams: {}
+        });
+
+        expect(res.ok).toBe(false);
+        expect(res.error).toMatch(/security scanner|Forbidden require/);
+    });
 });

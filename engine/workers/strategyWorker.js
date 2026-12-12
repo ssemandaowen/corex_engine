@@ -4,6 +4,7 @@ require("module-alias/register");
 require("dotenv").config({ quiet: true });
 
 const { StrategyCompiler } = require("@core/services/strategyCompiler");
+const { validateStrategyCode } = require("@utils/security");
 const logger = require("@utils/logger");
 
 const log = logger.createModuleLogger("STRATEGY_WORKER_CHILD", { category: "strategy" });
@@ -59,8 +60,12 @@ function execStrategy(instance, packet, context = {}) {
 const HANDLERS = {
     async LOAD_STRATEGY({ strategyId, code, runtimeParams }) {
         if (!strategyId) throw new Error("STRATEGY_ID_REQUIRED");
-    
-        const result = await compiler.compile(String(code || ""), strategyId);
+        const source = String(code || "");
+        // The parent path scans before compiling. The worker must not provide a
+        // scanner bypass if it is ever enabled.
+        validateStrategyCode(source);
+
+        const result = await compiler.compile(source, strategyId);
         if (!result?.success || !result.instance) {
             throw new Error(result?.error || "COMPILE_FAILED");
         }

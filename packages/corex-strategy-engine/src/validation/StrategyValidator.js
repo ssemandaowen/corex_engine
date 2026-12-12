@@ -176,10 +176,7 @@ class StrategyValidator {
             }
         }
 
-        const helperMethods = [
-            "isWarmedUp",
-            ...CORE_METHOD_MANIFEST.map((m) => m.label),
-        ];
+        const helperMethods = CORE_METHOD_MANIFEST.map((m) => m.label);
         const available = helperMethods.filter((name) => typeof instance[name] === "function");
         if (available.length > 0) {
             info.push(this._issue("HELPERS_AVAILABLE", `${available.length} helper methods available`, "info"));
@@ -305,19 +302,16 @@ class StrategyValidator {
     static _checkAntiPatterns(StrategyClass, errors, warnings) {
         const src = String(StrategyClass);
 
-        if (/throw\s+new\s+Error\s*\(/.test(src) && !/safeRule\s*\(/.test(src)) {
-            warnings.push(
-                this._issue("UNGUARDED_THROW", "Strategy throws errors without safeRule protection", "warning")
+        // The contract has no safeRule helper and no isWarmedUp method; guard
+        // checks use ctx.hasBars/ctx.requireBars. Do not require members that
+        // do not exist.
+        if (/\basync\s+(onStart|onBar|onTick|onFill|onStop)\s*\(/.test(src)) {
+            errors.push(
+                this._issue("ASYNC_HOOK", "Strategy hooks must be synchronous; async hooks are rejected at runtime", "error", {
+                    fix: "Remove async/await from lifecycle hooks.",
+                })
             );
         }
-
-        if (!/isWarmedUp\s*\(/.test(src)) {
-            warnings.push(
-                this._issue("MISSING_WARMUP_GUARD", "Strategy does not check warmup status", "warning")
-            );
-        }
-
-
 
         if (/while\s*\(\s*true\s*\)|for\s*\(\s*;\s*;\s*\)/.test(src)) {
             errors.push(

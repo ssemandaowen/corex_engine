@@ -6,8 +6,8 @@
  * Bridge between external market data ticks (via event bus) and active
  * PAPER/LIVE runtimes in RuntimeRegistry.
  *
- * Rewired: subscription management now goes through DataProviderFactory
- * instead of calling the legacy TwelveData singleton's updateSymbols() directly.
+ * Each runtime owns a provider instance created from its pinned account connection.
+ * There is no process-wide active-provider subscription fallback.
  *
  * Flow:
  *   Data provider tick (EVENTS.MARKET.TICK: {symbol, time, price})
@@ -21,7 +21,6 @@
  * engine/. See engine/core/engine.js _wireMarketFeed().
  */
 
-const DataProviderFactory = require("./DataProviderFactory");
 const { SymbolNormalizer } = require("corex-broker-contract");
 const { bus, EVENTS } = require("@events/bus");
 const logger = require("@utils/logger");
@@ -35,8 +34,8 @@ class MarketFeed {
         this._started = false;
         this._startedAt = null;
         this._subscribers = new Map();
-        this._legacySubscribers = new Map();
         this._runtimeProviders = new Map();
+        this._providerOwners = new WeakMap();
         this._tickHandler = (tick) => this._handleTick(tick);
         this._symbolStats = new Map();
         this._totalTicks = 0;
@@ -46,6 +45,10 @@ class MarketFeed {
         this._processedRuntimeTicks = 0;
         this._failedRuntimeTicks = 0;
         this._runtimeStats = new Map();
+        this._runtimeCandleTimes = new Map();
+        this._dispatchQueues = new Map();
+        this._dispatchDepths = new Map();
+        this._dispatchedFills = new Map();
     }
 
     setDeps({ registry, onStrategyCrash }) {
@@ -84,37 +87,44 @@ class MarketFeed {
         if (!symbol) return;
         const sym = SymbolNormalizer.normalize(symbol).symbol;
 
+        if (providerContext?.provider) {
+            const provider = providerContext.provider;
+            if ((typeof provider !== "object" && typeof provider !== "function") || provider === null) {
+                throw new TypeError("runtime market-data provider must be an object");
+            }
+            const owner = this._providerOwners.get(provider);
+            if (owner && owner !== runtimeId) {
+                throw new Error("market-data provider instance is already owned by another runtime");
+            }
+            const existing = this._runtimeProviders.get(runtimeId);
+            if (existing && existing.provider !== provider) {
+                throw new Error("runtime already owns a different market-data provider");
+            }
+        }
+
         if (!this._subscribers.has(sym)) this._subscribers.set(sym, new Set());
         this._subscribers.get(sym).add(runtimeId);
 
         if (providerContext?.provider) {
-            const existing = this._runtimeProviders.get(runtimeId);
-            if (existing && existing.provider !== providerContext.provider) {
-                throw new Error("runtime already owns a different market-data provider");
-            }
             this._runtimeProviders.set(runtimeId, {
                 provider: providerContext.provider,
                 sourceId: providerContext.sourceId || runtimeId
             });
+            this._providerOwners.set(providerContext.provider, runtimeId);
             try {
                 await providerContext.provider.connect?.();
                 await providerContext.provider.subscribe([sym]);
             } catch (error) {
                 this._subscribers.get(sym)?.delete(runtimeId);
                 if (this._subscribers.get(sym)?.size === 0) this._subscribers.delete(sym);
+                this._runtimeProviders.delete(runtimeId);
+                this._providerOwners.delete(provider);
                 throw error;
             }
         } else {
-            if (!this._legacySubscribers.has(sym)) this._legacySubscribers.set(sym, new Set());
-            this._legacySubscribers.get(sym).add(runtimeId);
-            try {
-                const all = this._allSubscribedSymbols();
-                DataProviderFactory.subscribe(all).catch((e) => {
-                    log.warn(`[SUBSCRIBE:${sym}] factory subscribe failed: ${e.message}`);
-                });
-            } catch (e) {
-                log.warn(`[SUBSCRIBE:${sym}] subscribe failed: ${e.message}`);
-            }
+            this._subscribers.get(sym)?.delete(runtimeId);
+            if (this._subscribers.get(sym)?.size === 0) this._subscribers.delete(sym);
+            throw new Error("runtime market-data provider context is required; global provider fallback is retired");
         }
 
         this.start();
@@ -123,45 +133,31 @@ class MarketFeed {
     async unsubscribe(runtimeId, symbol, providerFallback = null) {
         if (!symbol) return;
         const sym = SymbolNormalizer.normalize(symbol).symbol;
-        const beforeLegacy = new Set(this._legacySubscribers.keys());
         const set = this._subscribers.get(sym);
         if (set) {
             set.delete(runtimeId);
             if (set.size === 0) this._subscribers.delete(sym);
         }
         this._runtimeStats.delete(runtimeId);
+        this._runtimeCandleTimes.delete(runtimeId);
+        this._dispatchedFills.delete(runtimeId);
 
         const runtimeProvider = this._runtimeProviders.get(runtimeId) ||
             (providerFallback ? { provider: providerFallback, sourceId: runtimeId } : null);
-        if (runtimeProvider) {
-            try {
-                await runtimeProvider.provider.unsubscribe?.([sym]);
+        if (!runtimeProvider) return;
+        try {
+            await runtimeProvider.provider.unsubscribe?.([sym]);
+            const stillSubscribed = Array.from(this._subscribers.values()).some((subscribers) => subscribers.has(runtimeId));
+            if (!stillSubscribed) {
                 await runtimeProvider.provider.cleanup?.();
                 this._runtimeProviders.delete(runtimeId);
-            } catch (error) {
-                if (set) set.add(runtimeId);
-                this._subscribers.set(sym, set || new Set([runtimeId]));
-                throw error;
+                this._providerOwners.delete(runtimeProvider.provider);
             }
-            return;
+        } catch (error) {
+            if (set) set.add(runtimeId);
+            this._subscribers.set(sym, set || new Set([runtimeId]));
+            throw error;
         }
-
-        const legacySet = this._legacySubscribers.get(sym);
-        if (legacySet) {
-            legacySet.delete(runtimeId);
-            if (legacySet.size === 0) this._legacySubscribers.delete(sym);
-        }
-        const removed = Array.from(beforeLegacy).filter((s) => !this._legacySubscribers.has(s));
-        if (removed.length === 0) return;
-        try {
-            await DataProviderFactory.unsubscribe(removed);
-        } catch (e) {
-            log.warn(`[UNSUBSCRIBE:${sym}] factory unsubscribe failed: ${e.message}`);
-        }
-    }
-
-    _allSubscribedSymbols() {
-        return Array.from(this._legacySubscribers.keys());
     }
 
     async _handleTick(tick) {
@@ -173,6 +169,7 @@ class MarketFeed {
         const sourceId = tick.providerSourceId || null;
         const runtimes = registry.forSymbol(symbol)
             .filter((r) => (r.mode === "PAPER" || r.mode === "LIVE") &&
+                r.actualState === "ACTIVE" &&
                 (r.dataProviderSourceId || null) === sourceId);
 
         if (!runtimes.length) {
@@ -215,6 +212,46 @@ class MarketFeed {
         this._symbolStats.set(symbol, stat);
     }
 
+    getProviderStatuses({ userId } = {}) {
+        const providers = new Map();
+        const scopedUserId = String(userId || "").trim();
+        for (const [runtimeId, entry] of this._runtimeProviders.entries()) {
+            const runtimeEntry = this._deps?.registry?.get?.(runtimeId) || null;
+            if (scopedUserId && String(runtimeEntry?.userId || "") !== scopedUserId) continue;
+            const provider = entry.provider;
+            let providerStatus = providers.get(provider);
+            if (!providerStatus) {
+                const status = typeof provider.getStatus === "function" ? provider.getStatus() : {};
+                providerStatus = { runtimeIds: [], runtimes: [], ...status };
+                providers.set(provider, providerStatus);
+            }
+            providerStatus.runtimeIds.push(runtimeId);
+            const stat = this._runtimeStats.get(runtimeId) || {
+                receivedTicks: 0,
+                processedTicks: 0,
+                failedTicks: 0,
+                lastTickAt: 0
+            };
+            providerStatus.runtimes.push({
+                runtimeId,
+                mode: runtimeEntry?.mode || null,
+                symbol: runtimeEntry?.symbol || null,
+                actualState: runtimeEntry?.actualState || null,
+                connectionState: providerStatus.state || (providerStatus.connected ? "CONNECTED" : "DISCONNECTED"),
+                receivedTicks: stat.receivedTicks,
+                processedTicks: stat.processedTicks,
+                failedTicks: stat.failedTicks,
+                lastTickAt: stat.lastTickAt,
+                lastTickAgeMs: stat.lastTickAt ? Math.max(0, Date.now() - stat.lastTickAt) : null,
+                lastError: providerStatus.lastError || null,
+                lastClose: providerStatus.lastClose || null,
+                lastConnectedAt: Number(providerStatus.lastConnectedAt || 0),
+                connectionAttempts: Number(providerStatus.connectionAttempts || 0)
+            });
+        }
+        return Array.from(providers.values());
+    }
+
     getMetrics() {
         const symbols = Array.from(this._symbolStats.entries()).map(([symbol, stat]) => ({
             symbol,
@@ -246,8 +283,8 @@ class MarketFeed {
     async feedBar(runtimeId, bar) {
         const { registry } = this._resolveDeps();
         const entry = registry.get(runtimeId);
-        if (!entry) return;
-        await this._feedRuntime(entry, {
+        if (!entry || entry.actualState !== "ACTIVE") return;
+        const processed = await this._feedRuntime(entry, {
             symbol: bar.symbol,
             time: bar.time,
             price: bar.close,
@@ -257,11 +294,160 @@ class MarketFeed {
             close: bar.close,
             volume: bar.volume
         }, { source: "bar" });
+        if (processed !== false) this._publishClosedRuntimeCandle(entry, bar);
     }
 
+    _publishClosedRuntimeCandle(entry, bar) {
+        const symbol = String(bar?.symbol || "").trim().toUpperCase();
+        const time = Number(bar?.time);
+        const values = [bar?.open, bar?.high, bar?.low, bar?.close].map(Number);
+        if (!symbol || !Number.isFinite(time) || !values.every(Number.isFinite)) return;
+
+        bus.emit(EVENTS.MARKET.CANDLE, {
+            runtimeId: entry.runtimeId,
+            symbol,
+            timeframe: entry.instance?.timeframe || "1m",
+            time,
+            open: values[0],
+            high: values[1],
+            low: values[2],
+            close: values[3],
+            volume: Number(bar.volume || 0),
+            isClosed: true
+        }, {
+            userId: entry.userId,
+            accountId: entry.accountId || null,
+            runtimeId: entry.runtimeId,
+            symbol,
+            ts: Date.now()
+        });
+    }
+
+    _publishRuntimeCandle(entry, symbol) {
+        const instance = entry?.instance;
+        if (typeof instance?.getActiveCandle !== "function") return;
+
+        const active = instance.getActiveCandle(symbol);
+        if (!active || !Number.isFinite(Number(active.time))) return;
+
+        const previousTime = this._runtimeCandleTimes.get(entry.runtimeId);
+        if (previousTime !== undefined && Number(active.time) > previousTime &&
+            typeof instance.getLatestCandle === "function") {
+            const closed = instance.getLatestCandle(symbol);
+            if (closed && Number(closed.time) === previousTime) {
+                bus.emit(EVENTS.MARKET.CANDLE, {
+                    ...closed,
+                    runtimeId: entry.runtimeId,
+                    symbol,
+                    timeframe: instance.timeframe || "1m",
+                    isClosed: true
+                }, {
+                    userId: entry.userId,
+                    accountId: entry.accountId || null,
+                    runtimeId: entry.runtimeId,
+                    symbol,
+                    ts: Date.now()
+                });
+            }
+        }
+
+        this._runtimeCandleTimes.set(entry.runtimeId, Number(active.time));
+        bus.emit(EVENTS.MARKET.CANDLE, {
+            ...active,
+            runtimeId: entry.runtimeId,
+            symbol,
+            timeframe: instance.timeframe || "1m",
+            isClosed: false
+        }, {
+            userId: entry.userId,
+            accountId: entry.accountId || null,
+            runtimeId: entry.runtimeId,
+            symbol,
+            ts: Date.now()
+        });
+    }
+
+    _publishRuntimeCandle(entry, symbol) {
+        const instance = entry?.instance;
+        if (typeof instance?.getActiveCandle !== "function") return;
+
+        const active = instance.getActiveCandle(symbol);
+        if (!active || !Number.isFinite(Number(active.time))) return;
+
+        const previousTime = this._runtimeCandleTimes.get(entry.runtimeId);
+        if (previousTime !== undefined && Number(active.time) > previousTime &&
+            typeof instance.getLatestCandle === "function") {
+            const closed = instance.getLatestCandle(symbol);
+            if (closed && Number(closed.time) === previousTime) {
+                bus.emit(EVENTS.MARKET.CANDLE, {
+                    ...closed,
+                    runtimeId: entry.runtimeId,
+                    symbol,
+                    timeframe: instance.timeframe || "1m",
+                    isClosed: true
+                }, {
+                    userId: entry.userId,
+                    accountId: entry.accountId || null,
+                    runtimeId: entry.runtimeId,
+                    symbol,
+                    ts: Date.now()
+                });
+            }
+        }
+
+        this._runtimeCandleTimes.set(entry.runtimeId, Number(active.time));
+        bus.emit(EVENTS.MARKET.CANDLE, {
+            ...active,
+            runtimeId: entry.runtimeId,
+            symbol,
+            timeframe: instance.timeframe || "1m",
+            isClosed: false
+        }, {
+            userId: entry.userId,
+            accountId: entry.accountId || null,
+            runtimeId: entry.runtimeId,
+            symbol,
+            ts: Date.now()
+        });
+    }
+
+    /**
+     * Serialize hook execution per runtime. Overlapping executions for the same
+     * runtime are forbidden (RT-10). The queue is bounded; packets beyond the
+     * depth limit are dropped and reported instead of growing without limit.
+     */
     async _feedRuntime(entry, tick, context = { source: "tick" }) {
+        const runtimeId = entry?.runtimeId;
+        if (!runtimeId) return this._dispatchRuntime(entry, tick, context);
+
+        const depth = (this._dispatchDepths.get(runtimeId) || 0) + 1;
+        if (depth > MarketFeed.MAX_DISPATCH_DEPTH) {
+            log.warn(`[STRATEGY:${runtimeId}] dispatch queue full (${depth}); packet dropped`);
+            return false;
+        }
+        this._dispatchDepths.set(runtimeId, depth);
+
+        const previous = this._dispatchQueues.get(runtimeId) || Promise.resolve();
+        const current = previous
+            .catch(() => {})
+            .then(() => this._dispatchRuntime(entry, tick, context));
+
+        this._dispatchQueues.set(runtimeId, current);
+        try {
+            return await current;
+        } finally {
+            const remaining = (this._dispatchDepths.get(runtimeId) || 1) - 1;
+            if (remaining <= 0) this._dispatchDepths.delete(runtimeId);
+            else this._dispatchDepths.set(runtimeId, remaining);
+            if (this._dispatchQueues.get(runtimeId) === current) {
+                this._dispatchQueues.delete(runtimeId);
+            }
+        }
+    }
+
+    async _dispatchRuntime(entry, tick, context = { source: "tick" }) {
         const { instance, broker } = entry;
-        if (!instance || !broker) return false;
+        if (!instance || !broker || entry.actualState !== "ACTIVE") return false;
 
         if (typeof broker.onTick === "function") {
             try { await broker.onTick(tick); } catch (_) { /* best effort */ }
@@ -284,23 +470,37 @@ class MarketFeed {
         };
 
         let signal = null;
-        let timeoutHandle = null;
         try {
-            const STRATEGY_TIMEOUT_MS = Number(process.env.COREX_STRATEGY_TIMEOUT_MS || 2000);
-            const timeoutPromise = new Promise((_, reject) => {
-                timeoutHandle = setTimeout(() => reject(new Error(
-                    `STRATEGY_TIMEOUT: next() did not return within ${STRATEGY_TIMEOUT_MS}ms. ` +
-                    `Tick dropped. Check for blocking computation in your strategy.`
-                )), STRATEGY_TIMEOUT_MS);
-            });
-            const strategyResult = await Promise.race([
-                Promise.resolve().then(() => instance.onMarketData(packet, context)),
-                timeoutPromise
-            ]);
-            if (timeoutHandle) clearTimeout(timeoutHandle);
-            signal = strategyResult;
+            const timeoutMs = Number(process.env.COREX_STRATEGY_TIMEOUT_MS || 2000);
+            const startedAt = Date.now();
+            signal = instance.onMarketData(packet, context);
+
+            if (signal && typeof signal.then === "function") {
+                // Promise-returning hooks are invalid (STRATEGY_ASYNC_HOOK).
+                // The legacy await is retained for compatibility, but it is
+                // explicitly non-cancellable: the orphaned hook may still be
+                // running after the timeout.
+                log.warn(
+                    `[STRATEGY:${entry.runtimeId}] STRATEGY_ASYNC_HOOK: onMarketData returned a Promise; ` +
+                    `awaiting with ${timeoutMs}ms timeout (non-cancellable)`
+                );
+                signal = await this._withTimeout(signal, timeoutMs, entry.runtimeId);
+            } else {
+                const elapsed = Date.now() - startedAt;
+                if (elapsed > timeoutMs) {
+                    log.warn(
+                        `[STRATEGY:${entry.runtimeId}] STRATEGY_TIMEOUT: synchronous dispatch took ` +
+                        `${elapsed}ms (> ${timeoutMs}ms); already completed, cannot cancel`
+                    );
+                }
+            }
+
+            try {
+                this._publishRuntimeCandle(entry, packet.symbol);
+            } catch (candleError) {
+                log.warn(`[CANDLE:${entry.runtimeId}] publish failed: ${candleError.message}`);
+            }
         } catch (e) {
-            if (timeoutHandle) clearTimeout(timeoutHandle);
             log.error(`[STRATEGY:${entry.runtimeId}] onMarketData threw: ${e.message}`);
             try {
                 const { onStrategyCrash } = this._resolveDeps();
@@ -321,6 +521,8 @@ class MarketFeed {
                 instance._syncPositionSnapshot(broker.getPositionSnapshot());
             }
 
+            this._dispatchFill(entry, signal, result);
+
             bus.emit(EVENTS.STRATEGY.SIGNAL_EXECUTED, {
                 runtimeId: entry.runtimeId,
                 strategyName: entry.strategyName,
@@ -338,7 +540,95 @@ class MarketFeed {
         }
         return true;
     }
+
+    _withTimeout(promise, timeoutMs, runtimeId) {
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                const err = new Error(
+                    `STRATEGY_TIMEOUT: onMarketData did not return within ${timeoutMs}ms ` +
+                    `(non-cancellable; result ignored)`
+                );
+                err.code = "STRATEGY_TIMEOUT";
+                reject(err);
+            }, timeoutMs);
+            promise.then(
+                (value) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve(value);
+                },
+                (error) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    reject(error);
+                }
+            );
+        });
+    }
+
+    _dispatchFill(entry, signal, result) {
+        if (!result || typeof result !== "object") return;
+        const status = String(result.status || "").toUpperCase();
+        const filledQty = Number(result.filled ?? result.quantity ?? 0);
+        const isConfirmed = (status === "FILLED" || status === "PARTIALLY_FILLED") &&
+            Number.isFinite(filledQty) && filledQty > 0;
+        if (!isConfirmed) return;
+
+        const fillId = result.executionId || result.execution_id ||
+            result.fillId || result.fill_id || result.orderId || result.order_id || null;
+        if (fillId && this._wasFillDispatched(entry.runtimeId, fillId)) return;
+
+        const fillPrice = Number(result.avgFillPrice ?? result.fillPrice ?? result.price ?? signal.price);
+        const fill = {
+            ...result,
+            symbol: result.symbol || signal.symbol,
+            side: result.side || signal.side,
+            quantity: filledQty,
+            fill_price: Number.isFinite(fillPrice) ? fillPrice : Number(signal.price),
+            filled_at: Number(result.timestamp || result.filled_at || Date.now()),
+            orderId: result.orderId || result.order_id || null,
+            executionId: result.executionId || result.execution_id || null,
+            intent: signal.intent
+        };
+
+        try {
+            const ret = entry.instance.onFill(fill);
+            if (ret && typeof ret.then === "function") {
+                log.warn(`[FILL:${entry.runtimeId}] STRATEGY_ASYNC_HOOK: onFill returned a Promise; ignored`);
+            }
+        } catch (e) {
+            log.error(`[FILL:${entry.runtimeId}] onFill threw: ${e.message}`);
+        }
+
+        if (fillId) this._markFillDispatched(entry.runtimeId, fillId);
+    }
+
+    _wasFillDispatched(runtimeId, fillId) {
+        const seen = this._dispatchedFills.get(runtimeId);
+        return !!seen && seen.has(fillId);
+    }
+
+    _markFillDispatched(runtimeId, fillId) {
+        let seen = this._dispatchedFills.get(runtimeId);
+        if (!seen) {
+            seen = new Set();
+            this._dispatchedFills.set(runtimeId, seen);
+        }
+        seen.add(fillId);
+        if (seen.size > MarketFeed.MAX_TRACKED_FILLS) {
+            const oldest = seen.values().next().value;
+            seen.delete(oldest);
+        }
+    }
 }
+
+MarketFeed.MAX_DISPATCH_DEPTH = 100;
+MarketFeed.MAX_TRACKED_FILLS = 1000;
 
 const marketFeed = new MarketFeed();
 marketFeed.MarketFeed = MarketFeed;

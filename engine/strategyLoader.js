@@ -485,6 +485,10 @@ async function reloadStrategy(id) {
 }
 
 async function startStrategy(id, options = {}) {
+    const engineStatus = String(_engine?.status || '').toUpperCase();
+    if (engineStatus === "STOPPING" || engineStatus === "IDLE") {
+        return { ok: false, reason: "ENGINE_NOT_RUNNING" };
+    }
     const userId = options.userId || parseScopedId(id).userId || 'system';
 
     _startInFlight.set(id, (_startInFlight.get(id) || 0) + 1);
