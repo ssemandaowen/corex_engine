@@ -1,6 +1,6 @@
 # R2 — Strategy API Runtime Correctness and Security
 
-**Status:** EVIDENCE COMPLETE (worktree on HEAD `de33ad8`, uncommitted per no-deletion/preserve-worktree constraint)
+**Status:** EVIDENCE COMPLETE — committed as `19ec013` on branch `r2/runtime-correctness-and-security` (base `de33ad8`). Remaining unrelated worktree edits stay uncommitted per the preserve-worktree constraint.
 **Started:** 2026-12-12
 **Owner:** Owen Ssemanda
 **Authority:** `plans/architecture/STRATEGY_API_TARGET_ARCHITECTURE.md` v1.0.0 (APPROVED)
@@ -107,7 +107,7 @@ Stop and report instead of proceeding if:
 
 ## 7. Evidence log
 
-Worktree state for every row: HEAD `de33ad8` + uncommitted R2 edits (required by the preserve-dirty-worktree constraint). Commands run from repo root unless a package path is shown.
+Evidence commit: `19ec013` on `r2/runtime-correctness-and-security` (base `de33ad8`). Files in that commit carry co-located pre-R2 worktree edits in the runtime files; `engine/strategyLoader.js` is committed gate-only so pending desired-state work stays uncommitted. Commands run from repo root unless a package path is shown.
 
 | Date | Item | Change | Test/evidence | Result |
 |---|---|---|---|---|
