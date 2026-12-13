@@ -301,13 +301,17 @@ describe("Strategy API generated contract", () => {
     test("every contract entry has a valid classification and complete editor metadata", () => {
         const allowedKinds = new Set(["hook", "method", "command", "contextField", "helper", "static"]);
         const allowedStatuses = new Set(["verified", "verified-with-divergence", "deprecated"]);
-        const allowedStability = new Set(["stable", "experimental", "deprecated", "internal"]);
+        const allowedStability = new Set(["stable", "experimental", "deprecated"]);
         const allowedClassification = new Set(["canonical", "deprecated", "internal"]);
         for (const member of contract.members) {
             expect(allowedKinds.has(member.kind)).toBe(true);
             expect(allowedStatuses.has(member.implementationStatus)).toBe(true);
             expect(allowedStability.has(member.stability)).toBe(true);
             expect(allowedClassification.has(member.classification)).toBe(true);
+            expect(member.stability).not.toBe("internal");
+            if (member.classification === "internal") {
+                expect(["stable", "experimental"]).toContain(member.stability);
+            }
             expect(typeof member.implemented).toBe("boolean");
             expect(member.owner.startsWith("src/")).toBe(true);
             expect(member.conformanceTest).toBeTruthy();
