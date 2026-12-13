@@ -63,9 +63,9 @@ The persistent `ctx` object exposes:
 - `ctx.go.long(quantity?, price?)`
 - `ctx.go.short(quantity?, price?)`
 - `ctx.go.scale(quantity?, price?)`
-- `ctx.go.protect({ sl?, tp?, trailPct? })`
+- `ctx.go.protect({ sl?, tp?, trailPct? })` — experimental only; hidden from editor completion because PROTECT is not normalized by the host signal path. It does not place or enforce broker protection. See the approved target architecture OD-03.
 
-The returned values are intents/signals for the host. They are not proof that a broker accepted or filled an order.
+The returned values are intents/signals for the host. They are not proof that a broker accepted or filled an order. `ctx.go.protect` is an experimental exception: its PROTECT object is not currently accepted by the canonical signal path.
 
 ## Indicator access
 

@@ -3,14 +3,15 @@
 const path = require("path");
 const {
     ENTRYPOINT_METHODS,
-    CORE_METHOD_MANIFEST,
     getIndicatorNameSet,
-    getIndicatorNameLowerSet
+    getIndicatorNameLowerSet,
+    getStrategyContract
 } = require("./StrategyManifest");
 const { Strategy, MAX_ALLOWED_LOOKBACK } = require("../Strategy");
 const { assertSafeInstance, UnsafeStrategyInstanceError } = require("./assertSafeInstance");
+const { PARAMETER_DIALECT } = require("../params/spec");
 
-const NUMERIC_TYPES = new Set(["integer", "number", "float"]);
+const NUMERIC_TYPES = new Set(["integer", "number", ...(PARAMETER_DIALECT.aliases.number || [])]);
 
 class StrategyValidator {
     static validate(StrategyClass, options = {}) {
@@ -149,7 +150,9 @@ class StrategyValidator {
     }
 
     static _validateMethods(instance, errors, warnings, info) {
-        const availableEntrypoints = ENTRYPOINT_METHODS.filter((name) => typeof instance[name] === "function");
+        const availableEntrypoints = ENTRYPOINT_METHODS.filter((name) => instance._userHooks && typeof instance._userHooks[name] === "function");
+        const legacyGenerateSignal = typeof instance.generateSignal === "function" && instance.generateSignal !== Strategy.prototype.generateSignal;
+        if (availableEntrypoints.length === 0 && legacyGenerateSignal) availableEntrypoints.push("generateSignal");
         if (availableEntrypoints.length === 0) {
             errors.push(
                 this._issue("MISSING_ENTRYPOINT", `Strategy must implement at least one entrypoint: ${ENTRYPOINT_METHODS.join(", ")}`, "error", {
@@ -160,23 +163,15 @@ class StrategyValidator {
             info.push(this._issue("ENTRYPOINT_OK", `Strategy entrypoints available: ${availableEntrypoints.join(", ")}`, "info"));
         }
 
-        if (typeof instance._applyDefaults !== "function") {
-            warnings.push(
-                this._issue("MISSING__APPLYDEFAULTS", "Strategy should implement _applyDefaults to apply schema defaults", "warning", {
-                    fix: "_applyDefaults() { ... }",
-                })
-            );
-        } else {
-            info.push(this._issue("APPLYDEFAULTS_OK", "Strategy implements _applyDefaults()", "info"));
-        }
+        if (legacyGenerateSignal) warnings.push(this._issue("DEPRECATED_GENERATE_SIGNAL", "generateSignal() is deprecated; implement onBar() or onTick() instead", "warning"));
 
-        for (const method of ["generateSignal", "onMarketData", "onBar", "onTick"]) {
-            if (typeof instance[method] === "function") {
-                info.push(this._issue("CONTRACT_METHOD", `Strategy implements ${method}() method`, "info"));
+        for (const method of ENTRYPOINT_METHODS) {
+            if (instance._userHooks && typeof instance._userHooks[method] === "function") {
+                info.push(this._issue("CONTRACT_METHOD", `Strategy implements ${method}() hook`, "info"));
             }
         }
 
-        const helperMethods = CORE_METHOD_MANIFEST.map((m) => m.label);
+        const helperMethods = getStrategyContract().authoring.members.filter((member) => member.kind === "method" && member.stability !== "internal").map((member) => member.name);
         const available = helperMethods.filter((name) => typeof instance[name] === "function");
         if (available.length > 0) {
             info.push(this._issue("HELPERS_AVAILABLE", `${available.length} helper methods available`, "info"));
@@ -184,11 +179,13 @@ class StrategyValidator {
     }
 
     static _validateIndicatorUsage(StrategyClass, warnings, info) {
-        const src = String(StrategyClass || "");
-        const indicatorMatches = [...src.matchAll(/this\.indicators\.([A-Za-z_][A-Za-z0-9_]*)/g)];
-        if (indicatorMatches.length === 0) return;
-
-        const used = Array.from(new Set(indicatorMatches.map((m) => m[1])));
+        const declared = StrategyClass && StrategyClass.indicators && typeof StrategyClass.indicators === "object"
+            ? StrategyClass.indicators
+            : {};
+        const used = Array.from(new Set(Object.values(declared)
+            .map((definition) => typeof definition === "string" ? definition : definition && definition.type)
+            .filter(Boolean)));
+        if (used.length === 0) return;
         const known = getIndicatorNameSet();
         const knownLower = getIndicatorNameLowerSet();
 
@@ -207,7 +204,7 @@ class StrategyValidator {
                 return;
             }
             warnings.push(
-                this._issue("UNKNOWN_INDICATOR", `Indicator '${name}' is not exported by technicalindicators`, "warning", {
+                this._issue("UNKNOWN_INDICATOR", `Indicator '${name}' is not registered by CoreX IndicatorRegistry`, "warning", {
                     fix: "Use a valid indicator name.",
                 })
             );
@@ -252,6 +249,10 @@ class StrategyValidator {
             }
 
             const specType = spec.type;
+            if (specType && !PARAMETER_DIALECT.types.includes(String(specType).toLowerCase())) {
+                warnings.push(this._issue("UNSUPPORTED_PARAMETER_TYPE", "Parameter '" + key + "' uses unsupported type '" + specType + "'", "warning"));
+                continue;
+            }
 
             if (Array.isArray(spec.enum) && spec.enum.length > 0) {
                 const raw = instance[key];
@@ -302,10 +303,12 @@ class StrategyValidator {
     static _checkAntiPatterns(StrategyClass, errors, warnings) {
         const src = String(StrategyClass);
 
-        // The contract has no safeRule helper and no isWarmedUp method; guard
-        // checks use ctx.hasBars/ctx.requireBars. Do not require members that
-        // do not exist.
-        if (/\basync\s+(onStart|onBar|onTick|onFill|onStop)\s*\(/.test(src)) {
+        // No author-facing safeRule helper or ctx.isWarmedUp field is part of
+        // the contract. Strategy.isWarmedUp() is an internal runtime utility;
+        // author code should use ctx.hasBars/ctx.requireBars instead.
+        const hookNames = getStrategyContract().authoring.hooks.map((hook) => hook.name);
+        const asyncHookPattern = new RegExp("\\basync\\s+(?:" + hookNames.join("|") + ")\\s*\\(");
+        if (asyncHookPattern.test(src)) {
             errors.push(
                 this._issue("ASYNC_HOOK", "Strategy hooks must be synchronous; async hooks are rejected at runtime", "error", {
                     fix: "Remove async/await from lifecycle hooks.",

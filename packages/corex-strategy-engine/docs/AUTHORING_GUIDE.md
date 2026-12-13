@@ -2,7 +2,7 @@
 
 This guide describes the strategy contract implemented by `corex-strategy-engine`. It is intended for developers writing, validating, backtesting and operating CoreX strategies.
 
-> Source of truth: the package implementation and its canonical template. CoreX's application engine owns data connections, runtime scheduling, broker execution, database persistence, risk controls and event transport. Strategy code must not replace those services.
+> Source of truth: the versioned package contract in `src/contract/registry.js`, checked against the implementation by contract-conformance tests. The runtime, authoring, editor and parameter views are generated from that contract and the actual indicator registry. CoreX's application engine owns data connections, runtime scheduling, broker execution, database persistence, risk controls and event transport. Strategy code must not replace those services.
 
 ## 1. Mental model
 
@@ -265,7 +265,7 @@ Context commands implemented by ContextBuilder:
 | `ctx.go.short(qty?, price?)` | Calls the strategy short-entry helper. Defaults quantity to 1 and price to `ctx.close`. |
 | `ctx.go.scale(qty?, price?)` | Calls long entry with `allowScaling: true`. |
 | `ctx.flat(qty?, price?)` | Calls the strategy close/flat helper. |
-| `ctx.go.protect({ sl?, tp?, trailPct? })` | Returns a PROTECT intent object containing the supplied levels and current symbol. |
+| `ctx.go.protect({ sl?, tp?, trailPct? })` | **Experimental — not editor-supported.** Returns a PROTECT object that is not in the canonical intent set and is not normalized by the host signal path. Do not rely on it for protection or risk enforcement; see OD-03. |
 
 The base Strategy also exposes signal helpers such as `entryLong`, `entryShort`, `exitLong`, `exitShort`, `exitAll`, `flipToLong` and `flipToShort`. These create normalized signals and update the package's local position manager. The host still owns actual order routing, risk checks, broker acknowledgement, order state and fill confirmation.
 

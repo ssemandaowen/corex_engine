@@ -111,9 +111,14 @@ router.get("/", (req, res) => {
 });
 
 // 1b. STRATEGY MANIFEST (must be before /:id route)
-router.get("/manifest", (_req, res) => {
+router.get("/manifest", (req, res) => {
     try {
-        return res.json({ success: true, payload: getStrategyManifestPayload() });
+        const payload = getStrategyManifestPayload();
+        const etag = `"${payload.sourceFingerprint}"`;
+        res.set("ETag", etag);
+        res.set("Cache-Control", "private, max-age=300, must-revalidate");
+        if (req.get("If-None-Match") === etag) return res.status(304).end();
+        return res.json({ success: true, payload });
     } catch (err) {
         return res.status(500).json({ success: false, error: "MANIFEST_FAILED", message: err.message });
     }

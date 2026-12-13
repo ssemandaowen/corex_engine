@@ -3,6 +3,8 @@
 const { normalizeSchema } = require("./spec");
 const { validateValue } = require("./validate");
 
+const PARAMETER_RESOLUTION_ORDER = Object.freeze(["default", "saved", "override"]);
+
 function clone(value) {
     if (value && typeof value === "object") {
         try { return JSON.parse(JSON.stringify(value)); } catch { return value; }
@@ -17,12 +19,14 @@ function resolve(schema, saved = {}, overrides = {}) {
     const errors = [];
     const warnings = [];
 
-    for (const [key, spec] of Object.entries(specs)) {
-        if (spec.default !== undefined) {
-            params[key] = clone(spec.default);
-            provenance[key] = "default";
+    const applyDefaults = () => {
+        for (const [key, spec] of Object.entries(specs)) {
+            if (spec.default !== undefined) {
+                params[key] = clone(spec.default);
+                provenance[key] = "default";
+            }
         }
-    }
+    };
 
     const apply = (source, label) => {
         if (!source || typeof source !== "object" || Array.isArray(source)) return;
@@ -49,8 +53,10 @@ function resolve(schema, saved = {}, overrides = {}) {
         }
     };
 
-    apply(saved, "saved");
-    apply(overrides, "override");
+    for (const sourceName of PARAMETER_RESOLUTION_ORDER) {
+        if (sourceName === "default") applyDefaults();
+        else apply(sourceName === "saved" ? saved : overrides, sourceName);
+    }
 
     for (const [key, spec] of Object.entries(specs)) {
         if (spec.required && (params[key] === undefined || params[key] === null)) {
@@ -65,4 +71,4 @@ function resolve(schema, saved = {}, overrides = {}) {
     return { params, provenance, errors, warnings };
 }
 
-module.exports = { resolve };
+module.exports = { resolve, PARAMETER_RESOLUTION_ORDER };

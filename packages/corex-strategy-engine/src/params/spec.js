@@ -1,5 +1,12 @@
 "use strict";
 
+const PARAMETER_DIALECT = Object.freeze({
+    version: "1.0.0",
+    types: Object.freeze(["integer", "number", "float", "boolean", "string", "array", "object"]),
+    constraints: Object.freeze(["default", "min", "max", "minimum", "maximum", "step", "enum", "required", "minLength", "maxLength", "pattern", "label", "description"]),
+    aliases: Object.freeze({ number: Object.freeze(["float"]), min: Object.freeze(["minimum"]), max: Object.freeze(["maximum"]) })
+});
+
 function normalizeSpec(raw) {
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
         const type = typeof raw === "number" ? (Number.isInteger(raw) ? "integer" : "number")
@@ -85,6 +92,7 @@ function diffParams(currentParams, newParams) {
 }
 
 module.exports = {
+    PARAMETER_DIALECT,
     normalizeSpec,
     normalizeSchema,
     serializeSchema,

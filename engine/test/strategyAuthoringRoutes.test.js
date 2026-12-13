@@ -25,6 +25,7 @@ jest.mock("@utils/stateController", () => ({
 const db = require("@core/services/postgres");
 const loader = require("@core/core/loader/StrategyLoader");
 const router = require("@core/routes/strategyController");
+const { StrategyManifest } = require("corex-strategy-engine");
 
 function findHandler(path, method) {
     const layer = router.stack.find(
@@ -43,13 +44,17 @@ function makeRes() {
         headers: {},
         set(name, value) { this.headers[name] = value; return this; },
         status(code) { this.statusCode = code; return this; },
-        json(payload) { this.body = payload; resolve(this); return this; }
+        json(payload) { this.body = payload; resolve(this); return this; },
+        end() { resolve(this); return this; }
     };
     return { res, done };
 }
 
-function req({ id = "Alpha", body = {}, sub = "u1" } = {}) {
-    return { params: { id }, body, user: { sub } };
+function req({ id = "Alpha", body = {}, sub = "u1", headers = {} } = {}) {
+    return {
+        params: { id }, body, user: { sub }, headers,
+        get(name) { return headers[String(name).toLowerCase()] || headers[name]; }
+    };
 }
 
 beforeEach(() => {
@@ -57,6 +62,30 @@ beforeEach(() => {
     loader.validateSource.mockReset();
     loader.reload.mockReset();
     loader.invalidate.mockReset();
+});
+
+describe("GET /api/strategies/manifest", () => {
+    test("serves the generated contract with a fingerprint ETag and private cache policy", async () => {
+        const expected = StrategyManifest.getStrategyManifestPayload();
+        const { res, done } = makeRes();
+        await findHandler("/manifest", "get")(req(), res);
+        await done;
+
+        expect(res.statusCode).toBe(200);
+        expect(res.headers.ETag).toBe("\"" + expected.sourceFingerprint + "\"");
+        expect(res.headers["Cache-Control"]).toBe("private, max-age=300, must-revalidate");
+        expect(res.body).toEqual({ success: true, payload: expected });
+    });
+
+    test("returns 304 when the contract fingerprint is unchanged", async () => {
+        const expected = StrategyManifest.getStrategyManifestPayload();
+        const { res, done } = makeRes();
+        await findHandler("/manifest", "get")(req({ headers: { "if-none-match": "\"" + expected.sourceFingerprint + "\"" } }), res);
+        await done;
+
+        expect(res.statusCode).toBe(304);
+        expect(res.body).toBeNull();
+    });
 });
 
 describe("GET /api/strategies/docs", () => {

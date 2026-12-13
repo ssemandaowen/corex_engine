@@ -101,7 +101,7 @@ describe("StrategyManifest exposes exactly one series descriptor", () => {
     test("only one entry labelled series exists, with the real 3-arg signature", () => {
         const seriesEntries = CORE_METHOD_MANIFEST.filter((m) => m.label === "series");
         expect(seriesEntries).toHaveLength(1);
-        expect(seriesEntries[0].signature).toBe("series(symbol, field = 'close', n?)");
+        expect(seriesEntries[0].signature).toBe("series(symbol, field = \"close\", n = null)");
     });
 
     test("no duplicate labels exist anywhere in the manifest", () => {

@@ -14,6 +14,7 @@ const { ContextBuilder } = require("./src/ContextBuilder");
 const { getStrategyApi } = require("./src/StrategyIntrospection");
 const StrategyValidator = require("./src/validation/StrategyValidator");
 const StrategyManifest = require("./src/validation/StrategyManifest");
+const StrategyContract = require("./src/contract/registry");
 const { assertSafeInstance, UnsafeStrategyInstanceError } = require("./src/validation/assertSafeInstance");
 const Position = require("./src/Position");
 const PlotBuffer = require("./src/PlotBuffer");
@@ -41,6 +42,8 @@ module.exports = {
     getStrategyApi,
     StrategyValidator,
     StrategyManifest,
+    StrategyContract,
+    getStrategyContract: StrategyContract.getStrategyContract,
     assertSafeInstance,
     UnsafeStrategyInstanceError,
     Position,
