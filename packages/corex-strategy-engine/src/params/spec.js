@@ -50,6 +50,7 @@ function serializeSchema(schema) {
         step: spec.step,
         label: spec.label ?? key,
         description: spec.description ?? "",
+        required: spec.required === true,
         enum: spec.enum,
         minLength: spec.minLength,
         maxLength: spec.maxLength,

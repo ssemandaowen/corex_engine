@@ -1,7 +1,7 @@
 "use strict";
 
 const { normalizeSchema } = require("./spec");
-const { validateValue } = require("./validate");
+const { validateValue, validateSchema } = require("./validate");
 
 function applyPatch(params = {}, patch, schema) {
     const result = { valid: true, applied: {}, errors: {} };
@@ -13,6 +13,10 @@ function applyPatch(params = {}, patch, schema) {
         return result;
     }
     const specs = normalizeSchema(schema);
+    for (const schemaError of validateSchema(schema)) {
+        result.valid = false;
+        result.errors[schemaError.key] = schemaError.message;
+    }
     for (const [key, raw] of Object.entries(patch)) {
         const spec = specs[key];
         if (!spec) {
@@ -26,6 +30,16 @@ function applyPatch(params = {}, patch, schema) {
             result.errors[key] = checked.error.message;
         } else {
             result.applied[key] = checked.value;
+        }
+    }
+
+    if (result.valid) {
+        const merged = { ...(params || {}), ...result.applied };
+        for (const [key, spec] of Object.entries(specs)) {
+            if (spec.required && (merged[key] === undefined || merged[key] === null)) {
+                result.valid = false;
+                result.errors[key] = `Parameter '${key}' is required`;
+            }
         }
     }
     return result;

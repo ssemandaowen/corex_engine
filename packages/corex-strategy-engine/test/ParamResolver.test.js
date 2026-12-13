@@ -88,12 +88,35 @@ describe("resolveParams", () => {
     });
 
     test("stale saved keys are only warnings and are dropped", () => {
-        const { params, errors, warnings } = resolveParams(schema, { removed: 42 }, {});
+        const { params, errors, warnings, provenance } = resolveParams(schema, { removed: 42 }, {});
         expect(errors).toEqual([]);
         expect(warnings).toEqual([
             expect.objectContaining({ code: "PARAM_STALE", key: "removed" })
         ]);
         expect(params).not.toHaveProperty("removed");
+        expect(provenance.removed).toBe("stale-dropped");
+    });
+
+    test("resolution reports normalization warnings and dialect metadata", () => {
+        const result = resolveParams(
+            { qty: { default: 1, type: "integer" }, flag: { default: false, type: "boolean" } },
+            {},
+            { qty: "7", flag: "true" }
+        );
+        expect(result.errors).toEqual([]);
+        expect(result.warnings).toEqual([
+            expect.objectContaining({ code: "PARAM_NORMALIZED", key: "qty", source: "override" }),
+            expect.objectContaining({ code: "PARAM_NORMALIZED", key: "flag", source: "override" })
+        ]);
+        expect(result.dialectVersion).toBe("1.0.0");
+        expect(result.resolutionOrder).toEqual(["default", "saved", "override"]);
+    });
+
+    test("unknown schema types and constraints fail at resolution", () => {
+        expect(resolveParams({ bad: { type: "currency" } }, {}, {}).errors)
+            .toEqual([expect.objectContaining({ code: "PARAM_SCHEMA_INVALID", key: "bad" })]);
+        expect(resolveParams({ bad: { type: "number", mystery: true } }, {}, {}).errors)
+            .toEqual([expect.objectContaining({ code: "PARAM_SCHEMA_INVALID", key: "bad" })]);
     });
 
     test("ParamResolutionError carries the first code and is non-retryable", () => {

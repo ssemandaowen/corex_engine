@@ -1,7 +1,8 @@
 "use strict";
 
 const { normalizeSchema } = require("./spec");
-const { validateValue } = require("./validate");
+const { validateValue, validateSchema } = require("./validate");
+const { PARAMETER_DIALECT } = require("./spec");
 
 const PARAMETER_RESOLUTION_ORDER = Object.freeze(["default", "saved", "override"]);
 
@@ -18,6 +19,18 @@ function resolve(schema, saved = {}, overrides = {}) {
     const provenance = {};
     const errors = [];
     const warnings = [];
+
+    const schemaErrors = validateSchema(schema);
+    if (schemaErrors.length) {
+        return {
+            params,
+            provenance,
+            errors: schemaErrors,
+            warnings,
+            dialectVersion: PARAMETER_DIALECT.version,
+            resolutionOrder: [...PARAMETER_RESOLUTION_ORDER]
+        };
+    }
 
     const applyDefaults = () => {
         for (const [key, spec] of Object.entries(specs)) {
@@ -41,6 +54,7 @@ function resolve(schema, saved = {}, overrides = {}) {
                         : `Stored parameter '${key}' is no longer defined by this strategy and was dropped`
                 };
                 (label === "override" ? errors : warnings).push(entry);
+                if (label === "saved") provenance[key] = "stale-dropped";
                 continue;
             }
             const result = validateValue(spec, raw, { key, mode: "patch" });
@@ -50,6 +64,16 @@ function resolve(schema, saved = {}, overrides = {}) {
             }
             params[key] = result.value;
             provenance[key] = label;
+            if (result.value !== raw) {
+                warnings.push({
+                    code: "PARAM_NORMALIZED",
+                    key,
+                    message: `Parameter '${key}' was normalized from ${typeof raw} to ${typeof result.value}`,
+                    source: label,
+                    from: raw,
+                    to: result.value
+                });
+            }
         }
     };
 
@@ -68,7 +92,7 @@ function resolve(schema, saved = {}, overrides = {}) {
         }
     }
 
-    return { params, provenance, errors, warnings };
+    return { params, provenance, errors, warnings, dialectVersion: PARAMETER_DIALECT.version, resolutionOrder: [...PARAMETER_RESOLUTION_ORDER] };
 }
 
 module.exports = { resolve, PARAMETER_RESOLUTION_ORDER };

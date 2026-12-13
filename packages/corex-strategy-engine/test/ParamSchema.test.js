@@ -8,7 +8,7 @@ describe("ParamSchema & serializeSchema Integration", () => {
         static symbols = ["EURUSD"];
         static params = {
             threshold: { type: "number", default: 1.1500, min: 1.0, max: 2.0, label: "Threshold", description: "Entry threshold" },
-            period: { type: "integer", default: 14, min: 2, max: 100, label: "Period" }
+            period: { type: "integer", default: 14, min: 2, max: 100, required: true, label: "Period" }
         };
     }
 
@@ -32,6 +32,7 @@ describe("ParamSchema & serializeSchema Integration", () => {
         expect(period).toBeDefined();
         expect(period.default).toBe(14);
         expect(period.type).toBe("integer");
+        expect(period.required).toBe(true);
     });
 
     test("applyPatch validates and coerces parameter patches", () => {

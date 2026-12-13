@@ -3,6 +3,32 @@
 const { normalizeSpec } = require("./spec");
 const { ConfigError } = require("./errors");
 
+const SUPPORTED_PARAMETER_TYPES = Object.freeze(["integer", "number", "float", "boolean", "string", "array", "object"]);
+const SUPPORTED_PARAMETER_CONSTRAINTS = Object.freeze(["type", "default", "min", "max", "minimum", "maximum", "step", "enum", "required", "minLength", "maxLength", "pattern", "label", "description"]);
+
+function validateSchema(schema) {
+    const errors = [];
+    if (!schema || typeof schema !== "object" || Array.isArray(schema)) return errors;
+    for (const [key, rawSpec] of Object.entries(schema)) {
+        const spec = normalizeSpec(rawSpec);
+        if (!SUPPORTED_PARAMETER_TYPES.includes(spec.type)) {
+            errors.push({ code: "PARAM_SCHEMA_INVALID", key, message: `Parameter '${key}' has unsupported type '${spec.type}'` });
+        }
+        for (const constraint of Object.keys(rawSpec && typeof rawSpec === "object" ? rawSpec : {})) {
+            if (!SUPPORTED_PARAMETER_CONSTRAINTS.includes(constraint)) {
+                errors.push({ code: "PARAM_SCHEMA_INVALID", key, message: `Parameter '${key}' has unknown constraint '${constraint}'` });
+            }
+        }
+        if (typeof spec.step !== "undefined" && (!Number.isFinite(spec.step) || spec.step <= 0)) {
+            errors.push({ code: "PARAM_SCHEMA_INVALID", key, message: `Parameter '${key}' step must be a positive finite number` });
+        }
+        if (typeof spec.enum !== "undefined" && !Array.isArray(spec.enum)) {
+            errors.push({ code: "PARAM_SCHEMA_INVALID", key, message: `Parameter '${key}' enum must be an array` });
+        }
+    }
+    return errors;
+}
+
 function fail(key, message, code = "PARAM_INVALID", details = {}) {
     throw new ConfigError(key, message, code, details);
 }
@@ -97,4 +123,4 @@ function validateValue(rawSpec, rawValue, options = {}) {
     return mode === "patch" ? { valid: true, value } : value;
 }
 
-module.exports = { validateValue };
+module.exports = { validateValue, validateSchema, SUPPORTED_PARAMETER_TYPES, SUPPORTED_PARAMETER_CONSTRAINTS };

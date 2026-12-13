@@ -103,4 +103,15 @@ describe("additive params module", () => {
         const result = resolve({ token: { type: "string", required: true } });
         expect(result.errors[0].code).toBe("PARAM_REQUIRED");
     });
+
+    test("patch is atomic and rejects missing required values", () => {
+        const result = applyPatch(
+            { mode: "safe" },
+            { mode: "aggressive" },
+            { mode: { type: "string", required: true }, token: { type: "string", required: true } }
+        );
+        expect(result.valid).toBe(false);
+        expect(result.applied).toEqual({ mode: "aggressive" });
+        expect(result.errors.token).toContain("required");
+    });
 });
