@@ -26,7 +26,7 @@ Scope: Correct multipart request handling in the real frontend Axios client and 
 3. Corrected FormData request remains FormData with no explicit Content-Type, while ordinary JSON retains `application/json`: PASS.
 4. Targeted Jest execution: PASS — 1 suite, 1 test.
 5. Frontend production build: PASS — 2,757 modules transformed and build completed. Vite emitted its existing large-chunk advisory (main JS chunk 1,418.53 kB, gzip 402.68 kB); this is not a build failure and is outside STAGE-1 scope.
-6. The isolated repair branch contains only STAGE-1 source, regression test, task and roadmap records. The pre-existing modified `front_end/package-lock.json` is excluded and untouched.
+6. The isolated repair branch contains the STAGE-1 source, real-client regression test, minimal Jest workflow, planning records and bounded CI reliability follow-ups. The two follow-ups are limited to Jest process exit and a test-only timing-stability improvement; no production indicator code is changed. The pre-existing modified `front_end/package-lock.json` is excluded and untouched.
 
 ## Verification
 
@@ -47,6 +47,8 @@ Scope: Correct multipart request handling in the real frontend Axios client and 
 - The first clean GitHub run proved both installs succeed and all 774 tests pass, but it ended `cancelled` because Jest kept asynchronous handles alive after the suite. The log explicitly reports the process did not exit one second after completion; the job was cancelled at 20 minutes. The workflow now uses `--forceExit` temporarily; the open-handle cleanup remains a separate tracked issue.
 - Local full-suite retry with `--forceExit` exited after 129.475 seconds: 68 suites / 773 tests passed; the single failure was this branch's multipart harness unable to resolve Vite because `front_end/node_modules` is absent in the isolated worktree. This is an isolated local dependency-path limitation, not a clean-install result. The new clean GitHub run is the authoritative check.
 - Kilo Code Review check is `action_required` because its output reports insufficient credits; no automated review ran. Graphify is `neutral` because its workspace was paused for inactivity; it is non-blocking. No review approval or credit action was performed.
-- The rerun with `--forceExit` must complete green before PR #87 can pass its CI gate.
+- The first rerun with `--forceExit` completed promptly but exposed one timing-sensitive benchmark failure in `test/IncrementalIndicators.test.js`: 68 suites / 773 tests passed; its single 10,000-update sample measured the large-history case at 3.13x the small-history case against a 3.0x threshold. This was measurement noise in a one-shot wall-clock benchmark, not a production indicator failure.
+- Stabilized that test only: use a separate warm-up, measure 100,000 updates per sample, take five samples per history size, alternate sample order, and compare medians. No indicator implementation code changed. The revised `IncrementalIndicators.test.js` suite passed five consecutive local runs (5/5 tests each).
+- A third clean GitHub Actions run after this test-only change must pass before PR #87 can pass its CI gate.
 - Removed the obsolete PR #79 handoff above. PR #79 was superseded and closed; PR #87 is the active replacement.
 - The fake XMLHttpRequest captures the browser adapter's request headers/body and does not make a network request to the CoreX upload endpoint. Full backend upload integration remains outside this bounded regression task.

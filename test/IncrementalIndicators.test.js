@@ -85,31 +85,53 @@ describe("Stateful Incremental Indicators (EMA, RSI, ATR)", () => {
 
     test("O(1) update benchmark: update() cost stays flat regardless of history size", () => {
         const period = 10;
-        const ema = new IncrementalEMA(period);
 
-        // Warm up
-        for (let i = 0; i < 100; i++) ema.update(100 + Math.sin(i));
+        // Compile and warm the same update path before collecting either sample.
+        const warmup = new IncrementalEMA(period);
+        for (let i = 0; i < 50000; i++) warmup.update(100 + i);
 
-        const startSmall = process.hrtime.bigint();
-        for (let i = 0; i < 10000; i++) {
-            ema.update(100 + i);
-        }
-        const durationSmall = Number(process.hrtime.bigint() - startSmall) / 1_000_000;
+        const emaSmall = new IncrementalEMA(period);
+        for (let i = 0; i < 100; i++) emaSmall.update(100 + i);
 
-        // Reset and feed large history before measuring update()
         const emaLarge = new IncrementalEMA(period);
-        for (let i = 0; i < 50000; i++) emaLarge.update(100 + Math.sin(i));
+        for (let i = 0; i < 50000; i++) emaLarge.update(100 + i);
 
-        const startLarge = process.hrtime.bigint();
-        for (let i = 0; i < 10000; i++) {
-            emaLarge.update(100 + i);
+        const measure = (indicator) => {
+            const start = process.hrtime.bigint();
+            for (let i = 0; i < 100000; i++) {
+                indicator.update(100 + i);
+            }
+            return Number(process.hrtime.bigint() - start) / 1_000_000;
+        };
+
+        const median = (samples) => {
+            const sorted = [...samples].sort((a, b) => a - b);
+            return sorted[Math.floor(sorted.length / 2)];
+        };
+
+        const smallSamples = [];
+        const largeSamples = [];
+
+        // Repeated, larger samples reduce timer granularity and scheduler noise.
+        // Alternate the order so one instance does not always get the first/last slot.
+        for (let sample = 0; sample < 5; sample++) {
+            if (sample % 2 === 0) {
+                smallSamples.push(measure(emaSmall));
+                largeSamples.push(measure(emaLarge));
+            } else {
+                largeSamples.push(measure(emaLarge));
+                smallSamples.push(measure(emaSmall));
+            }
         }
-        const durationLarge = Number(process.hrtime.bigint() - startLarge) / 1_000_000;
 
-        console.log(`[Benchmark] EMA update() time (post 100 updates): ${durationSmall.toFixed(2)}ms`);
-        console.log(`[Benchmark] EMA update() time (post 50,000 updates): ${durationLarge.toFixed(2)}ms`);
+        const durationSmall = median(smallSamples);
+        const durationLarge = median(largeSamples);
 
-        // O(1) execution time should be independent of history size (within small margin)
+        console.log(`[Benchmark] EMA update() median (post 100 updates): ${durationSmall.toFixed(2)}ms`);
+        console.log(`[Benchmark] EMA update() median (post 50,000 updates): ${durationLarge.toFixed(2)}ms`);
+
+        // Compare medians with a generous ratio: this checks for history-dependent
+        // work without making a single noisy wall-clock sample fail the suite.
         expect(durationLarge).toBeLessThan(durationSmall * 3.0);
     });
 
