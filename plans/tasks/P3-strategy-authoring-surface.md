@@ -1,10 +1,10 @@
 # P3 — Strategy Authoring Surface
 
-**Status:** IMPLEMENTATION COMPLETE — isolated P3-only changes and focused verification are complete on 2026-12-21. P3 remains IN PROGRESS as a roadmap workstream until its PR is reviewed and merged; D4 cleanup remains separately gated.
+**Status:** DONE — PR #88 was squash-merged on 2026-12-21 as `fb1c2ede87f7878ab88c20ab3dbb002d71aaccde`. P3 implementation is complete; D4 `::demo` and orphan-runtime inspection/deletion remain separately gated and were not performed.
 **Implementation:** Kilo Code initial migration; ChatGPT template/controller refinement
 **Implementation commit evidence:** Template/controller/script ownership last changed in `f6e8f2d`; dedicated template contract suite is present in the repository baseline.
-**Current checkout:** `C:\Users\SBUM\Desktop\corex\.worktrees\p3-authoring` on `fix/p3-strategy-authoring-surface-20261220`; clean isolated worktree based on current main snapshot `a4083cefa8f181d537bf5bcdef8ba0e28cee2305`.
-**P3 PR:** https://github.com/ssemandaowen/corex_engine/pull/88 (OPEN, mergeable, not merged). Branch pushed 2026-12-21; the mixed R2/R3 checkout remains untouched.
+**Implementation checkout at PR review:** `C:\Users\SBUM\Desktop\corex\.worktrees\p3-authoring` on `fix/p3-strategy-authoring-surface-20261220`; isolated from the preserved R2/R3 checkout and originally based on `main` snapshot `a4083cefa8f181d537bf5bcdef8ba0e28cee2305`. The final documentation closeout is recorded separately on `docs/corex-closeout-20261221`.
+**P3 PR:** https://github.com/ssemandaowen/corex_engine/pull/88 (MERGED 2026-12-21; squash merge `fb1c2ede87f7878ab88c20ab3dbb002d71aaccde`). Updated branch head `ba513271add58ab58ecd535374e8e0b13c9848a9` includes PR #87 merge `8386a433a0a810070b23ee033b4d1f3a4a36c3cf`; the mixed R2/R3 checkout remains untouched.
 **Started:** 2026-11-22
 **Implementation completed:** 2026-11-23; **isolated and re-verified:** 2026-12-21
 **Dependencies:** P2 DONE (PR #82, merged `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b`), P1 DONE, B3 DONE
@@ -32,7 +32,7 @@
 | `scripts/sync-strategy-manifest.js` | `StrategyManifest` import repointed from `@utils/strategy/StrategyManifest` to `corex-strategy-engine` |
 | `packages/corex-strategy-engine/README.md` | Documents the canonical package-owned starter template and its dedicated contract suite |
 | `test/strategyCompiler.moduleResolution.test.js` | Template path repointed to package template; compatibility assertions verify package `Strategy` identity and lifecycle hooks |
-| `plans/ROADMAP.md` | P2→DONE (PR #82, `f71fdfc`); ENGINE-02B-P0-1→DONE (PR #66, `da7dfd63`); P3→IN PROGRESS |
+| `plans/ROADMAP.md` | P2→DONE (PR #82, `f71fdfc`); ENGINE-02B-P0-1→DONE (PR #66, `da7dfd63`); P3→DONE (PR #88, `fb1c2ede`) |
 
 ### Files Removed
 
@@ -100,9 +100,9 @@
 | Task file | `plans/tasks/P3-strategy-authoring-surface.md` — COMPLETE |
 | Roadmap P2 row | Updated to DONE with PR #82 and merge SHA `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b` |
 | Roadmap ENGINE-02B-P0-1 row | Updated to DONE with PR #66 and merge SHA `da7dfd63f1c94c2d7657945ef91635f8808b9639` |
-| Roadmap P3 row | IN PROGRESS; PR #88 remains OPEN; final review and CI gates remain |
-| Completed workstreams table | P2 (#82) and ENGINE-02B-P0-1 (#66) reconciled with verified merge SHAs |
-| Next implementation priority | PAPER-01 after PR #87 and #88 close and an active workstream slot is available; P4 remains LATER cleanup |
+| Roadmap P3 row | DONE; PR #88 merged as `fb1c2ede87f7878ab88c20ab3dbb002d71aaccde`; D4 remains separately blocked |
+| Completed workstreams table | P2 (#82), ENGINE-02B-P0-1 (#66), STAGE-1 (#87) and P3 (#88) reconciled with verified merge SHAs |
+| Next implementation priority | PAPER-01 is NEXT and now unblocked by merged PRs #87 and #88; P4 remains LATER cleanup |
 
 ## Review follow-up — 2026-12-21
 
@@ -110,19 +110,19 @@
 - Added Acorn-backed validation of the normalized name before it is substituted into the generated `class` declaration. The validation accepts simple JavaScript identifiers and rejects reserved words / invalid syntax.
 - Added `test/strategy-name-validation.test.js`; included in the focused 2026-12-21 run, which passed 3 suites / 26 tests.
 - Corrected the roadmap P0-1 record: PR #66 is CLOSED and MERGED as `da7dfd63f1c94c2d7657945ef91635f8808b9639`; this is verified from GitHub, not inferred from the old task record.
-- PAPER-01 is recorded as the next implementation priority after PR #87 and #88 close. P4 remains LATER cleanup.
+- PAPER-01 is recorded as the next implementation priority now that PR #87 and #88 have merged. P4 remains LATER cleanup.
 
 ## Final local verification — 2026-12-21
 
 - Clean dependency install: `npm ci` completed successfully in the isolated P3 worktree using its existing lockfile; no package manifest or lockfile edits resulted.
 - Fresh focused verification using the direct Jest CLI: **3 suites / 26 tests passed** (`StrategyTemplate.test.js`, `strategyCompiler.moduleResolution.test.js`, `strategy-name-validation.test.js`).
 - Fresh full-repository run using the direct Jest CLI: **69 suites passed, 1 failed; 793 tests passed, 1 failed (70 suites / 794 tests total)**. The sole failure was the unchanged `packages/corex-gateway/test/socketx.test.js` rate-limit case (`over-rate-limit gets RATE_LIMITED`, expected at least one rejection, received none). That same file passes independently (**22/22 tests**). The failure appears order-dependent in the full run; its cause is not established and it is not a P3 changed file. No SocketX code or tests were changed as part of P3.
-- All P3-focused tests pass; the full repository is not yet green locally. Keep the SocketX interaction separately classified for baseline triage rather than expanding this authoring PR.
-- No GitHub Actions workflow run exists for PR #88 yet because the Jest workflow is introduced by PR #87 and is not on `main`. After PR #87 is reviewed/merged, the next PR #88 update should trigger the shared workflow and a clean CI run.
+- All P3-focused tests passed. The earlier local full-suite run had one SocketX rate-limit failure that passed in the 22/22 standalone suite; it did not reproduce in the clean CI run on the updated base (71/71 suites and 795/795 tests passed). The pre-merge local ordering result remains historical evidence; no SocketX code or tests were changed in P3.
+- After PR #87 merged, PR #88 was updated with the new `main` and triggered clean CI run `50877279746` on head `ba513271add58ab58ecd535374e8e0b13c9848a9`; both clean npm ci steps succeeded and all 71 suites / 795 tests passed. Post-merge main run `50877588858` also passed 71 suites / 795 tests.
 
 ## Remaining Limitations
 
-- PR #88 is open; independent review remains required. The Jest workflow is introduced on PR #87 and will be available to PR #88 after that workflow change reaches `main`; do not claim a clean CI result before a run completes.
+- PR #88 is merged; clean CI run `50877279746` passed 71 suites / 795 tests on the updated base. A technical review comment was recorded; GitHub rejected APPROVE because the connected account was the PR author, so no independent human approval is claimed. Kilo did not run due insufficient credits and Graphify was paused. The shared Jest workflow is active on `main` and has run successfully for PR #88 on the updated base; the result is recorded above.
 - `::demo` deletion remains blocked on D4 approval. The prior counts are from 2026-11-11 and are stale; re-run read-only counts and inspect all current `ACTIVE` runtime rows for the identified user before any future deletion proposal.
 - `utils/BaseStrategy.js` deletion deferred to P5
 - `utils/strategy/*` repatriation deferred to P4

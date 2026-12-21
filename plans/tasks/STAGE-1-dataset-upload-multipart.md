@@ -1,11 +1,11 @@
 # STAGE-1 — Dataset upload multipart transport
 
-Status: REVIEW — replacement PR #87 is OPEN and mergeable. PR #79 was closed as superseded on 2026-12-21.
+Status: DONE — PR #87 was squash-merged on 2026-12-21 as `8386a433a0a810070b23ee033b4d1f3a4a36c3cf`. PR #79 was closed as superseded.
 Owner: Owen Ssemanda (product owner); ChatGPT assisting implementation
 Branch: `fix/stage1-multipart-repair-20261220`
 Base: current GitHub main snapshot `a4083cefa8f181d537bf5bcdef8ba0e28cee2305`
 Started: 2026-11-20; isolated repair prepared 2026-12-20
-Pull request: https://github.com/ssemandaowen/corex_engine/pull/87 (OPEN; not merged). Supersedes PR #79, closed 2026-12-21.
+Pull request: https://github.com/ssemandaowen/corex_engine/pull/87 (MERGED 2026-12-21; squash merge `8386a433a0a810070b23ee033b4d1f3a4a36c3cf`). Supersedes PR #79, closed 2026-12-21.
 Scope: Correct multipart request handling in the real frontend Axios client and add a regression test that imports the actual exported client instance.
 
 ## Problem and evidence
@@ -51,6 +51,13 @@ Scope: Correct multipart request handling in the real frontend Axios client and 
 - Stabilized that test only: use a separate warm-up, measure 100,000 updates per sample, take five samples per history size, alternate sample order, and compare medians. No indicator implementation code changed. The revised `IncrementalIndicators.test.js` suite passed five consecutive local runs (5/5 tests each).
 - **PASS — third clean GitHub Actions run `50752445007` on head `1043d442b74ac8e8a9c8c17596501b61393ce00f`:** both clean dependency installs succeeded; Jest passed 69 suites / 774 tests in 13.723 seconds; job conclusion SUCCESS.
 - The green run uses the temporary `--forceExit` mitigation. Jest still prints its open-handle advisory, so the underlying asynchronous teardown issue remains tracked in `plans/KNOWN_ISSUES.md` §12 and is not represented as fixed.
-- PR #87 remains OPEN and unmerged. No submitted GitHub reviews or review threads were present as of 2026-12-21; Kilo's review check did not run because of insufficient credits, and Graphify was neutral due its paused workspace. Independent review remains required.
-- Removed the obsolete PR #79 handoff above. PR #79 was superseded and closed; PR #87 is the active replacement.
+- PR #87 was squash-merged 2026-12-21 as `8386a433a0a810070b23ee033b4d1f3a4a36c3cf`. A technical review comment was recorded. GitHub rejected an APPROVE review because the connected account was the PR author; no independent human approval is claimed. Kilo did not run (insufficient credits); Graphify was paused.
+- Removed the obsolete PR #79 handoff above. PR #79 was superseded and closed; replacement PR #87 has since been squash-merged.
 - The fake XMLHttpRequest captures the browser adapter's request headers/body and does not make a network request to the CoreX upload endpoint. Full backend upload integration remains outside this bounded regression task.
+
+## Closeout — 2026-12-21
+
+- **Merged:** PR #87 squash commit `8386a433a0a810070b23ee033b4d1f3a4a36c3cf`.
+- **PR-head CI:** run `50752734647` passed both clean installs and 69 suites / 774 tests in 13.806s.
+- **Post-merge main CI:** run `50876978102` passed the main push after PR #87; the later post-PR-88 main run `50877588858` also passed 71 suites / 795 tests.
+- The Jest open-handle issue remains a separate tracked follow-up in `plans/KNOWN_ISSUES.md` §12. The temporary `--forceExit` is not considered a fix.
