@@ -34,4 +34,6 @@ jobs:
         run: npm ci --prefix front_end
 
       - name: Run all Jest suites
-        run: npm test -- --runInBand
+        # The current full suite passes but leaves async handles alive. Keep CI
+        # deterministic while the specific handle leak is diagnosed separately.
+        run: npm test -- --runInBand --forceExit
