@@ -39,17 +39,10 @@ Scope: Correct multipart request handling in the real frontend Axios client and 
 - 2026-12-20 isolated-source verification: the multipart regression harness passed 1 suite / 1 test using a temporary dependency-reuse wrapper that loaded Vite from the existing main-worktree `front_end/node_modules` while loading `client.ts` from this clean branch. Direct execution from this worktree could not resolve Vite because no dependencies are installed here. No package installation or build was performed.
 - 2026-12-20: `node --check test/multipart-upload-fix.test.js` PASS; `git diff --check` PASS.
 
-## Handoff — 2026-11-20
+## Review follow-up — 2026-12-21
 
-Owner / agent: ChatGPT assisting Owen
-Status: REVIEW — PR #79 open
-Branch: `fix/upload-multipart-genuine-regression`
-Last verified commit: `935a1ffd106049900b1f7715310045f1204aa170` (includes merge of current `main` at `4c33ec7`)
-Files in PR: `front_end/src/api/client.ts`, `test/multipart-upload-fix.test.js`, `plans/ROADMAP.md`, `plans/tasks/STAGE-1-dataset-upload-multipart.md`. The dirty `front_end/package-lock.json` is excluded.
-Completed: Removed forced JSON default; added a real-client/browser-XHR regression harness with a broken-config control; targeted Jest test passes; frontend production build passes.
-Commands and test results: `node --check` PASS; `npm test -- --runInBand test/multipart-upload-fix.test.js` PASS (1/1); `npm run build` PASS (2,757 modules transformed).
-Unverified items / limitations: The fake XMLHttpRequest captures the browser adapter's request headers/body but does not make a network request to the CoreX upload endpoint. Full backend upload integration is outside this bounded regression task. Vite reports a large-chunk advisory.
-Decisions needed: None for this task's implementation.
-Blockers: PR review and merge remain outstanding. The existing package-lock modification must be handled separately.
-Exact next action: Review PR #79 and merge only after approval. Then update the STAGE-1 roadmap row to DONE with the merge SHA; only then follow the roadmap's P1/B3 sequencing and active-workstream limit.
-May another agent continue? YES — read-only review of PR #79; no scope expansion, no merge, and no P1 start without Owen's review/approval and roadmap gate checks.
+- Frontend source search found no `JSON.stringify(...)` HTTP request bodies. The matches are WebSocket payload serialization and `localStorage` persistence; no string-body Axios caller was found in `front_end/src`.
+- Added `.github/workflows/jest.yml`. On pull requests and pushes to `main`, CI uses Node 22, runs clean `npm ci` installs for both the engine root and `front_end`, then runs the existing full Jest suite with `--runInBand`. No production build is added.
+- The earlier Windows `npm ci` attempt failed with `EPERM`, and the local regression run reused repaired dependencies. A fresh direct Jest run in this isolated worktree also cannot resolve Vite because this worktree has no `front_end/node_modules`; that is an environment limitation, not a passing test. The workflow provisions frontend dependencies before testing. Clean-install and all-suite results remain pending until GitHub reports the run.
+- Removed the obsolete PR #79 handoff above. PR #79 was superseded and closed; PR #87 is the active replacement.
+- The fake XMLHttpRequest captures the browser adapter's request headers/body and does not make a network request to the CoreX upload endpoint. Full backend upload integration remains outside this bounded regression task.
