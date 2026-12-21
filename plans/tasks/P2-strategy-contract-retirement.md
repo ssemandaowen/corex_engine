@@ -1,6 +1,6 @@
 # P2 — Strategy base-class ownership and StrategyContract retirement
 
-**Status:** REVIEW
+**Status:** DONE — PR #82 merged 2026-11-22
 **Owner:** Owen Ssemanda (approval authority); implementation isolation by ChatGPT, initial implementation by Kilo Code
 **Started:** 2026-11-21
 **Implementation isolated:** 2026-11-22
@@ -9,7 +9,7 @@
 **Worktree:** `C:\Users\SBUM\Desktop\corex-p2-isolation`
 **Branch:** `fix/p2-strategy-contract-retirement`
 **Base:** `origin/main` at `1f39d1fd87cba7d2b569c4120ddf16400b11878a`
-**PR:** #82 (OPEN — DRAFT), awaiting independent review.
+**PR:** #82 — MERGED 2026-11-22; merge commit `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b`.
 
 ## Scope
 
@@ -61,4 +61,4 @@ The isolated branch does not include B1 `safeFilename`, SymbolBinder, ParamResol
 
 ## Handoff
 
-PR #82 is open as a draft and includes the P2 roadmap update. Keep P2 in REVIEW until independent review and Owen acceptance are complete. The roadmap's DONE status and merge SHA are recorded only after the merge outcome is known.
+PR #82 was merged on 2026-11-22 as `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b`. The merge outcome is verified against GitHub; P2 is complete. The remaining P5 legacy plain-object path and StrategyContract implementation are intentionally retained for the later P5 migration.

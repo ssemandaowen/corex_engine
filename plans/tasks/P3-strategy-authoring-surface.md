@@ -4,9 +4,9 @@
 **Implementation:** Kilo Code initial migration; ChatGPT template/controller refinement
 **Implementation commit evidence:** Template/controller/script ownership last changed in `f6e8f2d`; dedicated template contract suite is present in the repository baseline.
 **Current checkout:** `C:\Users\SBUM\Desktop\corex\.worktrees\p3-authoring` on `fix/p3-strategy-authoring-surface-20261220`; clean isolated worktree based on current main snapshot `a4083cefa8f181d537bf5bcdef8ba0e28cee2305`.
-**P3 PR:** Not created. P3-only branch is prepared; no commit or push performed. The mixed R2/R3 checkout remains untouched.
+**P3 PR:** https://github.com/ssemandaowen/corex_engine/pull/88 (OPEN, mergeable, not merged). Branch pushed 2026-12-21; the mixed R2/R3 checkout remains untouched.
 **Started:** 2026-11-22
-**Implementation completed:** 2026-11-23; **verified:** 2026-12-20
+**Implementation completed:** 2026-11-23; **isolated and re-verified:** 2026-12-21
 **Dependencies:** P2 DONE (PR #82, merged `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b`), P1 DONE, B3 DONE
 **Roadmap:** `plans/ROADMAP.md`, P3
 **Checkout:** `C:\Users\SBUM\Desktop\corex\.worktrees\p3-authoring` on `fix/p3-strategy-authoring-surface-20261220`; isolated from the preserved R2/R3 working checkout.
@@ -94,13 +94,13 @@
 | Task file | `plans/tasks/P3-strategy-authoring-surface.md` — COMPLETE |
 | Roadmap P2 row | Updated to DONE with PR #82 and merge SHA `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b` |
 | Roadmap ENGINE-02B-P0-1 row | Updated to DONE with PR #66 and merge SHA `da7dfd63f1c94c2d7657945ef91635f8808b9639` |
-| Roadmap P3 row | IN PROGRESS; isolated branch `fix/p3-strategy-authoring-surface-20261220`; PR pending; compiler suite 5/5 and template suite 7/7 PASS |
+| Roadmap P3 row | IN PROGRESS; PR #88 OPEN and mergeable; compiler + template suites 2/12 PASS |
 | Completed workstreams table | P2 and ENGINE-02B-P0-1 added with merge SHAs |
 | Next workstream | P4 — repatriate `utils/strategy`; P5 remains the subsequent legacy deletion stage |
 
 ## Remaining Limitations
 
-- P3-only branch is prepared for commit and PR creation; owner authorized commit/push/PR on 2026-12-21
+- PR #88 is open and mergeable; no GitHub Actions runs, commit statuses or submitted reviews were present at creation
 - `::demo` deletion blocked on D4 approval
 - `utils/BaseStrategy.js` deletion deferred to P5
 - `utils/strategy/*` repatriation deferred to P4
