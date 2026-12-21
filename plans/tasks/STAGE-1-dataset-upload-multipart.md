@@ -1,11 +1,11 @@
 # STAGE-1 — Dataset upload multipart transport
 
-Status: REVIEW READY — isolated repair branch prepared from current main; focused regression harness passed 1/1 using the existing frontend dependencies. PR #79 remains open but unmergeable; replacement PR not yet opened.
+Status: REVIEW — replacement PR #87 is OPEN and mergeable. PR #79 was closed as superseded on 2026-12-21.
 Owner: Owen Ssemanda (product owner); ChatGPT assisting implementation
 Branch: `fix/stage1-multipart-repair-20261220`
 Base: current GitHub main snapshot `a4083cefa8f181d537bf5bcdef8ba0e28cee2305`
 Started: 2026-11-20; isolated repair prepared 2026-12-20
-Pull request: Not yet created. This branch is intended to replace stale PR #79 after push/open approval.
+Pull request: https://github.com/ssemandaowen/corex_engine/pull/87 (OPEN; not merged). Supersedes PR #79, closed 2026-12-21.
 Scope: Correct multipart request handling in the real frontend Axios client and add a regression test that imports the actual exported client instance.
 
 ## Problem and evidence
