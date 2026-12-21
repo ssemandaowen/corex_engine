@@ -79,3 +79,12 @@ This document records known issues, security limitations, and accepted test base
 - The path is not merely dead code: `engine/modules/strategyRuntime/workerPool.js` forks this worker, and `isEnabled()` defaults to enabled when `NODE_ENV === "production"` unless `COREX_STRATEGY_WORKER_ENABLED` explicitly overrides it. `engine/modules/strategyRuntime/index.js` sends `LOAD_STRATEGY` requests to the pool; `engine/core/engine.js` imports that runtime module and uses its remote warmup path.
 - Impact: strategies loaded through this worker skip the scanner's non-module checks (forbidden globals, dynamic import syntax, loop restrictions, and related AST rules). B3's compiler-owned exact resolver still constrains the injected `require()` function at runtime, but it does not replace those scanner checks, constrain process-global APIs, or provide execution isolation.
 - Classification: HIGH-IMPORTANCE SECURITY DEFECT / separate follow-up. Do not silently expand B3 into worker lifecycle or validation-pipeline redesign. Scope the worker's validation ownership, error handling, and tests separately; SEC-01 remains the broader execution-isolation workstream.
+
+
+## 12. Full Jest Suite Leaves Asynchronous Handles Open (CI)
+
+- **Evidence:** GitHub Actions run `50747128917` for PR #87 completed all tests successfully: 69 suites / 774 tests passed in 15.293 seconds. Jest then logged `Jest did not exit one second after the test run has completed` and recommended `--detectOpenHandles`. The process remained alive until GitHub cancelled the job at the 20-minute timeout.
+- **Classification:** Test-process lifecycle / CI reliability. This is not a test assertion failure: the recorded run completed all 774 tests successfully, but the command did not exit.
+- **Temporary CI mitigation:** Run the full suite with `--forceExit` after test completion so the job can report the actual Jest pass/fail result. This does not identify or repair leaked handles and must not be treated as proof that teardown is correct.
+- **Follow-up:** Diagnose the source in a separate focused run using `--detectOpenHandles` and targeted teardown instrumentation; fix the owning test/resource and then remove `--forceExit` after a green full-suite run without it. Keep this follow-up separate from the multipart upload fix.
+- **Current workflow:** `.github/workflows/jest.yml` retains its 20-minute job timeout as an outer safety limit and now uses `--forceExit` as the temporary process-exit mitigation.
