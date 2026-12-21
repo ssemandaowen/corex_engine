@@ -112,6 +112,14 @@
 - Corrected the roadmap P0-1 record: PR #66 is CLOSED and MERGED as `da7dfd63f1c94c2d7657945ef91635f8808b9639`; this is verified from GitHub, not inferred from the old task record.
 - PAPER-01 is recorded as the next implementation priority after PR #87 and #88 close. P4 remains LATER cleanup.
 
+## Final local verification — 2026-12-21
+
+- Clean dependency install: `npm ci` completed successfully in the isolated P3 worktree using its existing lockfile; no package manifest or lockfile edits resulted.
+- Fresh focused verification using the direct Jest CLI: **3 suites / 26 tests passed** (`StrategyTemplate.test.js`, `strategyCompiler.moduleResolution.test.js`, `strategy-name-validation.test.js`).
+- Fresh full-repository run using the direct Jest CLI: **69 suites passed, 1 failed; 793 tests passed, 1 failed (70 suites / 794 tests total)**. The sole failure was the unchanged `packages/corex-gateway/test/socketx.test.js` rate-limit case (`over-rate-limit gets RATE_LIMITED`, expected at least one rejection, received none). That same file passes independently (**22/22 tests**). The failure appears order-dependent in the full run; its cause is not established and it is not a P3 changed file. No SocketX code or tests were changed as part of P3.
+- All P3-focused tests pass; the full repository is not yet green locally. Keep the SocketX interaction separately classified for baseline triage rather than expanding this authoring PR.
+- No GitHub Actions workflow run exists for PR #88 yet because the Jest workflow is introduced by PR #87 and is not on `main`. After PR #87 is reviewed/merged, the next PR #88 update should trigger the shared workflow and a clean CI run.
+
 ## Remaining Limitations
 
 - PR #88 is open; independent review remains required. The Jest workflow is introduced on PR #87 and will be available to PR #88 after that workflow change reaches `main`; do not claim a clean CI result before a run completes.
