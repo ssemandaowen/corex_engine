@@ -18,14 +18,16 @@
 | File | Purpose |
 |------|---------|
 | `packages/corex-strategy-engine/src/strategyTemplate.txt` | Package-owned authoring template with typed static params, declarative EMA indicators, `onStart`/`onBar`/`onTick`/`onFill`/`onStop`, context guards, plots, marks and order helpers |
-| `packages/corex-strategy-engine/test/StrategyTemplate.test.js` | Dedicated 7-test generated-template contract and behavior suite |
+| `packages/corex-strategy-engine/test/StrategyTemplate.test.js` | Dedicated generated-template contract and behavior suite |
+| `engine/routes/strategyName.js` | Acorn-backed validator that accepts only simple JavaScript class identifiers and rejects reserved words |
+| `test/strategy-name-validation.test.js` | Regression coverage for valid, invalid, reserved and injection-shaped strategy names |
 | `plans/tasks/P3-strategy-authoring-surface.md` | This task file |
 
 ### Files Modified
 
 | File | Change |
 |------|--------|
-| `engine/routes/strategyController.js` | Resolves the package template relative to the controller module and fails closed if the canonical template is missing; no invalid plain-class fallback |
+| `engine/routes/strategyController.js` | Resolves the package template relative to the controller module, fails closed if the canonical template is missing, and validates the normalized name before substituting it into a generated class identifier |
 | `scripts/validate-strategy.js` | `StrategyValidator` import repointed from `../utils/strategy/StrategyValidator` to `corex-strategy-engine` |
 | `scripts/sync-strategy-manifest.js` | `StrategyManifest` import repointed from `@utils/strategy/StrategyManifest` to `corex-strategy-engine` |
 | `packages/corex-strategy-engine/README.md` | Documents the canonical package-owned starter template and its dedicated contract suite |
@@ -44,7 +46,8 @@
 |-------|---------|--------|
 | `test/strategyCompiler.moduleResolution.test.js` + `packages/corex-strategy-engine/test/Strategy.test.js` | `jest --runInBand` | 12/12 tests passed after the template API refinement |
 | `packages/corex-strategy-engine/test/StrategyTemplate.test.js` | `npm test -- --runInBand test/StrategyTemplate.test.js` | **PASS — 1 suite / 7 tests on 2026-12-20**; covers generated class, metadata, five hooks, warm-up, EMA crossover/crossunder, state, plots and marks |
-| `test/strategyCompiler.moduleResolution.test.js` + `packages/corex-strategy-engine/test/StrategyTemplate.test.js` | `node ../../node_modules/jest/bin/jest.js --runInBand packages/corex-strategy-engine/test/StrategyTemplate.test.js test/strategyCompiler.moduleResolution.test.js` | **PASS — 2 suites / 12 tests on 2026-12-21**; package template behavior and compiler compatibility |
+| `test/strategyCompiler.moduleResolution.test.js` + `packages/corex-strategy-engine/test/StrategyTemplate.test.js` + `test/strategy-name-validation.test.js` | `node ../../node_modules/jest/bin/jest.js --runInBand packages/corex-strategy-engine/test/StrategyTemplate.test.js test/strategyCompiler.moduleResolution.test.js test/strategy-name-validation.test.js` | **PASS — 3 suites / 26 tests on 2026-12-21**; package template behavior, compiler compatibility and identifier validation |
+| `test/strategy-name-validation.test.js` | `node ../../node_modules/jest/bin/jest.js --runInBand test/strategy-name-validation.test.js` | PASS — included in the 2026-12-21 focused run; all 14 identifier cases passed. |
 | Generated-template smoke validation | In-memory template substitution + public `StrategyValidator.validate()` | Pass — package inheritance, schema/indicators and all five lifecycle hooks verified (historical run) |
 | `packages/corex-strategy-engine` | `jest packages/corex-strategy-engine` | 12 suites / 125 tests passed |
 | `node --check` on all modified `.js` files | — | Pass on 2026-12-21 (controller, both scripts, compiler test) |
@@ -64,6 +67,7 @@
 | 8 | `git diff --check` passes | ✅ Pass |
 | 9 | No duplicate template ownership | ✅ `utils/template.txt` removed |
 | 10 | Generated template validates against package Strategy and current lifecycle | ✅ Dedicated behavior suite verifies lifecycle hooks, warm-up, EMA entry/exit, state, plots and marks; 7/7 pass on 2026-12-20 |
+| 11 | Strategy names are safe JavaScript class identifiers before template substitution | ✅ Acorn-backed helper suite PASS — 14 cases covering simple identifiers, reserved words, malformed names and injection-shaped values; controller validates before template substitution |
 
 ## Scope Compliance
 
@@ -80,12 +84,14 @@
 
 **Not executed.** D4 approval not granted. The `::demo` strategy row (`8bb1780d-977e-4075-8525-312035860760::demo`) and its runtime row remain untouched.
 
-**Read-only before counts (from `plans/Audit/ENGINE-01A_legacy_strategy_removal_report.md`):**
-- 1 `::demo` strategy row (`strategies.runtime_state` = `RUNNING`, stale)
+**Historical read-only before counts (audit date 2026-11-11; stale and not suitable for approval):**
+- 1 `::demo` strategy row (`strategies.runtime_state` = `RUNNING`, stale in that audit)
 - 1 `::demo` runtime row (`...::demo::BTC/USD::PAPER` = `STOPPED`, updated 2026-11-11T20:33:34Z)
 - 1 orphan `ema_crossover` runtime row also identified
 
-**Proposed deletion scope (requires D4 approval):** Delete the `::demo` strategy row and its associated runtime row. Before counts: 2 rows; After counts: 0 rows.
+**Required before any future D4 decision:** Re-run read-only counts immediately before approval, query every `strategy_runtimes` row for the identified user (`8bb1780d-977e-4075-8525-312035860760`), inspect all rows currently marked `ACTIVE`, and reconcile the phantom Rapid runtime. No count or runtime inspection was run in this follow-up, and no database rows were read or changed. Do not infer current state from the 2026-11-11 report.
+
+**Proposed deletion scope (still requires separate explicit D4 approval):** No deletion is authorized by this task update. Reconfirm exact target rows and before/after counts after the current-state audit; do not assume the historical two-row scope is complete or safe.
 
 ## Planning
 
@@ -94,13 +100,21 @@
 | Task file | `plans/tasks/P3-strategy-authoring-surface.md` — COMPLETE |
 | Roadmap P2 row | Updated to DONE with PR #82 and merge SHA `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b` |
 | Roadmap ENGINE-02B-P0-1 row | Updated to DONE with PR #66 and merge SHA `da7dfd63f1c94c2d7657945ef91635f8808b9639` |
-| Roadmap P3 row | IN PROGRESS; PR #88 OPEN and mergeable; compiler + template suites 2/12 PASS |
-| Completed workstreams table | P2 and ENGINE-02B-P0-1 added with merge SHAs |
-| Next workstream | P4 — repatriate `utils/strategy`; P5 remains the subsequent legacy deletion stage |
+| Roadmap P3 row | IN PROGRESS; PR #88 remains OPEN; final review and CI gates remain |
+| Completed workstreams table | P2 (#82) and ENGINE-02B-P0-1 (#66) reconciled with verified merge SHAs |
+| Next implementation priority | PAPER-01 after PR #87 and #88 close and an active workstream slot is available; P4 remains LATER cleanup |
+
+## Review follow-up — 2026-12-21
+
+- Starter template quantity changed from 1 to 0.001. This is a conservative starter default, not a risk guarantee; users must still size against account equity, instrument contract rules and their own risk limits.
+- Added Acorn-backed validation of the normalized name before it is substituted into the generated `class` declaration. The validation accepts simple JavaScript identifiers and rejects reserved words / invalid syntax.
+- Added `test/strategy-name-validation.test.js`; included in the focused 2026-12-21 run, which passed 3 suites / 26 tests.
+- Corrected the roadmap P0-1 record: PR #66 is CLOSED and MERGED as `da7dfd63f1c94c2d7657945ef91635f8808b9639`; this is verified from GitHub, not inferred from the old task record.
+- PAPER-01 is recorded as the next implementation priority after PR #87 and #88 close. P4 remains LATER cleanup.
 
 ## Remaining Limitations
 
-- PR #88 is open and mergeable; no GitHub Actions runs, commit statuses or submitted reviews were present at creation
-- `::demo` deletion blocked on D4 approval
+- PR #88 is open; independent review remains required. The Jest workflow is introduced on PR #87 and will be available to PR #88 after that workflow change reaches `main`; do not claim a clean CI result before a run completes.
+- `::demo` deletion remains blocked on D4 approval. The prior counts are from 2026-11-11 and are stale; re-run read-only counts and inspect all current `ACTIVE` runtime rows for the identified user before any future deletion proposal.
 - `utils/BaseStrategy.js` deletion deferred to P5
 - `utils/strategy/*` repatriation deferred to P4

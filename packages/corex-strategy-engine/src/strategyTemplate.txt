@@ -10,7 +10,8 @@ class ${name} extends Strategy {
     static params = {
         fastPeriod: { type: "integer", default: 9, min: 2, max: 100 },
         slowPeriod: { type: "integer", default: 21, min: 3, max: 200 },
-        quantity: { type: "number", default: 1, min: 0.000001 }
+        // Small starter size; adjust for account equity and instrument contract rules.
+        quantity: { type: "number", default: 0.001, min: 0.000001 }
     };
 
     static indicators = {

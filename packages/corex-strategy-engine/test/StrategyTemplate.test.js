@@ -64,7 +64,7 @@ describe("StrategyTemplate contract (packages/corex-strategy-engine/src/strategy
         const params = Template.params;
         expect(params.fastPeriod).toEqual({ type: "integer", default: 9, min: 2, max: 100 });
         expect(params.slowPeriod).toEqual({ type: "integer", default: 21, min: 3, max: 200 });
-        expect(params.quantity).toEqual({ type: "number", default: 1, min: 0.000001 });
+        expect(params.quantity).toEqual({ type: "number", default: 0.001, min: 0.000001 });
 
         const indicators = Template.indicators;
         expect(indicators.fastEma).toEqual({ type: "EMA", periodKey: "fastPeriod", source: "close" });
