@@ -1,6 +1,6 @@
 ﻿# CoreX — Active Roadmap
 
-> Single active roadmap. Last updated: 2026-11-23
+> Single active roadmap. Last updated: 2026-12-21
 > Owner: Owen Ssemanda (Apex Trait Ltd.) — approval authority
 > Scope: phase order, task IDs, dependencies, status, approval gates
 > Status dashboard of record: this file. `plans/STATUS.md` is superseded (banner only, history).
@@ -59,7 +59,7 @@ This P2 integration PR is based on `origin/main` at `1f39d1fd87cba7d2b569c4120dd
 | 7a | E2 | `StrategySupervisor` extraction | LATER | E1 approved | task file created when the workstream starts | task file created when the workstream starts | Fixes the `STATE_CHANGED` listener leak and recovery timers that survive `stop()`. |
 | 7b | E3 | Banner + wiring extraction | LATER | E1 approved | task file created when the workstream starts | task file created when the workstream starts | Wiring stays at construction time. |
 | 7c | E4 | Telemetry extraction | LATER | E1 approved | task file created when the workstream starts | task file created when the workstream starts | E2/E3/E4 are parallel-safe with P-phases subject to rule 3. |
-| 8 | P3 | Authoring surface: template into the package, scripts, `::demo` + orphan runtime row cleanup | LATER | P2 | task file created when the workstream starts | task file created when the workstream starts | The `::demo` cleanup is a reviewed one-off script with before/after counts and explicit approval (D4). |
+| 8 | P3 | Authoring surface: template into the package, scripts, `::demo` + orphan runtime row cleanup | IN PROGRESS — implementation prepared for review | P2 (DONE) | `fix/p3-strategy-authoring-surface-20261220` / PR pending | `plans/tasks/P3-strategy-authoring-surface.md` | Package-owned template, controller resolution, validation/manifest imports and dedicated contract tests are isolated. The `::demo` cleanup remains gated on D4 explicit owner approval; no database rows changed. |
 | 9 | P4 | Repatriate `utils/strategy` | LATER | P2 | task file created when the workstream starts | task file created when the workstream starts | Diff duplicate pairs first; owner question is D5 (open). |
 | 10 | P5 | Delete legacy (`BaseStrategy`, legacy `utils/strategy`, security allowance) | LATER | P3, P4 | task file created when the workstream starts | task file created when the workstream starts | The `IncrementalIndicators` test MIGRATES to the package; it is not deleted. |
 | 11 | E5 | Warmup consolidation into one owner (`engine.warmupStrategy` vs `RuntimeLifecycle._warmup`) | LATER | P5, D3, D9 | task file created when the workstream starts | task file created when the workstream starts | D9 decides the single owner. |
