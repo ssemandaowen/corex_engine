@@ -38,7 +38,7 @@ jobs:
       - name: Run isolated golden baseline
         env:
           BT_GOLDEN_OUTPUT: ${{ runner.temp }}/bt-0c-golden-output.json
-        run: npx jest --runInBand test/backtest-golden-run.test.js
+        run: npx jest --runInBand --forceExit test/backtest-golden-run.test.js
 
       - name: Upload golden-run evidence
         if: always()

@@ -71,7 +71,7 @@ No tests were executed in this phase. A clean detached worktree was created at t
 ## GitHub Actions setup (in progress)
 
 - Workflow draft: .github/workflows/backtest-golden.yml on branch bt0c/github-actions-golden-run; PR #85.
-- Runner uses GitHub-hosted Ubuntu, Node 22, npm ci from package-lock.json, runs only test/backtest-golden-run.test.js, and uploads BT_GOLDEN_OUTPUT as a short-retention artifact. This avoids consuming the user's Dell machine resources and does not require PostgreSQL or live provider credentials.
+- Runner uses GitHub-hosted Ubuntu, Node 22, npm ci from package-lock.json, runs only test/backtest-golden-run.test.js with --forceExit (matching the repository's existing Jest open-handle workaround), and uploads BT_GOLDEN_OUTPUT as a short-retention artifact. This avoids consuming the user's Dell machine resources and does not require PostgreSQL or live provider credentials.
 - First workflow execution: dependency installation succeeded (515 packages in 6 seconds); test step failed with Jest "No tests found" because test/backtest-golden-run.test.js has not yet been added. This is an expected harness-not-present blocker, not a simulation regression. No output artifact was produced.
 - The missing-test blocker is resolved in the local focused run above. Trigger the workflow from the updated PR head, then record the GitHub-hosted Ubuntu/Node 22 result and artifact before marking BT-0c complete. Do not mark BT-0c complete based on dependency installation alone.
 
