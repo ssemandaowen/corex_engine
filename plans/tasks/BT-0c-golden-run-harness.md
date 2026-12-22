@@ -46,21 +46,34 @@ Safety conclusion: existing synthetic fixtures are useful starting points, but n
 
 No tests were executed in this phase. A clean detached worktree was created at the merged GitHub main commit for isolation, but the local execution bridge could not access its protected worktree path; that temporary worktree was removed. No source files or existing tests were changed. No database or active report data was touched.
 
-## Phase 2 — Isolated golden-run execution (NEXT)
+## Phase 2 — Isolated golden-run execution (IN PROGRESS)
 
 1. Execute from a clean, pinned source snapshot; do not use the dirty local main tree as the baseline.
 2. Add the isolated test at test/backtest-golden-run.test.js. Use a deterministic synthetic CSV, a fresh Strategy instance per run, stubbed DB persistence, and a temporary manager storage directory. Restore the manager's original storagePath and readiness flags in teardown.
 3. Run the identical fixture/config twice and compare only stable report fields. Explicitly normalize wall-clock timestamps, execution duration, generated file paths, and any random IDs.
 4. Capture trade/fill and performance outputs only where the existing simulation actually produces them; do not invent expected values.
 5. Write the normalized evidence JSON to the path in BT_GOLDEN_OUTPUT when that environment variable is set.
-6. Record the test command, runtime, source SHA, output hash/summary, and all limitations. If the environment prevents a safe repeat run, stop and report the blocker.
+6. Record the test command, runtime, source SHA, output hash/summary, and all limitations.
+
+### Local evidence — 2026-12-22
+
+- Harness: `test/backtest-golden-run.test.js`; added only to the isolated `bt0c/github-actions-golden-run` worktree. No production source, package, migration, or existing test was changed.
+- Source revision under test: `7f79bf5636f331ea53d589d50418e574860811ac` (current-main merge base for the branch before the harness commit).
+- Runtime: Node `v22.20.0`, Windows `win32` / `x64`. The focused Jest binary and dependencies were reused read-only from the separate PT-1 worktree; no dependency install was run in this worktree.
+- Focused command: `node ../corex-main-pt-baseline-20261222/node_modules/jest/bin/jest.js --runInBand --forceExit --modulePaths=../corex-main-pt-baseline-20261222/node_modules --runTestsByPath test/backtest-golden-run.test.js`.
+- Result: **1 suite / 1 test passed**. The test performed two fresh strategy instances and two complete runs against the same 120-bar synthetic EURUSD 1m CSV; both produced six closed long trades and matching normalized reports.
+- Fixture SHA-256: `caccbd25a2de5c25305021cbbc1d732c6f7b5094b26ca1be36aecea72f0ece23`. Normalized stable-output SHA-256: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
+- Captured output: net profit `3`, ROI `0.03%`, six trades, win rate `100%`, and equity from `10000` to `10003`. Terminal progress was `BACKTEST_COMPLETE` at `100%`; JSON and trades CSV were present. DB persistence boundary was stubbed twice; database query calls were `0`. Both runs wrote only under a fresh OS temporary directory, removed in teardown.
+- Durable local snapshot: `plans/Audit/BT-0c-local-output.json` (includes both normalized run outputs and runtime/fixture identity). The GitHub workflow will produce the Linux runner artifact separately.
+- Baseline observation for BT-0R: the current analytics output reports `profitFactor: 0` for this all-winning, zero-loss sample because the no-loss calculation is converted from `null` to `0` in `utils/analytics.js`. This is recorded as observed behavior only; no financial semantics were changed. BT-0R should decide whether this output is acceptable or needs a separately approved correction.
+- An earlier malformed local Jest invocation accidentally selected the full repository suite. It is **not** accepted as a clean full-suite run: it included the first harness version's `BACKTEST_DB_REQUIRED` failure, a worker startup hook timeout, and a multipart test missing the frontend `vite` dependency in this isolated worktree. The corrected targeted invocation above is the only valid BT-0c test result. Jest's usual `--forceExit` open-handle advisory remains covered by `plans/KNOWN_ISSUES.md` §12.
 
 ## GitHub Actions setup (in progress)
 
 - Workflow draft: .github/workflows/backtest-golden.yml on branch bt0c/github-actions-golden-run; PR #85.
 - Runner uses GitHub-hosted Ubuntu, Node 22, npm ci from package-lock.json, runs only test/backtest-golden-run.test.js, and uploads BT_GOLDEN_OUTPUT as a short-retention artifact. This avoids consuming the user's Dell machine resources and does not require PostgreSQL or live provider credentials.
 - First workflow execution: dependency installation succeeded (515 packages in 6 seconds); test step failed with Jest "No tests found" because test/backtest-golden-run.test.js has not yet been added. This is an expected harness-not-present blocker, not a simulation regression. No output artifact was produced.
-- Once the test file exists on the PR head, rerun the workflow and record the actual test result. Do not mark BT-0c complete based on dependency installation alone.
+- The missing-test blocker is resolved in the local focused run above. Trigger the workflow from the updated PR head, then record the GitHub-hosted Ubuntu/Node 22 result and artifact before marking BT-0c complete. Do not mark BT-0c complete based on dependency installation alone.
 
 ## Deliverables
 

@@ -1,0 +1,301 @@
+{
+  "task": "BT-0c",
+  "description": "Two repeated runs of a deterministic synthetic EURUSD 1m fixture through the current engine backtest pipeline.",
+  "sourceRevision": "7f79bf5636f331ea53d589d50418e574860811ac",
+  "runtime": {
+    "node": "v22.20.0",
+    "platform": "win32",
+    "architecture": "x64"
+  },
+  "fixture": {
+    "symbol": "EURUSD",
+    "interval": "1m",
+    "bars": 120,
+    "baseTimestamp": 1767225600000,
+    "sha256": "caccbd25a2de5c25305021cbbc1d732c6f7b5094b26ca1be36aecea72f0ece23",
+    "initialCapital": 10000,
+    "quantity": 1000,
+    "signalSchedule": "ENTER long at bar indices 1 mod 20; EXIT at bar indices 6 mod 20"
+  },
+  "repeatComparison": {
+    "equal": true,
+    "stableOutputSha256": "cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9",
+    "firstRun": {
+      "meta": {
+        "id": "bt-0c-golden-run",
+        "strategyId": "bt-0c-golden-strategy",
+        "strategyName": "BT-0c Golden Strategy",
+        "symbol": "EURUSD",
+        "timeframe": "1m",
+        "csvUrl": "/api/backtest/bt-0c-golden-run/csv"
+      },
+      "performance": {
+        "netProfit": 3,
+        "roiPercent": 0.03,
+        "maxDrawdownPercent": 0,
+        "totalTrades": 6,
+        "winRate": 100,
+        "sharpeRatio": 5135.986843329065,
+        "profitFactor": 0,
+        "grossProfit": 2.9999999999996696,
+        "grossLoss": 0,
+        "avgWin": 0.49999999999994493,
+        "avgLoss": 0,
+        "expectancy": 0.49999999999994493,
+        "totalCommission": 0
+      },
+      "equityCurve": [
+        {
+          "time": 1767225600000,
+          "equity": 10000
+        },
+        {
+          "time": 1767225960000,
+          "equity": 10000.5
+        },
+        {
+          "time": 1767227160000,
+          "equity": 10001
+        },
+        {
+          "time": 1767228360000,
+          "equity": 10001.5
+        },
+        {
+          "time": 1767229560000,
+          "equity": 10002
+        },
+        {
+          "time": 1767230760000,
+          "equity": 10002.5
+        },
+        {
+          "time": 1767231960000,
+          "equity": 10003
+        }
+      ],
+      "trades": [
+        {
+          "direction": "long",
+          "entryPrice": 1.1001,
+          "exitPrice": 1.1006,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04545041359875874,
+          "entryTime": 1767225660000,
+          "exitTime": 1767225960000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1021,
+          "exitPrice": 1.1026,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04536793394428318,
+          "entryTime": 1767226860000,
+          "exitTime": 1767227160000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1041,
+          "exitPrice": 1.1046,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.045285753102069094,
+          "entryTime": 1767228060000,
+          "exitTime": 1767228360000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1061,
+          "exitPrice": 1.1066,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04520386945122004,
+          "entryTime": 1767229260000,
+          "exitTime": 1767229560000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1081,
+          "exitPrice": 1.1086,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04512228138254173,
+          "entryTime": 1767230460000,
+          "exitTime": 1767230760000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1101,
+          "exitPrice": 1.1106,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04504098729843661,
+          "entryTime": 1767231660000,
+          "exitTime": 1767231960000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        }
+      ]
+    },
+    "secondRun": {
+      "meta": {
+        "id": "bt-0c-golden-run",
+        "strategyId": "bt-0c-golden-strategy",
+        "strategyName": "BT-0c Golden Strategy",
+        "symbol": "EURUSD",
+        "timeframe": "1m",
+        "csvUrl": "/api/backtest/bt-0c-golden-run/csv"
+      },
+      "performance": {
+        "netProfit": 3,
+        "roiPercent": 0.03,
+        "maxDrawdownPercent": 0,
+        "totalTrades": 6,
+        "winRate": 100,
+        "sharpeRatio": 5135.986843329065,
+        "profitFactor": 0,
+        "grossProfit": 2.9999999999996696,
+        "grossLoss": 0,
+        "avgWin": 0.49999999999994493,
+        "avgLoss": 0,
+        "expectancy": 0.49999999999994493,
+        "totalCommission": 0
+      },
+      "equityCurve": [
+        {
+          "time": 1767225600000,
+          "equity": 10000
+        },
+        {
+          "time": 1767225960000,
+          "equity": 10000.5
+        },
+        {
+          "time": 1767227160000,
+          "equity": 10001
+        },
+        {
+          "time": 1767228360000,
+          "equity": 10001.5
+        },
+        {
+          "time": 1767229560000,
+          "equity": 10002
+        },
+        {
+          "time": 1767230760000,
+          "equity": 10002.5
+        },
+        {
+          "time": 1767231960000,
+          "equity": 10003
+        }
+      ],
+      "trades": [
+        {
+          "direction": "long",
+          "entryPrice": 1.1001,
+          "exitPrice": 1.1006,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04545041359875874,
+          "entryTime": 1767225660000,
+          "exitTime": 1767225960000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1021,
+          "exitPrice": 1.1026,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04536793394428318,
+          "entryTime": 1767226860000,
+          "exitTime": 1767227160000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1041,
+          "exitPrice": 1.1046,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.045285753102069094,
+          "entryTime": 1767228060000,
+          "exitTime": 1767228360000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1061,
+          "exitPrice": 1.1066,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04520386945122004,
+          "entryTime": 1767229260000,
+          "exitTime": 1767229560000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1081,
+          "exitPrice": 1.1086,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04512228138254173,
+          "entryTime": 1767230460000,
+          "exitTime": 1767230760000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        },
+        {
+          "direction": "long",
+          "entryPrice": 1.1101,
+          "exitPrice": 1.1106,
+          "quantity": 1000,
+          "profit": 0.49999999999994493,
+          "profitPct": 0.04504098729843661,
+          "entryTime": 1767231660000,
+          "exitTime": 1767231960000,
+          "symbol": "EURUSD",
+          "commissionPaid": 0
+        }
+      ]
+    }
+  },
+  "terminalProgress": {
+    "stage": "BACKTEST_COMPLETE",
+    "pct": 100
+  },
+  "reportArtifacts": [
+    "bt-0c-golden-run.json",
+    "bt-0c-golden-run.trades.csv"
+  ],
+  "database": {
+    "persistenceBoundary": "stubbed",
+    "persistenceCalls": 2,
+    "queryCalls": 0
+  },
+  "limitations": [
+    "Synthetic fixture only; not real-market or broker end-to-end verification.",
+    "No durable job record is created by the direct BacktestManager.run() entry point; BACKTEST_COMPLETE is the terminal progress event captured.",
+    "Wall-clock report metadata, execution duration, progress timestamps, and absolute temporary paths are excluded from the stable comparison.",
+    "The golden run records current behavior; it does not certify financial correctness or parity with a future package implementation."
+  ]
+}
