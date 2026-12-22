@@ -1,7 +1,27 @@
 # CoreX Context Handoff Summary
 
-Last updated: 2026-11-21
+Last updated: 2026-12-22
 Purpose: durable handoff for another ChatGPT session, agent, or developer. Repository plans and task files are authoritative; this is a navigation summary, not a replacement.
+
+## Current handoff — PT-1 (2026-12-22)
+
+- Verified main baseline: `35e3e0616cfad85654e2e3684ff0644981ea627b` (PR #89 merge).
+- Isolated worktree: `C:\\Users\\SBUM\\Desktop\\corex-main-pt-baseline-20261222`.
+- Branch: `prototype/pt-1-forex-netting-20261222`.
+- Task: `plans/tasks/PT-1-forex-netting-prototype.md`; roadmap row records REVIEW, prototype only.
+- Prototype: `prototypes/pt-1-forex-netting/`; one netted forex pair per instance, quote-currency account, long/short, weighted-average entry, partial/full close, reversal, realized/unrealized P&L and equity.
+- Verification: focused Jest 1 suite / 12 tests passed with `--runInBand --forceExit`; `node --check` passed. Jest emitted its standard `--forceExit` advisory; this focused run does not diagnose the repository-wide asynchronous-handle issue.
+- No production broker/accounting integration, database access, migration, frontend, build, server or LIVE action was performed.
+- Explicitly parked: lot accounting, trade history, multi-asset ledgers, cross-currency conversion, margin/leverage, fees and persistence.
+- Main roadmap priorities are unchanged: PAPER-01 and BT-0c remain NEXT; PT-1 is separate and does not displace them.
+- Original checkout `C:\\Users\\SBUM\\Desktop\\corex` remains untouched and dirty. It contains extensive user modifications, including `packages/corex-accounting`, accounting adapters, frontend work and migrations; do not reset, clean, copy wholesale or overwrite that state.
+- Exact next action: Owen reviews the isolated PT-1 prototype and decides whether to accept it as a reference model. Any production integration needs a separate task and explicit approval for protected broker/accounting boundaries.
+
+---
+
+## Historical B3 handoff — 2026-11-21
+
+The following P1/B3 details are retained for historical traceability only; the current active worktree and branch are listed above.
 
 ## Repository and working boundaries
 
