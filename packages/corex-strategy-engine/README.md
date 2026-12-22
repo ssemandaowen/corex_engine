@@ -6,6 +6,8 @@
 
 ## Authoring API Surface
 
+The canonical starter source is [`src/strategyTemplate.txt`](src/strategyTemplate.txt). The strategy creation API reads this package-owned file; the former application-level `utils/template.txt` is retired. The template and its generated behavior are covered by `test/StrategyTemplate.test.js`.
+
 ### 1. Static Declarations
 Strategy classes extend `Strategy` and declare operational metadata via static fields:
 - `static symbols`: Array of ticker strings, e.g. `["EURUSD"]` (required; default fallback if config `symbols` is omitted).

@@ -12,6 +12,7 @@ const stateManager = require("@utils/stateController");
 const runtimeRegistry = require("@core/core/runtime/RuntimeRegistry");
 const { bus, EVENTS } = require("@events/bus");
 const logger = require("@utils/logger");
+const isValidStrategyClassName = require("./strategyName");
 const { getStrategyManifestPayload } = require("@utils/strategy/StrategyManifest");
 const { toScopedId, fromScopedId, scopedLikePrefix } = require("@core/services/userScope");
 
@@ -159,14 +160,25 @@ router.get("/:id/code", (req, res) => {
 const handleCreate = async (req, res) => {
     const { name } = req.body;
     const plainId = String(name || "").replace(/\s+/g, "_").replace(/\.js$/, "");
+    if (!isValidStrategyClassName(plainId)) {
+        return res.status(400).json({
+            success: false,
+            error: "INVALID_NAME",
+            message: "Strategy name must be a valid JavaScript class identifier."
+        });
+    }
     const id = scopedIdFor(req, plainId);
     if (!id) return res.status(400).json({ success: false, error: "INVALID_NAME" });
-    const templatePath = path.join(process.cwd(), "utils", "template.txt");
-    let template = "";
+    const templatePath = path.resolve(__dirname, "../../packages/corex-strategy-engine/src/strategyTemplate.txt");
+    let template;
     try {
         template = await fs.promises.readFile(templatePath, "utf8");
     } catch {
-        template = `module.exports = class ${plainId} { constructor() { this.id = '${plainId}'; this.name = '${plainId}'; } }`;
+        return res.status(500).json({
+            success: false,
+            error: "STRATEGY_TEMPLATE_UNAVAILABLE",
+            message: "The package-owned strategy template could not be loaded."
+        });
     }
     const hydrated = template.replace(/\$\{name\}/g, plainId);
     const hash = crypto.createHash("sha256").update(hydrated).digest("hex");
