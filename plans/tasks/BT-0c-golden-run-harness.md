@@ -1,7 +1,7 @@
 # BT-0c — Golden-run harness and deterministic reference runs
 
 **Owner:** ChatGPT (Owen approval authority remains unchanged)  
-**Status:** IN PROGRESS  
+**Status:** READY FOR REVIEW
 **Work type:** Read-only baseline / test-harness work  
 **Package implementation:** NOT AUTHORIZED
 
@@ -46,7 +46,7 @@ Safety conclusion: existing synthetic fixtures are useful starting points, but n
 
 No tests were executed in this phase. A clean detached worktree was created at the merged GitHub main commit for isolation, but the local execution bridge could not access its protected worktree path; that temporary worktree was removed. No source files or existing tests were changed. No database or active report data was touched.
 
-## Phase 2 — Isolated golden-run execution (IN PROGRESS)
+## Phase 2 — Isolated golden-run execution (COMPLETED)
 
 1. Execute from a clean, pinned source snapshot; do not use the dirty local main tree as the baseline.
 2. Add the isolated test at test/backtest-golden-run.test.js. Use a deterministic synthetic CSV, a fresh Strategy instance per run, stubbed DB persistence, and a temporary manager storage directory. Restore the manager's original storagePath and readiness flags in teardown.
@@ -64,16 +64,22 @@ No tests were executed in this phase. A clean detached worktree was created at t
 - Result: **1 suite / 1 test passed**. The test performed two fresh strategy instances and two complete runs against the same 120-bar synthetic EURUSD 1m CSV; both produced six closed long trades and matching normalized reports.
 - Fixture SHA-256: `caccbd25a2de5c25305021cbbc1d732c6f7b5094b26ca1be36aecea72f0ece23`. Normalized stable-output SHA-256: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
 - Captured output: net profit `3`, ROI `0.03%`, six trades, win rate `100%`, and equity from `10000` to `10003`. Terminal progress was `BACKTEST_COMPLETE` at `100%`; JSON and trades CSV were present. DB persistence boundary was stubbed twice; database query calls were `0`. Both runs wrote only under a fresh OS temporary directory, removed in teardown.
-- Durable local snapshot: `plans/Audit/BT-0c-local-output.json` (includes both normalized run outputs and runtime/fixture identity). The GitHub workflow will produce the Linux runner artifact separately.
+- Durable evidence snapshot: `plans/Audit/BT-0c-local-output.json` (includes both normalized local run outputs plus hosted-run metadata). The hosted artifact is `bt-0c-golden-c73b2acdd0589e369f6e66cdbb9e0da77652eafa`, artifact ID `17514629616`, SHA-256 `f3310013847123a2374d82b51238add78ef080e6ee7a6a3ad1360f764102d071`; it expires 2026-12-29.
 - Baseline observation for BT-0R: the current analytics output reports `profitFactor: 0` for this all-winning, zero-loss sample because the no-loss calculation is converted from `null` to `0` in `utils/analytics.js`. This is recorded as observed behavior only; no financial semantics were changed. BT-0R should decide whether this output is acceptable or needs a separately approved correction.
 - An earlier malformed local Jest invocation accidentally selected the full repository suite. It is **not** accepted as a clean full-suite run: it included the first harness version's `BACKTEST_DB_REQUIRED` failure, a worker startup hook timeout, and a multipart test missing the frontend `vite` dependency in this isolated worktree. The corrected targeted invocation above is the only valid BT-0c test result. Jest's usual `--forceExit` open-handle advisory remains covered by `plans/KNOWN_ISSUES.md` §12.
 
-## GitHub Actions setup (in progress)
+## GitHub Actions verification (completed)
 
-- Workflow draft: .github/workflows/backtest-golden.yml on branch bt0c/github-actions-golden-run; PR #85.
-- Runner uses GitHub-hosted Ubuntu, Node 22, npm ci from package-lock.json, runs only test/backtest-golden-run.test.js with --forceExit (matching the repository's existing Jest open-handle workaround), and uploads BT_GOLDEN_OUTPUT as a short-retention artifact. This avoids consuming the user's Dell machine resources and does not require PostgreSQL or live provider credentials.
-- First workflow execution: dependency installation succeeded (515 packages in 6 seconds); test step failed with Jest "No tests found" because test/backtest-golden-run.test.js has not yet been added. This is an expected harness-not-present blocker, not a simulation regression. No output artifact was produced.
-- The missing-test blocker is resolved in the local focused run above. Trigger the workflow from the updated PR head, then record the GitHub-hosted Ubuntu/Node 22 result and artifact before marking BT-0c complete. Do not mark BT-0c complete based on dependency installation alone.
+- Workflow: `.github/workflows/backtest-golden.yml`, PR #85, branch `bt0c/github-actions-golden-run`.
+- Hosted environment: GitHub Actions `ubuntu-latest`, Node `v22.24.0`, Linux x64. Locked `npm ci` install succeeded.
+- Golden workflow run #3: [run 50983763707](https://github.com/ssemandaowen/corex_engine/actions/runs/50983763707) — **success**. Test result: **1 suite / 1 test passed**; artifact upload succeeded.
+- GitHub PR event source revision: `c73b2acdd0589e369f6e66cdbb9e0da77652eafa` (GitHub's PR merge revision for head `e7435f839b6715739222fd3573b7472d4d5afaf4`).
+- Hosted normalized output SHA-256: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`, exactly matching the local Windows output hash. Fixture hash also matches. This verifies deterministic output across the local Windows and hosted Linux/Node 22 environments for this fixture.
+- Uploaded artifact: `bt-0c-golden-c73b2acdd0589e369f6e66cdbb9e0da77652eafa`, artifact ID `17514629616`, archive SHA-256 `f3310013847123a2374d82b51238add78ef080e6ee7a6a3ad1360f764102d071`, retention until 2026-12-29. Artifact was downloaded and inspected; it contains `bt-0c-golden-output.json`.
+- Full repository CI run #11: [run 50983763721](https://github.com/ssemandaowen/corex_engine/actions/runs/50983763721) — **success**, **72 suites / 796 tests passed** after clean engine and frontend dependency installs.
+- The first dedicated workflow attempt omitted Jest's existing `--forceExit` workaround and remained stuck at the test step. The workflow was corrected, the current PR head reran successfully, and the successful run above supersedes that attempt.
+- The earlier malformed local Jest invocation is retained in the local evidence history only; it is not counted as a passing test run or full-suite baseline.
+
 
 ## Deliverables
 

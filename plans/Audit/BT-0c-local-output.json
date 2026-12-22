@@ -292,6 +292,39 @@
     "persistenceCalls": 2,
     "queryCalls": 0
   },
+  "hostedVerification": {
+    "workflow": "Backtest Golden Baseline",
+    "runId": 50983763707,
+    "runNumber": 3,
+    "jobId": 157397930783,
+    "status": "success",
+    "conclusion": "success",
+    "sourceRevision": "c73b2acdd0589e369f6e66cdbb9e0da77652eafa",
+    "runtime": {
+      "node": "v22.24.0",
+      "platform": "linux",
+      "architecture": "x64"
+    },
+    "testSuites": 1,
+    "tests": 1,
+    "stableOutputSha256": "cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9",
+    "matchesLocalStableOutput": true,
+    "artifact": {
+      "id": 17514629616,
+      "name": "bt-0c-golden-c73b2acdd0589e369f6e66cdbb9e0da77652eafa",
+      "sha256": "f3310013847123a2374d82b51238add78ef080e6ee7a6a3ad1360f764102d071",
+      "expiresAt": "2026-12-29T05:45:38Z"
+    },
+    "workflowUrl": "https://github.com/ssemandaowen/corex_engine/actions/runs/50983763707",
+    "fullRepositoryJest": {
+      "runId": 50983763721,
+      "runNumber": 11,
+      "status": "success",
+      "testSuites": 72,
+      "tests": 796,
+      "workflowUrl": "https://github.com/ssemandaowen/corex_engine/actions/runs/50983763721"
+    }
+  },
   "limitations": [
     "Synthetic fixture only; not real-market or broker end-to-end verification.",
     "No durable job record is created by the direct BacktestManager.run() entry point; BACKTEST_COMPLETE is the terminal progress event captured.",
