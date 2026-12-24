@@ -3,19 +3,17 @@
 Last updated: 2026-12-22
 Purpose: durable handoff for another ChatGPT session, agent, or developer. Repository plans and task files are authoritative; this is a navigation summary, not a replacement.
 
-## Current handoff — PT-1 (2026-12-22)
+## Current handoff — delegated CoreX review (2026-12-24)
 
-- Verified main baseline: `35e3e0616cfad85654e2e3684ff0644981ea627b` (PR #89 merge).
-- Isolated worktree: `C:\\Users\\SBUM\\Desktop\\corex-main-pt-baseline-20261222`.
-- Branch: `prototype/pt-1-forex-netting-20261222`.
-- Task: `plans/tasks/PT-1-forex-netting-prototype.md`; roadmap row records REVIEW, prototype only.
-- Prototype: `prototypes/pt-1-forex-netting/`; one netted forex pair per instance, quote-currency account, long/short, weighted-average entry, partial/full close, reversal, realized/unrealized P&L and equity.
-- Verification: focused Jest 1 suite / 12 tests passed with `--runInBand --forceExit`; `node --check` passed. Jest emitted its standard `--forceExit` advisory; this focused run does not diagnose the repository-wide asynchronous-handle issue.
-- No production broker/accounting integration, database access, migration, frontend, build, server or LIVE action was performed.
-- Explicitly parked: lot accounting, trade history, multi-asset ledgers, cross-currency conversion, margin/leverage, fees and persistence.
-- Main roadmap priorities are unchanged: PAPER-01 and BT-0c remain NEXT; PT-1 is separate and does not displace them.
-- Original checkout `C:\\Users\\SBUM\\Desktop\\corex` remains untouched and dirty. It contains extensive user modifications, including `packages/corex-accounting`, accounting adapters, frontend work and migrations; do not reset, clean, copy wholesale or overwrite that state.
-- Exact next action: Owen reviews the isolated PT-1 prototype and decides whether to accept it as a reference model. Any production integration needs a separate task and explicit approval for protected broker/accounting boundaries.
+- PR #85 (BT-0c) was reviewed and squash-merged on 2026-12-24 as `c053a8f2f795ba9539863ccc3467bb222d52b947`.
+- BT-0c hosted golden workflow: 1 suite / 1 test passed; full repository CI: 72 suites / 796 tests passed. Local and hosted normalized-output SHA-256 matched: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
+- PT-1 branch: `prototype/pt-1-forex-netting-20261222`, commit `b7ac6bfb38b9387675e70d75228c597a4abf1e57`; branch pushed to origin. Focused verification rerun: 1 suite / 12 tests passed; `node --check` passed.
+- PT-1 remains a pure reference prototype; no production broker/accounting integration, DB, migration, frontend, build, server or LIVE action.
+- PT-1 branch is being synced with merged main. The merge is in progress and has a content conflict in this handoff file only; resolve it before opening the PT-1 PR.
+- BT-0R is the next review workstream. Record Owen's delegated review/approval/merge authority dated 2026-12-24 in the first PR's roadmap update. Freeze the profitFactor contract: gross profit / gross loss; no losses or no trades = null; losses with no profit = 0; serialized JSON contains only finite numbers or null.
+- Original checkout `C:\\Users\\SBUM\\Desktop\\corex` remains dirty and untouched. Preserve every unrelated modification and untracked file.
+- Database guardrail: no existing rows may be changed or deleted; no drop/truncate; backup and readability verification before any real-CoreX-DB test. D4 remains protected.
+- The repository's current `main` roadmap and the dirty local roadmap differ. Reconcile without overwriting the dirty checkout; the roadmap remains the authority for staged order.
 
 ---
 
