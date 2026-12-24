@@ -41,7 +41,7 @@ Reconcile the BT-0a ownership map, BT-0b failed-job triage and BT-0c determinist
 - BT-0c dedicated GitHub Actions: 1 suite / 1 test passed.
 - BT-0c full repository Jest: 72 suites / 796 tests passed.
 - BT-0R itself made documentation-only changes; no test command was required or run.
-- `pg_dump` failed because configured PostgreSQL at `localhost:5432` refused the connection. No backup file exists and no DB query was run.
+- `pg_dump` failed because configured PostgreSQL at `localhost:5432` refused the connection. A zero-byte file remains from the failed dump; `pg_restore --list` failed with `input file is too short (read 0, expected 5)`. No valid backup exists and no DB query was run.
 
 ## Handoff
 
