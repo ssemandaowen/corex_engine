@@ -15,7 +15,7 @@ Reconcile the BT-0a ownership map, BT-0b failed-job triage and BT-0c determinist
 - Recover the original BT-0a/BT-0b evidence once across all repository surfaces. If missing, reconstruct each once from current code/real DB under owner authorization and label as reconstructed.
 - Review BT-0c's merged code, golden output and hosted test evidence.
 - Compare current profit-factor calculations and record the canonical semantic contract.
-- Record unavailable evidence and blockers without inventing results.
+- Record that original artifacts were unavailable and link the single authorized reconstructed reports without presenting them as recovered originals.
 
 ## Non-goals and guardrails
 

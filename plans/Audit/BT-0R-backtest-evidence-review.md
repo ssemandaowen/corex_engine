@@ -5,8 +5,7 @@
 - **Baseline:** `main` at `d796c191961dd7771ddbec0c50820df499799ba4` (current main after PR #93)
 - **Authority:** Owen delegated review, approval and merge authority on 2026-12-24
 - **Scope:** Documentation/evidence reconciliation only; no code, tests, golden output, migrations or DB rows changed
-**Authority:** Owen delegated review, approval and merge authority to ChatGPT for staged roadmap work on 2026-12-24. Recorded in `plans/ROADMAP.md` in this PR.  
-**Scope:** Documentation and evidence reconciliation only. No code, tests, golden output, database rows, migrations, or production settings changed.
+
 
 ## 1. Executive result
 
