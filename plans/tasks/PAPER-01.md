@@ -5,6 +5,7 @@
 **Started:** 2026-12-24 (acceptance-plan and evidence reconciliation only; no implementation started)  
 **Branch:** `paper01/acceptance-plan-20261224`  
 **Baseline:** `main` after PR #91 merge, `e5f079bb75f73eb87a799efd38e901647b05422d`  
+**Planning PR:** #92, merged 2026-12-24 as `c9f184fe193b2b6e0e02a5a46e53789b250e6710`  
 **Architecture:** `plans/architecture/CONNECTOR_ACCOUNTING_PAPER_DECISIONS_2026-12-20.md`  
 **Gap analysis:** `plans/Audit/CONNECTOR_ACCOUNTING_PAPER_GAP_ANALYSIS_2026-12-20.md`
 
