@@ -1,7 +1,29 @@
 # CoreX Context Handoff Summary
 
-Last updated: 2026-11-21
+Last updated: 2026-12-22
 Purpose: durable handoff for another ChatGPT session, agent, or developer. Repository plans and task files are authoritative; this is a navigation summary, not a replacement.
+
+> The current handoff below supersedes the historical B3 status recorded later in this file. The roadmap and selected task file remain authoritative.
+
+## Current handoff — 2026-12-22 (BT-0c)
+
+- Active task: `BT-0c — Golden-run harness and deterministic reference runs`.
+- Task record: `plans/tasks/BT-0c-golden-run-harness.md`; roadmap row is READY FOR REVIEW. `plans/STATUS.md` is superseded by `plans/ROADMAP.md`.
+- Worktree: `C:\\Users\\SBUM\\Desktop\\corex-bt0c-golden-20261222`.
+- Branch / PR: `bt0c/github-actions-golden-run` / [PR #85](https://github.com/ssemandaowen/corex_engine/pull/85), still open and not merged.
+- Base main revision: `35e3e0616cfad85654e2e3684ff0644981ea627b`. Implementation commit: `e7435f839b6715739222fd3573b7472d4d5afaf4` (commits `643ad46` harness + `e7435f8` workflow forceExit correction after sync merge `7f79bf5`). Evidence closeout docs follow in the branch.
+- New/updated paths: `.github/workflows/backtest-golden.yml`, `test/backtest-golden-run.test.js`, `plans/Audit/BT-0c-local-output.json`, `plans/tasks/BT-0c-golden-run-harness.md`, `plans/ROADMAP.md`, and this handoff file.
+- Local focused result: **1 suite / 1 test passed** on Node v22.20.0 Windows x64. Two runs of a fixed 120-bar synthetic EURUSD 1m fixture each produced six round-trip long trades. Net profit was 3 on 10,000 initial capital; normalized reports matched exactly.
+- Hosted dedicated result: [GitHub Actions run #3](https://github.com/ssemandaowen/corex_engine/actions/runs/50983763707), **1 suite / 1 test passed** on Node v22.24.0 Ubuntu x64; artifact upload succeeded. Hosted source revision is PR merge SHA `c73b2acdd0589e369f6e66cdbb9e0da77652eafa`. The hosted stable-output SHA-256 equals local: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
+- Full repository CI: [Jest run #11](https://github.com/ssemandaowen/corex_engine/actions/runs/50983763721) succeeded with **72 suites / 796 tests passed** after clean engine and frontend installs.
+- Fixture SHA-256: `caccbd25a2de5c25305021cbbc1d732c6f7b5094b26ca1be36aecea72f0ece23`. Stable-output SHA-256: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
+- Hosted artifact: `bt-0c-golden-c73b2acdd0589e369f6e66cdbb9e0da77652eafa`, artifact ID `17514629616`, archive SHA-256 `f3310013847123a2374d82b51238add78ef080e6ee7a6a3ad1360f764102d071`; downloaded and inspected; expires 2026-12-29. Hosted details are also embedded in `plans/Audit/BT-0c-local-output.json`.
+- Database persistence is intercepted in the harness; SQL query spy records zero calls. Report/CSV writes are under a fresh temporary path. No provider network request, migration, job insert, or production-source change was made.
+- Baseline finding for BT-0R: the no-loss sample produces `profitFactor: 0` because the current analytics helper converts the no-loss case to zero. Record for review; do not fix financial semantics as part of BT-0c.
+- Separate PT-1 reference model remains in `C:\\Users\\SBUM\\Desktop\\corex-main-pt-baseline-20261222`, branch `prototype/pt-1-forex-netting-20261222`, commit `b7ac6bfb38b9387675e70d75228c597a4abf1e57`, status REVIEW and not pushed/merged.
+- Original dirty checkout `C:\\Users\\SBUM\\Desktop\\corex` remains untouched at HEAD `1cd1b3f3360a664c87e1c2bc434d371c02822f43`.
+- Exact next action: review PR #85 and the BT-0c findings; do not merge it or start BT-1/BT-2 until Owen reviews BT-0R and explicitly approves progression.
+
 
 ## Repository and working boundaries
 
