@@ -1,7 +1,7 @@
 # PT-1 — Forex netting and P&L/equity prototype
 
-> Status: REVIEW — isolated prototype complete; awaiting owner review
-> Owner: Owen Ssemanda (scope approval); ChatGPT (prototype implementation)
+> Status: DONE — accepted under delegated review on 2026-12-24; PR #91
+> Owner: Owen Ssemanda (scope approval); ChatGPT (prototype implementation and delegated review/approval)
 > Date started: 2026-12-22
 > Branch: `prototype/pt-1-forex-netting-20261222`
 > Base: current `main` at `35e3e0616cfad85654e2e3684ff0644981ea627b`
