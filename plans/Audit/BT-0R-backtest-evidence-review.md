@@ -1,25 +1,28 @@
 # BT-0R — Backtest evidence review and baseline reconciliation
 
 **Date:** 2026-12-24  
-**Status:** BLOCKED — one-pass review completed with evidence blockers  
-**Baseline:** `main` at `c053a8f2f795ba9539863ccc3467bb222d52b947` (PR #85 merge)  
+- **Status:** DONE — one-pass reconstruction and reconciliation completed
+- **Baseline:** `main` at `d796c191961dd7771ddbec0c50820df499799ba4` (current main after PR #93)
+- **Authority:** Owen delegated review, approval and merge authority on 2026-12-24
+- **Scope:** Documentation/evidence reconciliation only; no code, tests, golden output, migrations or DB rows changed
 **Authority:** Owen delegated review, approval and merge authority to ChatGPT for staged roadmap work on 2026-12-24. Recorded in `plans/ROADMAP.md` in this PR.  
 **Scope:** Documentation and evidence reconciliation only. No code, tests, golden output, database rows, migrations, or production settings changed.
 
 ## 1. Executive result
 
-BT-0c is confirmed and merged. The BT-0a ownership-map report and BT-0b failed-job report could not be located in the repository or the user's Library. The older discovery document is explicitly partial and cannot substitute for those deliverables.
+BT-0c is confirmed and merged. The original BT-0a/BT-0b reports were not recovered in the one authorized search across branches, worktrees, stashes and untracked files. Under Owen's explicit 2026-12-24 authorization, each was reconstructed exactly once from the current main code and real CoreX database, clearly labelled as reconstructed:
 
-BT-0b also requires read-only triage against the real CoreX database, but the configured PostgreSQL endpoint at `localhost:5432` was unavailable. The required pre-query backup therefore could not be created or verified. No database query was run.
+- `plans/Audit/BT-0a-reconstructed-2026-12-24.md` — 39 UP/JOB/SIM/REP findings reconciled against main at `d796c191961dd7771ddbec0c50820df499799ba4`, route inventory, ownership map and analytics duplication review.
+- `plans/Audit/BT-0b-reconstructed-2026-12-24.md` — real database backup verified; SELECT-only job taxonomy completed. Current snapshot: 170 jobs (76 succeeded, 93 failed, 1 cancelled), zero queued/running/stuck jobs.
 
-**BT-0R is therefore BLOCKED, not DONE.** BT-1 is blocked by BT-0R; BT-2 through BT-5 remain behind their existing dependencies. Do not repeat BT-0a/BT-0b audits: recover the original evidence files and restore access to the actual CoreX database first.
+**BT-0R is DONE.** No production source, tests, golden output, migrations or database rows were changed. BT-1 is now unblocked by BT-0R and may start under delegated authority.
 
 ## 2. Evidence inventory and classification
 
 | Lane | Classification | Evidence checked | Result |
 |---|---|---|---|
-| BT-0a — ownership map | UNKNOWN / NOT RECONCILED | The preserved `plans/tasks/BT-0.md` records the expected report path as `.corex-handoff/reports/BT-0a.md`. That report is absent from the working repository; Library search found the original lane prompt but not the report. | Cannot validate its finding-by-finding statuses, route inventory, callers, ownership comparison, analytics duplication review, or acceptance checklist. |
-| BT-0b — failed-job triage | BLOCKED / UNKNOWN | The preserved BT-0 task records a historical snapshot of 128 jobs: 48 succeeded, 79 failed, 1 cancelled (2026-11-22), and expects `.corex-handoff/reports/BT-0b.md`. The report is absent from the repository and Library. | No current taxonomy, per-group timestamps, attempts, stuck-job IDs, or SELECT evidence is available. Historical counts are not asserted as current DB state. |
+| BT-0a — ownership map | RECONSTRUCTED / RECONCILED | `plans/Audit/BT-0a-reconstructed-2026-12-24.md`; current main source baseline `d796c191961dd7771ddbec0c50820df499799ba4`. | 39 findings classified; route and ownership maps completed; one backtest analytics owner recommended (`corex-backtest`), with `corex-portfolio` retaining portfolio analytics. No code/test changes. |
+| BT-0b — failed-job triage | RECONSTRUCTED / COMPLETE | `plans/Audit/BT-0b-reconstructed-2026-12-24.md`; real `corex_engine` PostgreSQL 18.1 on `::1:5432`; backup verified before SELECTs. | 170 jobs: 76 succeeded, 93 failed, 1 cancelled; 25 normalized error groups; zero stuck active jobs; exact SELECT statements and progress-stage distribution recorded. No DB writes. |
 | BT-0c — deterministic golden run | CONFIRMED | Merged PR #85, task record, local and hosted output evidence, GitHub Actions. | Two deterministic runs match locally and on hosted Linux; the dedicated and full Jest workflows passed. |
 | Profit-factor semantics | CONFIRMED mismatch | Current `utils/analytics.js` and `utils/metrics.js` on the reviewed main baseline, plus BT-0c output. | Two production calculations disagree with the required null/finite contract; no code change was made in BT-0R. |
 
@@ -49,48 +52,39 @@ Code observations on the reviewed main baseline:
 
 No source, test, or golden output was changed. BT-0R records the semantic decision and mismatch only.
 
-## 4. Database backup and BT-0b blocker
+## 4. Database backup and BT-0b SELECT-only triage
 
-The real CoreX database configuration was read from the existing `Desktop/corex/.env` file without printing or exposing credential values. The configured host/port resolved to local PostgreSQL on `localhost:5432`.
+The real CoreX configuration was read from `Desktop/corex/.env` without printing credential values. Identity SELECT confirmed database `corex_engine`, server `::1:5432`, PostgreSQL `18.1`, DB user `postgres`.
 
-Before any query, a custom-format backup was attempted to:
+Before any query, a custom-format backup was created at:
 
-`C:\Users\SBUM\Desktop\corex-db-backups\2026-12-24\corex_engine-pre-BT0R-20261224.dump`
+`C:\Users\SBUM\Desktop\corex-db-backups\2026-12-24\corex_engine-pre-PAPER01-20261224.dump`
 
-Actual `pg_dump` result:
+- `pg_dump -Fc`: exit code 0.
+- Backup size: 1,850,024 bytes.
+- `pg_restore --list`: exit code 0; archive is readable.
 
-```text
-pg_dump: error: connection to server at "localhost" (::1), port 5432 failed: Connection refused (0x0000274D/10061)
-    Is the server running on that host and accepting TCP/IP connections?
-connection to server at "localhost" (127.0.0.1), port 5432 failed: Connection refused (0x0000274D/10061)
-    Is the server running on that host and accepting TCP/IP connections?
-```
-
-The failed `pg_dump` left a zero-byte file. A subsequent `pg_restore --list` check failed with `input file is too short (read 0, expected 5)`, confirming that the file is not a readable backup. No `SELECT`, `INSERT`, `UPDATE`, `DELETE`, DDL, migration, or other database operation was run. No service or container was started because no verified PostgreSQL service/container or data directory was identified. The database blocker is therefore genuine and remains open.
+Only SELECT statements were then executed. The exact SQL and outputs are recorded in `plans/Audit/BT-0b-reconstructed-2026-12-24.md`. No INSERT, UPDATE, DELETE, DDL, migration, truncate, drop, job retry or replay was run. Existing database rows were not changed.
 
 ## 5. Prior discovery document limitations
 
 `plans/architecture/BACKTEST_PIPELINE_DISCOVERY_AND_HANDOFF.md` is a source-level discovery record dated 2026-11-20. It contains useful UP/JOB/SIM/REP leads, but explicitly labels some report/analytics work partial and the resource baseline not benchmarked. It predates the current main baseline and is not evidence that BT-0a's requested current-checkout re-verification or BT-0b's database taxonomy passed.
 
-The original BT-0a and BT-0b report artifacts must be recovered from their original agent handoff location. Do not reconstruct their conclusions from the prompt or treat the historical 79-failure count as current.
+The original BT-0a and BT-0b artifacts remain unrecovered. The two newly reconstructed reports are the single authorized replacements and are labelled accordingly. The historical 79-failure count is retained only as historical context; the current database snapshot has 93 failed jobs.
 
 ## 6. Scope and safety checklist
 
 - [x] Reviewed the merged BT-0c task/evidence and current profit-factor implementations.
 - [x] Recorded the agreed profit-factor semantics for later implementation.
-- [x] Checked for BT-0a/BT-0b report artifacts in the repository and Library; not found.
-- [x] Attempted the required real-database backup before any BT-0b query.
-- [x] Recorded the actual backup failure; no DB query or mutation occurred.
-- [x] No code, test, golden-output, migration, or production changes.
-- [ ] BT-0a ownership map can be reconciled — blocked by missing original report.
-- [ ] BT-0b failure taxonomy can be verified — blocked by missing report and unavailable real database backup.
-- [ ] BT-0R can be marked DONE — blocked until both evidence gaps are resolved.
+- [x] Searched once across repository/branches/worktrees/stashes/untracked files; original BT-0a/BT-0b reports not recovered.
+- [x] Reconstructed BT-0a once from current main code; 39 findings reconciled and route/ownership/analytics maps completed.
+- [x] Created and verified a readable custom-format backup of the real CoreX database before queries.
+- [x] Reconstructed BT-0b once using SELECT-only SQL; taxonomy, attempt/date ranges, progress stages and stuck-job query recorded.
+- [x] No code, test, golden-output, migration or DB row changes.
+- [x] BT-0R acceptance criteria complete; mark DONE.
 
-## 7. Exact unblock conditions
+## 7. Closeout and next staged work
 
-1. Recover the original `.corex-handoff/reports/BT-0a.md` and `BT-0b.md` artifacts; do not repeat their audits.
-2. Restore the actual CoreX PostgreSQL service at the configured endpoint. Confirm the target database identity from the CoreX configuration without exposing secrets.
-3. Create a fresh custom-format backup and verify it with `pg_restore --list`. Only then run the original BT-0b read-only SELECT triage. Do not change or delete any existing rows.
-4. Reconcile the recovered evidence once against the current code, close BT-0R, then unblock BT-1 under the recorded delegated authority.
+BT-0R is complete. The two reconstructed reports are the accepted evidence records for this baseline; do not repeat the search or rebuild them again unless later code changes invalidate a specific finding.
 
-Until then, BT-1 is BLOCKED and its dependants remain unstarted. Independent staged work such as PT-1 and PAPER-01 can proceed only when their own roadmap dependencies and the two-workstream limit permit.
+BT-1 is now unblocked. Its scope remains the package contracts and skeleton only: public API, injected ports, dependency direction and package-level tests. BT-2 remains dependent on BT-1. PAPER-01 is an independent earlier roadmap workstream and must use the verified real-database backup before any DB-backed tests; inspect each test's cleanup SQL before running it.

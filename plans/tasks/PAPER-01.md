@@ -1,10 +1,11 @@
 # PAPER-01 — PAPER leveraged-accounting vertical slice
 
-**Status:** BLOCKED — real CoreX database backup prerequisite unavailable  
-**Owner:** ChatGPT (implementation/review/approval delegated by Owen on 2026-12-24)  
-**Started:** 2026-12-24 (acceptance-plan and evidence reconciliation only; no implementation started)  
-**Branch:** `paper01/acceptance-plan-20261224`  
-**Baseline:** `main` after PR #91 merge, `e5f079bb75f73eb87a799efd38e901647b05422d`  
+- **Status:** READY — real CoreX database backup verified; resume implementation
+- **Owner:** ChatGPT (implementation/review/approval delegated by Owen on 2026-12-24)
+- **Started:** 2026-12-24 (acceptance-plan and evidence reconciliation only; no implementation started)
+- **Planning branch:** `paper01/acceptance-plan-20261224` (PR #92 merged)
+- **Implementation branch:** to be created from updated main when implementation starts
+- **Baseline:** `main` after PR #93 merge, `d796c191961dd7771ddbec0c50820df499799ba4`
 **Planning PR:** #92, merged 2026-12-24 as `c9f184fe193b2b6e0e02a5a46e53789b250e6710`  
 **Architecture:** `plans/architecture/CONNECTOR_ACCOUNTING_PAPER_DECISIONS_2026-12-20.md`  
 **Gap analysis:** `plans/Audit/CONNECTOR_ACCOUNTING_PAPER_GAP_ANALYSIS_2026-12-20.md`
@@ -60,25 +61,32 @@ Before any database test:
 - Never drop or truncate existing tables/data.
 - Use pure unit tests for pure domain logic; they do not replace the required real-database integration verification.
 
-## Current blocker — do not bypass
+## Pre-work database backup — verified 2026-12-24
 
-The configured CoreX PostgreSQL endpoint from `Desktop/corex/.env` is `localhost:5432`, but the connection refused the pre-test `pg_dump` attempt. The failed dump left a zero-byte file at:
+The actual configured CoreX database is now reachable. Identity was confirmed by SELECT: database `corex_engine`, PostgreSQL `18.1`, server `::1:5432`, DB user `postgres`.
 
-`C:\Users\SBUM\Desktop\corex-db-backups\2026-12-24\corex_engine-pre-BT0R-20261224.dump`
+A custom-format backup was created before any SQL query:
 
-`pg_restore --list` failed with `input file is too short (read 0, expected 5)`. No valid backup exists. No SQL query or database mutation was run. Do not substitute a demo/test database or start an unverified PostgreSQL instance.
+`C:\Users\SBUM\Desktop\corex-db-backups\2026-12-24\corex_engine-pre-PAPER01-20261224.dump`
 
-**Unblock condition:** restore access to the actual CoreX PostgreSQL instance, confirm its identity from the existing CoreX configuration, create a fresh backup and verify it before any query. Until then, PAPER-01 remains BLOCKED and no DB-dependent implementation/test is authorized.
+- `pg_dump -Fc`: exit code 0.
+- File size: 1,850,024 bytes.
+- `pg_restore --list`: exit code 0; backup is readable.
+
+The only database queries run so far are the SELECT-only BT-0b triage queries documented in `plans/Audit/BT-0b-reconstructed-2026-12-24.md`. No rows were changed or deleted. The database prerequisite is no longer blocking PAPER-01.
+
+Before any test suite runs, inspect its setup/teardown and SQL for broad DELETE/TRUNCATE/DROP behavior. Only task-created test rows may be changed or deleted. Do not use a demo/separate database.
 
 ## Handoff — 2026-12-24
 
 - Owner / agent: Owen-delegated ChatGPT reviewer/finisher.
-- Status: BLOCKED; acceptance plan created, no implementation started.
-- Branch: `paper01/acceptance-plan-20261224`.
+- Status: READY; acceptance plan created, implementation not yet started.
+- Planning branch: `paper01/acceptance-plan-20261224` / PR #92 merged.
+- Database prerequisite: real CoreX backup verified as described above.
 - Last verified baseline: `e5f079bb75f73eb87a799efd38e901647b05422d`.
 - Files changed in this planning PR: architecture decision record, gap analysis, roadmap, this task file, known issues and context handoff.
 - Completed: read AGENTS.md, SKILLS.md, roadmap, AGENT_WORKFLOW.md, STATUS.md (superseded), decisions.md, KNOWN_ISSUES.md and package-level accounting AGENTS.md; reviewed the D1–D7 decision and G1–G12 report; inspected actual `settlement.js` and PAPER start-gate code in the preserved dirty checkout.
-- Commands / results: `pg_dump` failed with connection refused at localhost:5432; `pg_restore --list` failed because the resulting file was zero bytes. No database query or mutation.
+- Commands / results: real CoreX `pg_dump -Fc` succeeded; backup 1,850,024 bytes; `pg_restore --list` exit 0. BT-0b SELECT-only queries ran; no DML/DDL and no rows changed.
 - Unverified: all real-database persistence, restart, inbox, tenant-isolation and server integration acceptance.
-- Blockers: actual CoreX PostgreSQL unavailable; backup not readable.
-- Exact next action: restore the real CoreX DB, create and verify a fresh backup, inspect destructive behavior in candidate test suites, then resume the single PAPER-01 workstream. No other agent should begin a second PAPER implementation branch.
+- Blockers: none at the database prerequisite stage. Implementation remains gated on safe inspection of candidate tests and code-level reconciliation of G1–G12/A4–A6.
+- Exact next action: create a clean PAPER-01 implementation worktree from updated main; inspect all relevant test setup/teardown and SQL before running any DB suite; reconcile committed accounting code against the preserved dirty checkout without overwriting or importing dirty files.
