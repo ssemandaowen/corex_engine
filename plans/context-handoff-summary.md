@@ -1,19 +1,18 @@
 # CoreX Context Handoff Summary
 
-Last updated: 2026-12-22
+Last updated: 2026-12-24
 Purpose: durable handoff for another ChatGPT session, agent, or developer. Repository plans and task files are authoritative; this is a navigation summary, not a replacement.
 
-## Current handoff — delegated CoreX review (2026-12-24)
+## Current handoff — delegated review sequence (2026-12-24)
 
-- PR #85 (BT-0c) was reviewed and squash-merged on 2026-12-24 as `c053a8f2f795ba9539863ccc3467bb222d52b947`.
-- BT-0c hosted golden workflow: 1 suite / 1 test passed; full repository CI: 72 suites / 796 tests passed. Local and hosted normalized-output SHA-256 matched: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
-- PT-1 branch: `prototype/pt-1-forex-netting-20261222`, commit `b7ac6bfb38b9387675e70d75228c597a4abf1e57`; branch pushed to origin. Focused verification rerun: 1 suite / 12 tests passed; `node --check` passed.
-- PT-1 remains a pure reference prototype; no production broker/accounting integration, DB, migration, frontend, build, server or LIVE action.
-- PT-1 branch is being synced with merged main. The merge is in progress and has a content conflict in this handoff file only; resolve it before opening the PT-1 PR.
-- BT-0R is the next review workstream. Record Owen's delegated review/approval/merge authority dated 2026-12-24 in the first PR's roadmap update. Freeze the profitFactor contract: gross profit / gross loss; no losses or no trades = null; losses with no profit = 0; serialized JSON contains only finite numbers or null.
-- Original checkout `C:\\Users\\SBUM\\Desktop\\corex` remains dirty and untouched. Preserve every unrelated modification and untracked file.
-- Database guardrail: no existing rows may be changed or deleted; no drop/truncate; backup and readability verification before any real-CoreX-DB test. D4 remains protected.
-- The repository's current `main` roadmap and the dirty local roadmap differ. Reconcile without overwriting the dirty checkout; the roadmap remains the authority for staged order.
+- Owen delegated review, approval and merge authority to ChatGPT for work already staged in `plans/ROADMAP.md`; the delegation was recorded in the roadmap by merged PR #90.
+- BT-0c PR #85 was reviewed and squash-merged as `c053a8f2f795ba9539863ccc3467bb222d52b947`. Dedicated golden workflow passed 1 suite / 1 test; full repository Jest passed 72 suites / 796 tests. Local and hosted stable-output SHA-256: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
+- BT-0R PR #90 was reviewed and squash-merged as `609244e31de9d1a675d9ed32c56e63ba37c344ac`. BT-0R remains BLOCKED: the original BT-0a/BT-0b report artifacts are unavailable, and the real CoreX PostgreSQL endpoint at localhost:5432 refused the pre-triage backup. The failed dump left a zero-byte file; `pg_restore --list` confirmed it is unreadable. No DB query was run. BT-1 remains BLOCKED.
+- Frozen profit-factor contract: gross profit / gross loss; no losses or no trades = null; losses with no profit = 0; JSON values finite numbers or null only. Current analytics and MetricsAccumulator code disagree; no implementation change was made.
+- PT-1 branch: `prototype/pt-1-forex-netting-20261222`. Implementation commit `b7ac6bfb38b9387675e70d75228c597a4abf1e57`; synced branch merge commit being prepared after main's PR #90 merge. Focused Jest rerun passed 1 suite / 12 tests; `node --check` passed. The prototype is isolated; no production broker/accounting integration, DB, migration, frontend, build, server or LIVE action.
+- Original checkout `C:\\Users\\SBUM\\Desktop\\corex` remains dirty and untouched. Preserve all unrelated tracked and untracked work.
+- Database safety: no queries or writes until a backup is created and verified with `pg_restore --list`. Never change/delete existing rows, drop, or truncate. D4 remains protected; LIVE orders remain prohibited.
+- Next sequence: finish and merge PT-1 after its PR review; then proceed to PAPER-01 when a workstream slot is free. Keep BT-1 and BT-2 through BT-5 behind BT-0R's recorded evidence blockers. Do not start more than two workstreams.
 
 ---
 
