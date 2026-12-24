@@ -5,17 +5,20 @@ Purpose: durable handoff for another ChatGPT session, agent, or developer. Repos
 
 ## Current handoff — delegated review sequence (2026-12-24)
 
-- Owen delegated review, approval and merge authority to ChatGPT for work already staged in `plans/ROADMAP.md`. The delegation is recorded in the roadmap by the BT-0R PR.
-- BT-0c PR #85 was reviewed and squash-merged as `c053a8f2f795ba9539863ccc3467bb222d52b947`.
-- BT-0c dedicated golden workflow passed 1 suite / 1 test; full repository Jest passed 72 suites / 796 tests. Local and hosted stable-output SHA-256: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
-- BT-0R review branch: `bt0r/evidence-review-20261224`. Report: `plans/Audit/BT-0R-backtest-evidence-review.md`; task record: `plans/tasks/BT-0R-evidence-review.md`. BT-0R is BLOCKED because original BT-0a/BT-0b report artifacts are unavailable and the real CoreX PostgreSQL service at configured localhost:5432 refused the pre-triage backup connection. The failed dump left a zero-byte file; `pg_restore --list` confirmed it is unreadable. No DB query was run. BT-1 is blocked by BT-0R.
+- Owen delegated review, approval and merge authority to ChatGPT for work already staged in `plans/ROADMAP.md`; the delegation was recorded in the roadmap by merged PR #90.
+- BT-0c PR #85 was reviewed and squash-merged as `c053a8f2f795ba9539863ccc3467bb222d52b947`. Dedicated golden workflow passed 1 suite / 1 test; full repository Jest passed 72 suites / 796 tests. Local and hosted stable-output SHA-256: `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`.
+- BT-0R PR #90 was reviewed and squash-merged as `609244e31de9d1a675d9ed32c56e63ba37c344ac`. BT-0R remains BLOCKED: the original BT-0a/BT-0b report artifacts are unavailable, and the real CoreX PostgreSQL endpoint at localhost:5432 refused the pre-triage backup. The failed dump left a zero-byte file; `pg_restore --list` confirmed it is unreadable. No DB query was run. BT-1 remains BLOCKED.
 - Frozen profit-factor contract: gross profit / gross loss; no losses or no trades = null; losses with no profit = 0; JSON values finite numbers or null only. Current analytics and MetricsAccumulator code disagree; no implementation change was made.
-- PT-1 is separately reviewed in its isolated worktree. Focused test run passed 1 suite / 12 tests and `node --check` passed. Its branch has been pushed and synced with current main locally; PR has not yet been opened or merged.
+- PT-1 branch: `prototype/pt-1-forex-netting-20261222`, synced with PR #90 merge via merge commit `97b4a8f`. Implementation commit `b7ac6bfb38b9387675e70d75228c597a4abf1e57`. PR #91 is the acceptance/merge PR. Focused Jest rerun passed 1 suite / 12 tests; `node --check` passed. The prototype is isolated; no production broker/accounting integration, DB, migration, frontend, build, server or LIVE action.
 - Original checkout `C:\\Users\\SBUM\\Desktop\\corex` remains dirty and untouched. Preserve all unrelated tracked and untracked work.
 - Database safety: no queries or writes until a backup is created and verified with `pg_restore --list`. Never change/delete existing rows, drop, or truncate. D4 remains protected; LIVE orders remain prohibited.
-- Exact next action: complete the BT-0R docs PR review/merge under delegated authority, then finish PT-1's PR and continue with the next unblocked roadmap row. If BT-0R's evidence blocker remains, keep BT-1 and its dependants blocked and proceed with independent staged work such as PAPER-01 when capacity permits.
+- Next sequence: finish and merge PT-1 after its PR review; then proceed to PAPER-01 when a workstream slot is free. Keep BT-1 and BT-2 through BT-5 behind BT-0R's recorded evidence blockers. Do not start more than two workstreams.
 
 ---
+
+## Historical B3 handoff — 2026-11-21
+
+The following P1/B3 details are retained for historical traceability only; the current active worktree and branch are listed above.
 
 ## Repository and working boundaries
 
