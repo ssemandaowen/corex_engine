@@ -12,7 +12,10 @@ Purpose: durable handoff for another ChatGPT session, agent, or developer. Repos
 - PT-1 branch: `prototype/pt-1-forex-netting-20261222`, synced with PR #90 merge via merge commit `97b4a8f`. Implementation commit `b7ac6bfb38b9387675e70d75228c597a4abf1e57`. PR #91 is the acceptance/merge PR. Focused Jest rerun passed 1 suite / 12 tests; `node --check` passed. The prototype is isolated; no production broker/accounting integration, DB, migration, frontend, build, server or LIVE action.
 - Original checkout `C:\\Users\\SBUM\\Desktop\\corex` remains dirty and untouched. Preserve all unrelated tracked and untracked work.
 - Database safety: no queries or writes until a backup is created and verified with `pg_restore --list`. Never change/delete existing rows, drop, or truncate. D4 remains protected; LIVE orders remain prohibited.
-- Next sequence: finish and merge PT-1 after its PR review; then proceed to PAPER-01 when a workstream slot is free. Keep BT-1 and BT-2 through BT-5 behind BT-0R's recorded evidence blockers. Do not start more than two workstreams.
+- PT-1 PR #91 was squash-merged on 2026-12-24 as `e5f079bb75f73eb87a799efd38e901647b05422d`; focused Jest 1 suite / 12 tests and `node --check` passed. It remains a reference prototype only.
+- PAPER-01 acceptance-plan branch: `paper01/acceptance-plan-20261224`. Task: `plans/tasks/PAPER-01.md`. The owner-approved D1–D7 architecture and G1–G12 gap analysis are being published with the task. PAPER-01 is BLOCKED because the actual CoreX PostgreSQL endpoint at localhost:5432 refused the backup connection; the zero-byte dump failed `pg_restore --list`. No DB query or mutation was run, and no implementation was started.
+- A static inspection of the preserved dirty checkout confirmed the current `settlement.js` still builds spot-style inventory/cash postings for BUY and the PAPER start route gates on account equity. Those dirty files were not copied, committed or overwritten.
+- Next sequence: recover access to the actual CoreX database, create and verify a backup, inspect destructive test cleanup, then resume PAPER-01. Keep BT-1 and BT-2 through BT-5 behind BT-0R's evidence blockers. Do not start more than two workstreams.
 
 ---
 
