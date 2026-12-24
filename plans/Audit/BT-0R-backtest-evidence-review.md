@@ -66,7 +66,7 @@ connection to server at "localhost" (127.0.0.1), port 5432 failed: Connection re
     Is the server running on that host and accepting TCP/IP connections?
 ```
 
-No backup file was produced, so readability could not be verified. No `SELECT`, `INSERT`, `UPDATE`, `DELETE`, DDL, migration, or other database operation was run. No service or container was started because no verified PostgreSQL service/container or data directory was identified. The database blocker is therefore genuine and remains open.
+The failed `pg_dump` left a zero-byte file. A subsequent `pg_restore --list` check failed with `input file is too short (read 0, expected 5)`, confirming that the file is not a readable backup. No `SELECT`, `INSERT`, `UPDATE`, `DELETE`, DDL, migration, or other database operation was run. No service or container was started because no verified PostgreSQL service/container or data directory was identified. The database blocker is therefore genuine and remains open.
 
 ## 5. Prior discovery document limitations
 
