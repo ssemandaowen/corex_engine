@@ -88,3 +88,12 @@ This document records known issues, security limitations, and accepted test base
 - **Temporary CI mitigation:** Run the full suite with `--forceExit` after test completion so the job can report the actual Jest pass/fail result. This does not identify or repair leaked handles and must not be treated as proof that teardown is correct.
 - **Follow-up:** Diagnose the source in a separate focused run using `--detectOpenHandles` and targeted teardown instrumentation; fix the owning test/resource and then remove `--forceExit` after a green full-suite run without it. Keep this follow-up separate from the multipart upload fix.
 - **Current workflow:** `.github/workflows/jest.yml` retains its 20-minute job timeout as an outer safety limit and now uses `--forceExit` as the temporary process-exit mitigation.
+
+
+## 13. PAPER-01 blocked by unavailable real CoreX PostgreSQL backup (2026-12-24)
+
+- **Evidence:** the CoreX `.env` config points to local PostgreSQL at `localhost:5432`. A pre-test `pg_dump` attempt failed with connection refused. The output file is zero bytes and `pg_restore --list` fails with `input file is too short (read 0, expected 5)`.
+- **Classification:** environment / verification blocker, not a code-test failure. No database query or mutation was run; no existing data was touched.
+- **Impact:** PAPER-01 persistence, restart, inbox and tenant-isolation integration tests cannot run safely until the actual CoreX DB is available and a readable backup is confirmed. Do not use a demo or separate database as a substitute.
+- **Unblock:** restore the actual configured PostgreSQL instance, verify database identity, create a fresh backup, verify it with `pg_restore --list`, then inspect test cleanup SQL before running any DB suite. Test users/accounts must be labelled; only rows created by the task may be changed or deleted.
+- **Task:** `plans/tasks/PAPER-01.md`. LIVE remains disabled.
