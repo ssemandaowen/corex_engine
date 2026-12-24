@@ -1,7 +1,7 @@
 # BT-0c — Golden-run harness and deterministic reference runs
 
-**Owner:** ChatGPT (Owen approval authority remains unchanged)  
-**Status:** READY FOR REVIEW
+**Owner:** ChatGPT (delegated review/approval/merge authority recorded in ROADMAP.md on 2026-12-24)  
+**Status:** DONE — merged PR #85 on 2026-12-24
 **Work type:** Read-only baseline / test-harness work  
 **Package implementation:** NOT AUTHORIZED
 
@@ -92,3 +92,11 @@ No tests were executed in this phase. A clean detached worktree was created at t
 ## Exit criteria
 
 BT-0c is complete when the run can be repeated from the documented inputs, the stable output comparison is recorded, and all deviations/blockers are classified. BT-0R then reviews BT-0a, BT-0b, and BT-0c together before Owen decides whether BT-1 may begin.
+
+
+## Merge closeout — 2026-12-24
+
+- Reviewed under Owen's delegated roadmap authority.
+- Squash-merged PR #85 as `c053a8f2f795ba9539863ccc3467bb222d52b947`.
+- Dedicated golden workflow: 1 suite / 1 test passed. Full repository Jest: 72 suites / 796 tests passed.
+- No production source, financial semantics, database state, or live runtime behavior changed.

@@ -1,11 +1,13 @@
 ﻿# CoreX — Active Roadmap
 
-> Single active roadmap. Last updated: 2026-12-21
+> Single active roadmap. Last updated: 2026-12-24
 > Owner: Owen Ssemanda (Apex Trait Ltd.) — approval authority
 > Scope: phase order, task IDs, dependencies, status, approval gates
 > Status dashboard of record: this file. `plans/STATUS.md` is superseded (banner only, history).
 > Historical roadmap: `plans/COREX_DEVELOPMENT_PLAN.md` (banner only; do not update).
 > Workflow rules: `plans/AGENT_WORKFLOW.md`. Decisions: `plans/decisions.md`. Issues: `plans/KNOWN_ISSUES.md`.
+
+Delegated authority — 2026-12-24: Owen Ssemanda delegates review, approval and merge authority to ChatGPT for work already staged in this roadmap. This supersedes the Owen-only approval restriction for those staged items. Scope growth, protected-boundary changes, destructive database operations, D4 deletion and LIVE execution remain prohibited unless separately authorized.
 
 This roadmap is the repository source of truth. It was originally consolidated from the `origin/main` snapshot at `1f39d1fd87cba7d2b569c4120ddf16400b11878a` (2026-11-21); subsequent merged work and active PRs are reconciled in the rows below.
 
@@ -15,8 +17,7 @@ This roadmap is the repository source of truth. It was originally consolidated f
 
 1. **The repository is the only source of truth.** Chat advice (any agent, any reviewer) counts only
    after it has been written into a task file under `plans/tasks/` or into a row of this roadmap.
-2. **Reviewers are reviewers.** ChatGPT, Gemini and Claude may review; they never approve. A plan is
-   approved only by Owen, and the approval is recorded here (row status + date + PR).
+2. **Delegated review authority.** On 2026-12-24 Owen delegated review, approval and merge authority to ChatGPT for work already staged in this roadmap. This replaces the Owen-only approval rule for those items. Record decisions and evidence in the roadmap/task files. Any scope expansion or protected-boundary change remains outside this delegation.
 3. **At most two workstreams open at a time.** Only phase/stage workstreams count toward the limit:
    rows in section 3 with an ID of `ROADMAP`, `STAGE-n`, `E-n` or `P-n`. Backlog items (B-series)
    and completed workstreams do not count.
@@ -71,9 +72,9 @@ This roadmap is the repository source of truth. It was originally consolidated f
 | 17 | ENGINE-02B-P0-1 | Recovery correctness: exact runtime target, `result.ok` check, attempt counter across recovery's own `STOPPED` | DONE | E1 (DONE, `467e79c`) | `fix/engine-recovery-correctness` / PR #66 MERGED | `plans/tasks/ENGINE-02B-P0-1.md` | Merged as `da7dfd63f1c94c2d7657945ef91635f8808b9639`. Fixes exact runtime targeting, `result.ok` handling, bounded retries and attempt-counter preservation. The loader-boundary stop-during-own-stop race remains separately tracked as B9. |
 | 18 | PAPER-01 | Paper trading lifecycle: equity start gate, paper-account funding and runtime visibility | NEXT — UNBLOCKED | PR #87 and #88 merged; an active workstream slot is available | task file created when the workstream starts | task file created when the workstream starts | Next implementation priority. Focus on the paper-account equity start gate, persisted funding and runtime visibility. The prerequisite PRs are merged; kickoff remains a separate implementation task. P4 remains LATER cleanup. |
 | 19 | P0-03 | Frontend architecture, performance and behavior audit — inventory only | LATER | Current frontend baseline verified | task file created when the workstream starts | `plans/tasks/P0-03-frontend-architecture.md` | Existing READY audit specification. Not an active workstream yet; starts only when one of the two current workstreams closes. Must map data/state/API/WS ownership, inactive-view work, polling, render pressure, bundle loading, charts, UI states and measured resource baselines. No implementation in the audit. |
-| BT-0c | Golden-run harness and deterministic reference runs | READY FOR REVIEW | BT-0a and BT-0b (reported complete) | `bt0c/github-actions-golden-run` / PR #85 | `plans/tasks/BT-0c-golden-run-harness.md` | Local Windows and hosted Ubuntu repeat runs match exactly; dedicated workflow 1/1 and full repo Jest 72 suites / 796 tests pass. Awaiting Owen review; no package implementation or production source changes. |
-| BT-0R | BT-0 evidence review and baseline reconciliation | LATER | BT-0a, BT-0b, BT-0c | task file created when the workstream starts | task file created when the workstream starts | Review the ownership map, failed-job triage and golden runs; classify findings as confirmed/disproved/partial/unknown; freeze baseline and obtain Owen's implementation approval. |
-| BT-1 | `corex-backtest` package contracts and skeleton | LATER | BT-0R + Owen approval | task file created when the workstream starts | task file created when the workstream starts | Establish package boundary, public API, dependency direction and tests. Contracts remain subject to BT-0 review; no Express, PostgreSQL, upload, job-queue or engine-service ownership in the package. |
+| BT-0c | Golden-run harness and deterministic reference runs | DONE | BT-0a and BT-0b (reported complete) | `bt0c/github-actions-golden-run` / PR #85 MERGED | `plans/tasks/BT-0c-golden-run-harness.md` | Squash-merged 2026-12-24 as `c053a8f2f795ba9539863ccc3467bb222d52b947`. Dedicated golden workflow 1 suite / 1 test passed; full repository Jest 72 suites / 796 tests passed. Local Windows and hosted Ubuntu normalized-output hashes match. No production source or DB changes. |
+| BT-0R | BT-0 evidence review and baseline reconciliation | BLOCKED | BT-0a, BT-0b, BT-0c | `bt0r/evidence-review-20261224` / PR pending | `plans/tasks/BT-0R-evidence-review.md` | One-pass review recorded in `plans/Audit/BT-0R-backtest-evidence-review.md`. BT-0c is confirmed. BT-0a/BT-0b reports are not available in the repository or Library; real CoreX DB at configured localhost:5432 is offline, so the required pre-triage backup could not be created or verified. No DB query was run. Recover original reports and restore access to the real DB; do not repeat audits. |
+| BT-1 | `corex-backtest` package contracts and skeleton | BLOCKED | BT-0R DONE + delegated review approval | task file created when the workstream starts | task file created when the workstream starts | Blocked by BT-0R's missing BT-0a/BT-0b evidence and unavailable real-database backup/triage. No package implementation until BT-0R is unblocked and completed. Keep BT-2 through BT-5 behind their existing dependencies. |
 | BT-2 | `corex-backtest` domain implementation | LATER | BT-1 | task file created when the workstream starts | task file created when the workstream starts | Implement BarSource, SimulationRunner and analytics behind approved contracts; preserve financial semantics unless separately approved; deterministic parity tests required. |
 | BT-3 | Engine adapters and backtest cutover | LATER | BT-2, STAGE-4 dataset contract, Owen approval | task file created when the workstream starts | task file created when the workstream starts | Engine retains routes/controllers, authentication, PostgreSQL repositories, uploads/dataset lifecycle, durable jobs/workers, storage and API orchestration. Cut over only after parity and rollback evidence. |
 | BT-4 | Confirmed correctness/reliability fixes | LATER | BT-0R, BT-2 | task file created when the workstream starts | task file created when the workstream starts | Fix only findings still confirmed against the implementation baseline; add focused regressions. Log deferred/failed items in KNOWN_ISSUES rather than blocking unrelated work. |
@@ -145,7 +146,7 @@ This roadmap is the repository source of truth. It was originally consolidated f
 | D4 | `::demo` runtime row | Delete, with Owen's explicit approval (needs before/after counts). | Separate D4 cleanup only; P3 implementation is DONE |
 | D5 | Owner of `Position` / `StrategyPositionManager` | Keep open; inspect `Strategy.js` and broker usage first. | P4 |
 | D6 | Backtest risk parity | Shared risk-decision function with mode-specific context; separate task. | P6 |
-| D7 | Backtest simulation package | **ACCEPTED 2026-11-23 — reverse prior deferral:** schedule and build `packages/corex-backtest` now, after BT-0 baseline review and Owen's implementation approval. STAGE-4 remains a gate for engine dataset integration/cutover, not for package-domain development. | BT-0 / BT-1 / BT-2 |
+| D7 | Backtest simulation package | **ACCEPTED 2026-11-23 — reverse prior deferral:** schedule and build `packages/corex-backtest` after BT-0 baseline review and delegated approval under the 2026-12-24 authority. STAGE-4 remains a gate for engine dataset integration/cutover, not for package-domain development. | BT-0 / BT-1 / BT-2 |
 | D8 | Owner of the strategy template | The strategy package. | P3 |
 | D9 | Single warmup owner | Decide in E5. | E5 |
 
