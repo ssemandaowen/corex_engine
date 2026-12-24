@@ -69,4 +69,4 @@ The prototype deliberately avoids changes to protected production execution boun
 
 ## Handoff
 
-Exact next action: review the isolated prototype and its 11 focused tests. Any production integration requires a separate owner-approved task because broker execution and settlement are protected boundaries. Do not run a production server, database, migration, build or LIVE path.
+PT-1 was reviewed against its acceptance criteria and accepted under the delegated authority recorded in `plans/ROADMAP.md`. PR #91 carries the accepted prototype for merge. Retain it as a reference model only; any production integration requires a separate staged task because broker execution and settlement are protected boundaries. Do not run a production server, database, migration, build or LIVE path.
