@@ -73,7 +73,7 @@ The engine supplies the package's collaborators through explicit ports. The engi
 - [x] Package tests pass independently and through the root Jest discovery configuration: 4 suites / 31 tests in each invocation.
 - [x] Root alias/Jest mapping exposes `corex-backtest` without adding a runtime dependency.
 - [x] `node --check` passed for all package JavaScript files; `git diff --check` passed; package manifests parse and the dependency-boundary test passes.
-- [ ] Roadmap row and handoff are included in the BT-1 PR before merge.
+- [x] Roadmap row and handoff are included in BT-1 PR #96 before merge.
 
 ## Verification
 
@@ -90,12 +90,13 @@ The engine supplies the package's collaborators through explicit ports. The engi
 Owner / agent: ChatGPT
 Status: REVIEW
 Branch: `bt1/package-contracts-20261225`
-Last verified commit: `a5c57e16b3c0c2c2afce6320a55bcb24c4244e6f` (main baseline; BT-1 changes are in the working tree)
+Last verified commit: `dd5c3248f642e35a04c21e3d95c35f410b6302f8` (PR #96 head; docs closeout update pending)
+PR: [#96 — feat(backtest): add pure corex-backtest contracts](https://github.com/ssemandaowen/corex_engine/pull/96)
 Files changed: `package.json`; `packages/corex-backtest/` (package manifest, README, AGENTS, root entry, contracts, abstract runner, four tests); `plans/ROADMAP.md`; `plans/context-handoff-summary.md`; `plans/tasks/BT-1-corex-backtest-contracts.md`.
-Completed: BT-1 public contract and package skeleton implemented. No simulation, analytics or engine consumer added. PAPER-01 and BT-0 prerequisites are merged.
+Completed: BT-1 public contract and package skeleton implemented. No simulation, analytics or engine consumer added. PAPER-01 and BT-0 prerequisites are merged. PR #96 opened; GitHub clean-install/Jest workflow is queued.
 Commands and test results: package-config and root-config Jest runs each passed 4 suites / 31 tests; all package JS files passed `node --check`; manifests parsed; root alias check and `git diff --check` passed.
-Unverified items / limitations: no full repository suite was run; BT-2 must implement the concrete SimulationRunner behind this contract. No engine integration or real market data was exercised.
+Unverified items / limitations: GitHub Actions for PR #96 is pending; no full repository suite was run locally; BT-2 must implement the concrete SimulationRunner behind this contract. No engine integration or real market data was exercised.
 Decisions needed: none within the approved task scope.
 Blockers: none.
-Exact next action: inspect the complete diff and staged file list, then commit, push and open the BT-1 PR. Review once under the delegated roadmap authority; merge only after CI and update the roadmap/task handoff in the PR.
+Exact next action: refresh PR #96 checks, perform the delegated one-pass review, and merge only after the clean-install/Jest workflow succeeds. Then mark BT-1 DONE and start BT-2 as a separate workstream.
 May another agent continue? YES — use this task file and the recorded BT-1 worktree/branch.
