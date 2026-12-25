@@ -4,6 +4,28 @@ const { bus, EVENTS } = require("@events/bus");
 const { OrderFillListener } = require("../src/orderFillListener");
 const { CoreXPaperDriver, BacktestDriver } = require("corex-broker-contract");
 
+function makePaperDriver(runtimeId) {
+    const snapshot = {
+        balance: "10000", equity: "10000", currency: "USD",
+        usedMargin: "0", availableMargin: "10000", marginLevel: null,
+        valuationStatus: "FRESH", positions: {}, openCount: 0, totalUnrealized: "0",
+    };
+    const accountingStateProvider = {
+        ensurePaperAccount: jest.fn(async () => snapshot),
+        getAccountSnapshot: jest.fn(async () => snapshot),
+        evaluateOrderMargin: jest.fn(async () => ({ allowed: true })),
+        updatePriceObservation: jest.fn(async () => snapshot),
+    };
+    const onExecutionFill = jest.fn(async () => ({ status: "POSTED", journalId: "journal-test" }));
+    const driver = new CoreXPaperDriver({
+        runtimeId, symbol: "EURUSD", userId: "u1",
+        accountId: "cx_pap_123456789012345678901234",
+        initialCash: 10000, mode: "PAPER",
+        accountingStateProvider, onExecutionFill,
+    });
+    return { driver, accountingStateProvider, onExecutionFill };
+}
+
 describe("OrderFillListener & Fill Emission", () => {
     let mockPool;
     let listener;
@@ -31,26 +53,23 @@ describe("OrderFillListener & Fill Emission", () => {
 
     test("CoreXPaperDriver settling a trade emits EVENTS.ORDER.FILLED with accountId", async () => {
         const emitSpy = jest.spyOn(bus, "emit");
-        const driver = new CoreXPaperDriver({
-            runtimeId: "test_runtime",
-            symbol: "EURUSD",
-            userId: "u1",
-            accountId: "cx_pap_123456789012345678901234",
-            initialCash: 10000,
-            mode: "PAPER"
-        });
+        const { driver } = makePaperDriver("test_runtime");
         await driver.initialize({ runtimeId: "test_runtime", mode: "PAPER" });
+        driver._lastPrice = 1.1000;
+        const fill = await driver.submit({
+            Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY",
+        });
+        expect(fill.status).toBe("FILLED");
 
-        // Force a trade settlement
-        driver._settlePosition("EURUSD", 1, 1.1000, "long", 0.1, 0, 0, Date.now());
-
-        expect(emitSpy).toHaveBeenCalledWith(EVENTS.ORDER.FILLED, expect.objectContaining({
+        const filledCall = emitSpy.mock.calls.find(([event]) => event === EVENTS.ORDER.FILLED);
+        expect(filledCall).toBeDefined();
+        expect(filledCall[1]).toMatchObject({
             accountId: "cx_pap_123456789012345678901234",
             symbol: "EURUSD",
             quantity: 1,
             price: 1.1000,
-            status: "FILLED"
-        }));
+            status: "FILLED",
+        });
     });
 
     test("BacktestDriver produces zero order:filled events", async () => {
@@ -110,26 +129,26 @@ describe("OrderFillListener & Fill Emission", () => {
     });
 
     test("Settlement path latency benchmark (< 5ms)", async () => {
-        const driver = new CoreXPaperDriver({
-            runtimeId: "bench_runtime",
-            symbol: "EURUSD",
-            userId: "u1",
-            accountId: "cx_pap_123456789012345678901234",
-            initialCash: 10000,
-            mode: "PAPER"
-        });
+        const { driver } = makePaperDriver("bench_runtime");
         await driver.initialize({ runtimeId: "bench_runtime", mode: "PAPER" });
+        driver._lastPrice = 1.1000;
 
         const start = process.hrtime.bigint();
         for (let i = 0; i < 100; i++) {
-            driver._settlePosition("EURUSD", 1, 1.1000, i % 2 === 0 ? "long" : "short", 0.01, 0, 0, Date.now());
+            const result = await driver.submit({
+                Symbol: "EURUSD",
+                Volume: 0.01,
+                OrderType: "MARKET",
+                Side: i % 2 === 0 ? "BUY" : "SELL",
+            });
+            expect(result.status).toBe("FILLED");
         }
         const end = process.hrtime.bigint();
         const durationMs = Number(end - start) / 1_000_000;
         const avgMs = durationMs / 100;
 
-        console.log(`[Benchmark] Average settlement + event emission time: ${avgMs.toFixed(3)}ms per trade`);
-        expect(avgMs).toBeLessThan(5); // well within non-blocking budget
+        console.log(`[Benchmark] Average accounting fill + event emission time: ${avgMs.toFixed(3)}ms per trade`);
+        expect(avgMs).toBeLessThan(5);
     });
 
     test("TradeHistoryService.getHistoryReport(accountId) returns persisted trade rows", async () => {

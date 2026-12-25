@@ -39,11 +39,26 @@ describe("Declarative Strategy Base Class & Pipeline Integration", () => {
     test("Declarative strategy executes onBar through pipeline and places order on broker", async () => {
         BaseBroker.setRiskValidator(() => ({ accepted: true }));
         const strategy = new TestDeclarativeStrategy({ symbols: ["EURUSD"], timeframe: "1m" });
+        const snapshot = {
+            balance: "10000", equity: "10000", currency: "USD",
+            usedMargin: "0", availableMargin: "10000", marginLevel: null,
+            valuationStatus: "FRESH", positions: {}, openCount: 0, totalUnrealized: "0",
+        };
+        const accountingStateProvider = {
+            ensurePaperAccount: jest.fn(async () => snapshot),
+            getAccountSnapshot: jest.fn(async () => snapshot),
+            evaluateOrderMargin: jest.fn(async () => ({ allowed: true })),
+            updatePriceObservation: jest.fn(async () => snapshot),
+        };
         const broker = new CoreXPaperDriver({
             runtimeId: "r1",
             symbol: "EURUSD",
+            userId: "test-user",
+            accountId: "cx_pap_test_account",
             initialCash: 10000,
-            mode: "PAPER"
+            mode: "PAPER",
+            accountingStateProvider,
+            onExecutionFill: jest.fn(async () => ({ status: "POSTED", journalId: "journal-test" })),
         });
         await broker.initialize({ runtimeId: "r1", mode: "PAPER" });
 

@@ -7,6 +7,8 @@ const cors = require("cors");
 const logger = require("@utils/logger");
 const configService = require("@core/services/configService");
 const pgStore = require("@core/services/pgStore");
+const db = require("@core/services/postgres");
+const accountingExecutionService = require("@core/services/accountingExecutionService");
 const { verifyToken } = require("@core/services/authService");
 
 // 1. Core Domain Routes
@@ -20,7 +22,7 @@ const authRoutes = require("@core/routes/authController");
 const authGuard = require("@core/middleware/authGuard");
 const rateLimit = require("@core/middleware/rateLimit");
 const settingsRoutes = require("@core/routes/settingsController");
-const { accountConnectorRouter } = require("@core/routes/settingsController");
+const accountConnectorRouter = require("@core/routes/accountConnectorController");
 const dataRoutes     = require("@core/routes/dataController");
 
 // 2. Services
@@ -148,6 +150,7 @@ function start() {
 
         broadcaster.initServer(server);
         mt5Bridge.initServer(server);
+        if (db.hasDbConfig()) accountingExecutionService.start();
 
         server.listen(port, () => {
             logger.info(`CoreX Hub READY on port ${port}`);
@@ -157,13 +160,16 @@ function start() {
     });
 }
 
-function stop() {
-    return new Promise((resolve) => {
-        if (!server.listening) return resolve();
-        broadcaster.stop();
-        mt5Bridge.stop();
-        server.close(() => resolve());
-    });
+async function stop() {
+    broadcaster.stop();
+    mt5Bridge.stop();
+    try {
+        await accountingExecutionService.stop();
+    } catch (error) {
+        logger.warn("Accounting inbox worker stop failed", { error: error.message });
+    }
+    if (!server.listening) return;
+    await new Promise((resolve) => server.close(() => resolve()));
 }
 
 module.exports = {

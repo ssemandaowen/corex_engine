@@ -146,6 +146,16 @@ class RuntimeRegistry {
             actualState:  entry.actualState  || "ACTIVE",
             params:       entry.params       || {},
             startedAt:    entry.startedAt    || Date.now(),
+            riskSettingsSnapshot: entry.riskSettingsSnapshot || null,
+            riskInitialAllocation: entry.riskInitialAllocation == null ? null : String(entry.riskInitialAllocation),
+            dataConnectionId: entry.dataConnectionId || null,
+            dataConnectionSettingsVersion: entry.dataConnectionSnapshot?.settingsVersion ?? null,
+            dataConnectionSnapshot: entry.dataConnectionSnapshot || null,
+            executionConnectionId: entry.executionConnectionId || null,
+            executionSettingsVersion: entry.executionSettingsVersion ?? null,
+            dataProviderSourceId: entry.dataProviderSourceId || null,
+            dataProvider: entry.dataProvider || null,
+            bootAbortController: entry.bootAbortController || null,
             plotInterval,
         });
     }

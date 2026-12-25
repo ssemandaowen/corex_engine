@@ -19,6 +19,8 @@ const { FileDataProvider } = require("./src/providers/FileDataProvider");
 const { YahooFinanceProvider } = require("./src/providers/YahooFinanceProvider");
 const { fetchGuardedHistory, MAX_BARS_LIMIT } = require("./src/backtestDataResolver");
 const MarketFeed = require("./src/MarketFeed");
+const ProviderManifest = require("./src/ProviderManifest");
+const { ProviderPluginRegistry, providerPluginRegistry } = require("./src/ProviderPluginRegistry");
 const legacyMarketData = require("./src/legacy/twelvedata");
 
 // Auto-register default provider
@@ -43,5 +45,8 @@ module.exports = {
     fetchGuardedHistory,
     MAX_BARS_LIMIT,
     MarketFeed,
+    ProviderManifest,
+    ProviderPluginRegistry,
+    providerPluginRegistry,
     legacyMarketData
 };

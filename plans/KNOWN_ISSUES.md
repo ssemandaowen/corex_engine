@@ -2,14 +2,10 @@
 
 This document records known issues, security limitations, and accepted test baselines. Findings remain open until their owning task is reviewed and closed.
 
-## 1. Security Scanner Test Syntax Error (`test/round7.comprehensive.test.js`)
+## 1. Security Scanner Test Syntax Error (`test/round7.comprehensive.test.js`) — resolved
 
-- **Affected Tests:**
-  - `security.js — loop guards › eval is blocked`
-  - `security.js — loop guards › require('fs') is blocked`
-  - `security.js — loop guards › process access is blocked`
-- **Root Cause:** The test helper function `wrap` in `test/round7.comprehensive.test.js` embeds strategy code snippets into a class method body without a trailing semicolon or newline separating expression statements from `return null;` (e.g. `next(bar) { eval('1+1') return null; }`). This causes Acorn to throw a syntax error (`Unexpected token`) during AST parsing in `validateStrategyCode()` before security blocklist assertions can evaluate.
-- **Classification:** Category (b) — tests relevant security scanner rules, but broken by a test setup bug. Per project instructions, this is flagged here and left unfixed for now.
+- The old test-helper formatting issue is no longer present on the current main baseline (`6c41cca`). The `round7.comprehensive.test.js` suite now passes all 67 tests in the PAPER-01 verification run.
+- **Classification:** RESOLVED; retain the scanner tests as a regression baseline.
 
 ## 2. corex-strategy-engine Extraction — Incomplete Tasks
 
@@ -46,14 +42,16 @@ This document records known issues, security limitations, and accepted test base
 
 ## 7. Duplicate Broker-Cleanup Efforts in Flight
 
-- Three independent efforts remove the same legacy broker paths: this branch (ix/p3-04-broker-ownership), PR #60 (efactor/broker-backtest-public-api, draft: BacktestBroker mirror + broker public API) and PR #26 (efactor(j8): retire the legacy broker/ tree, open).
+- Three independent efforts remove the same legacy broker paths: this branch (ix/p3-04-broker-ownership), PR #60 (
+efactor/broker-backtest-public-api, draft: BacktestBroker mirror + broker public API) and PR #26 (
+efactor(j8): retire the legacy broker/ tree, open).
 - All three touch engine/backtestManager.js and roker/modes/BacktestBroker.js, so merging more than one will conflict and may leave two competing "authoritative" import paths.
 - Classification: coordination debt. One effort must be designated authoritative (or rebased onto another) before any of them merges.
 
 ## 8. Runtime Ownership Is Per-Process
 
 - `RuntimeRegistry` claims (creation reservations and deletion claims) are in-memory, so two engine processes sharing one database can each start the same runtime or delete the same strategy; cross-process ownership would need a DB-backed lease or advisory lock (not implemented: no evidence the deployment runs multiple engine instances). Within one process, claims are exclusive and fenced by token.
-- Claims have no expiry by design: a claim is released by its owner (commit, rollback, abort, release) or by process exit, so a slow boot is never mistaken for a dead one. A process crash therefore leaves no in-memory claim to recover, but an interrupted boot that was already persisted as ACTIVE is not reconciled on restart yet (recoverable-state gap, not an ownership gap).
+- Claims have no expiry by design: a claim is released by its owner (commit, rollback, abort, release) or by process exit, so a slow boot is never mistaken for a dead one. A process crash leaves no in-memory claim to recover. PAPER-01 now persists desired runtime state and restores only ACTIVE rows with account/data-connection IDs and immutable settings-version pins; unpinned legacy PAPER rows are skipped, and rows for missing strategies are marked STOPPED. This closes the single-process PAPER restart gap, not the cross-process lease gap.
 - Rollback cleanup is success/failure: a step that fails keeps its collaborator on the entry/reservation and ownership, so the identity stays STOPPING until `terminate()` completes it. Orphan destruction is limited to boots that never committed: `_destroyOrphaned()` destroys only the objects of a boot that never handed anything to the registry, and never mutates the registry. A committed boot that lost its entry destroys nothing further — destruction belongs to whoever owns/removes the entry, so nothing is destroyed twice (only reachable if claims ever expire or go cross-process).
 - `stateController` is still read by the UI status path (`runtimeService.getStatus`/`getAllStatus`) while the registry is authoritative for lifecycle; the two can disagree until that read path is migrated.
 - Evidence: `plans/Audit/ENGINE-01_STAGE_2_RUNTIME_OWNERSHIP.md`.
@@ -90,10 +88,18 @@ This document records known issues, security limitations, and accepted test base
 - **Current workflow:** `.github/workflows/jest.yml` retains its 20-minute job timeout as an outer safety limit and now uses `--forceExit` as the temporary process-exit mitigation.
 
 
-## 13. PAPER-01 blocked by unavailable real CoreX PostgreSQL backup (2026-12-24)
+## 13. PAPER-01 real CoreX PostgreSQL backup blocker — resolved 2026-12-25
 
-- **Evidence:** the CoreX `.env` config points to local PostgreSQL at `localhost:5432`. A pre-test `pg_dump` attempt failed with connection refused. The output file is zero bytes and `pg_restore --list` fails with `input file is too short (read 0, expected 5)`.
-- **Classification:** environment / verification blocker, not a code-test failure. No database query or mutation was run; no existing data was touched.
-- **Impact:** PAPER-01 persistence, restart, inbox and tenant-isolation integration tests cannot run safely until the actual CoreX DB is available and a readable backup is confirmed. Do not use a demo or separate database as a substitute.
-- **Unblock:** restore the actual configured PostgreSQL instance, verify database identity, create a fresh backup, verify it with `pg_restore --list`, then inspect test cleanup SQL before running any DB suite. Test users/accounts must be labelled; only rows created by the task may be changed or deleted.
-- **Task:** `plans/tasks/PAPER-01.md`. LIVE remains disabled.
+- **Historical evidence:** the first `pg_dump` attempt on 2026-12-24 failed with connection refused and produced a zero-byte file. That file was not used.
+- **Resolution:** the actual configured `corex_engine` database became reachable. A fresh custom-format backup was created at `C:\\Users\\SBUM\\Desktop\\corex-db-backups\\2026-12-25\\corex_engine-pre-PAPER01-046-resume-20261225.dump`; `pg_dump -Fc` exited 0 and `pg_restore --list` exited 0 (1,865,703 bytes).
+- **Database safety:** only the task-labelled test user/account were used for integration writes. The test account was archived and test user deactivated; immutable journal history was retained. No existing user/account/trading rows were changed or deleted. Migration 046 was applied transactionally after the verified backup. The legacy import/admin-seed path in `db/migrate.js` was not run.
+- **Classification:** RESOLVED; database persistence, restart, inbox and tenant-isolation verification completed. See `plans/Audit/PAPER-01-implementation-2026-12-25.md`. LIVE remains disabled.
+- **Task:** `plans/tasks/PAPER-01.md`.
+
+## 14. PAPER-01 remaining handoff and verification limits (2026-12-25)
+
+- The backend schema, validation and diagnostics contracts are implemented, but the authoritative Google AI Studio frontend was intentionally not edited in this backend task. The frontend handoff must consume the schema/API contracts documented in `plans/tasks/PAPER-01.md`.
+- `LIVE` execution remains disabled. MetaApi execution is not exposed through the PAPER runtime; no real-money order path was enabled or tested.
+- Migration 042 and the transitional `user_plugin_installations` table remain preserved unchanged. The PAPER runtime does not depend on a user-installed plugin record; do not drop or rewrite this table in PAPER-01.
+- The full Jest run passed 101 suites / 1,084 tests and excludes `test/multipart-upload-fix.test.js` because Vite is absent from the worktree's installed dependency tree. This is an environment prerequisite for that unrelated frontend-upload test, not a PAPER-01 assertion failure. The remaining full suite was run with `--forceExit` due the existing open-handle issue in §12.
+- The accounting inbox uses the durable PostgreSQL inbox with bounded attempts and dead-letter handling. Graphile Worker adoption remains deferred; do not treat the in-process poller as a distributed worker/lease solution.

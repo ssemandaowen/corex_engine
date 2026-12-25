@@ -275,22 +275,44 @@ async function _reconcileOrphanedRuntimeStates() {
                 AND NOT EXISTS (
                     SELECT 1 FROM strategies s WHERE s.name = strategy_runtimes.strategy_name
                 )
-              RETURNING runtime_id, strategy_name`
+              RETURNING runtime_id, strategy_name, user_id, account_id, runtime_mode`
         );
         const reconciled = rows || [];
-        if (reconciled.length) {
-            log.warn(
-                `[RESTORE] Reconciled ${reconciled.length} orphaned desired-state row(s) ` +
-                `(strategy no longer exists): ${reconciled.map(r => r.runtime_id).join(', ')}`
-            );
+        for (const row of reconciled) {
+            _writeRestoreLog({
+                runtimeId: row.runtime_id, userId: row.user_id, accountId: row.account_id,
+                mode: row.runtime_mode, outcome: "SKIPPED", reason: "STRATEGY_NOT_FOUND",
+            });
         }
         return { reconciled: reconciled.length, runtimeIds: reconciled.map(r => r.runtime_id) };
     } catch (err) {
         // Never block restoration because reconciliation failed: the worst case
         // is the previous behaviour (a failed restore attempt per orphan).
-        log.warn(`[RESTORE] Orphan reconciliation failed: ${err.message}`);
+        _writeRestoreLog({
+            runtimeId: "*", userId: "unknown", accountId: "unknown", mode: "UNKNOWN",
+            outcome: "FAILED", reason: "ORPHAN_RECONCILIATION_FAILED",
+        });
         return { reconciled: 0, runtimeIds: [], error: err.message };
     }
+}
+
+function _restoreLogMessage({ runtimeId, userId, accountId, mode, outcome, reason } = {}) {
+    return `[RESTORE] runtime=${runtimeId || "unknown"} owner=${userId || "unknown"} ` +
+        `account=${accountId || "unknown"} mode=${mode || "UNKNOWN"} ` +
+        `outcome=${outcome || "UNKNOWN"} reason=${reason || "NONE"}`;
+}
+
+function _writeRestoreLog(fields = {}) {
+    const safeFields = {
+        runtimeId: fields.runtimeId || "unknown",
+        userId: fields.userId || "unknown",
+        accountId: fields.accountId || "unknown",
+        mode: fields.mode || "UNKNOWN",
+        outcome: fields.outcome || "UNKNOWN",
+        reason: fields.reason || "NONE",
+    };
+    const write = safeFields.outcome === "RESTORED" ? log.info : log.warn;
+    write(_restoreLogMessage(safeFields), safeFields);
 }
 
 async function _restoreDesiredRuntimeStates() {
@@ -305,7 +327,11 @@ async function _restoreDesiredRuntimeStates() {
         // ACTIVE (strategy + symbol + mode + params) — restore exactly
         // that set. No guessing a symbol, no loading every strategy.
         const { rows } = await db.query(
-            `SELECT runtime_id, strategy_name, user_id, symbol, runtime_mode, params
+            `SELECT runtime_id, strategy_name, user_id, account_id, symbol, runtime_mode, params,
+                    data_connection_id, data_connection_settings_version, data_connection_mode,
+                    execution_connection_id, execution_settings_version,
+                    risk_settings_snapshot, risk_schema_version, risk_settings_version,
+                    risk_max_drawdown_pct, risk_initial_allocation
              FROM strategy_runtimes
              WHERE actual_state = 'ACTIVE'
              ORDER BY strategy_name ASC`
@@ -313,16 +339,59 @@ async function _restoreDesiredRuntimeStates() {
         for (const row of rows || []) {
             const id = String(row?.strategy_name || '').trim();
             const symbol = String(row?.symbol || '').trim();
-            if (!id || !symbol) continue;
+            if (!id || !symbol) {
+                _writeRestoreLog({
+                    runtimeId: row.runtime_id, userId: row.user_id, accountId: row.account_id,
+                    mode: row.runtime_mode, outcome: "SKIPPED", reason: "RUNTIME_IDENTITY_INCOMPLETE",
+                });
+                continue;
+            }
+            if (String(row.runtime_mode || "").toUpperCase() === "PAPER"
+                && (!row.account_id || !row.data_connection_id
+                    || row.data_connection_settings_version == null
+                    || row.data_connection_mode !== "PINNED")) {
+                _writeRestoreLog({
+                    runtimeId: row.runtime_id, userId: row.user_id, accountId: row.account_id,
+                    mode: "PAPER", outcome: "SKIPPED", reason: "PAPER_RUNTIME_PINS_MISSING",
+                });
+                continue;
+            }
+            const riskSettingsSnapshot = row.risk_settings_snapshot || {
+                schemaVersion: Number(row.risk_schema_version || 1),
+                settingsVersion: Number(row.risk_settings_version || 0),
+                maxDrawdownPct: Number(row.risk_max_drawdown_pct || 10),
+            };
             startStrategy(id, {
                 userId: row.user_id,
+                accountId: row.account_id,
                 symbol,
                 mode: row.runtime_mode,
-                params: row.params || {}
-            }).catch(err => log.warn(`[RESTORE] Failed to start ${row.runtime_id}: ${err.message}`));
+                params: row.params || {},
+                dataConnectionId: row.data_connection_id,
+                dataConnectionSettingsVersion: row.data_connection_settings_version,
+                executionConnectionId: row.execution_connection_id,
+                executionSettingsVersion: row.execution_settings_version,
+                riskSettingsSnapshot,
+                initialCash: row.risk_initial_allocation == null ? undefined : String(row.risk_initial_allocation),
+                isRecovery: true,
+            }).then((result) => {
+                const outcome = result?.ok ? "RESTORED" : "FAILED";
+                const reason = result?.ok ? "NONE" : String(result?.reason || "START_FAILED").replace(/\s+/g, "_");
+                _writeRestoreLog({
+                    runtimeId: row.runtime_id, userId: row.user_id, accountId: row.account_id,
+                    mode: row.runtime_mode, outcome, reason,
+                });
+            }).catch(err => _writeRestoreLog({
+                runtimeId: row.runtime_id, userId: row.user_id, accountId: row.account_id,
+                mode: row.runtime_mode, outcome: "FAILED",
+                reason: String(err.message || "RESTORE_FAILED").replace(/\s+/g, "_"),
+            }));
         }
     } catch (err) {
-        log.warn(`[RESTORE] Failed: ${err.message}`);
+        _writeRestoreLog({
+            runtimeId: "*", userId: "unknown", accountId: "unknown", mode: "UNKNOWN",
+            outcome: "FAILED", reason: "RESTORE_QUERY_FAILED",
+        });
     }
 }
 
@@ -331,14 +400,66 @@ async function _restoreDesiredRuntimeStates() {
  * restart restores exactly this (strategy, symbol, mode) combo — not a
  * guess at the strategy's first declared symbol.
  */
-async function _saveRuntimeDesiredState({ runtimeId, strategyName, userId, symbol, mode, params }) {
+async function _saveRuntimeDesiredState({
+    runtimeId, strategyName, userId, accountId, symbol, mode, params,
+    dataConnectionId, dataConnectionSettingsVersion,
+    executionConnectionId, executionSettingsVersion,
+    riskSettingsSnapshot, riskInitialAllocation,
+}) {
     if (!db.hasDbConfig()) return;
+    const dataVersion = dataConnectionSettingsVersion == null ? null : Number(dataConnectionSettingsVersion);
+    if (dataConnectionId && (!Number.isSafeInteger(dataVersion) || dataVersion < 1)) {
+        throw new Error("DATA_CONNECTION_SETTINGS_VERSION_REQUIRED");
+    }
+    const dataConnectionMode = dataConnectionId ? "PINNED" : "UNRESOLVED";
+    const executionId = executionConnectionId || null;
+    const executionVersion = executionSettingsVersion == null ? null : Number(executionSettingsVersion);
+    if ((executionId == null) !== (executionVersion == null)
+        || (executionVersion != null && (!Number.isSafeInteger(executionVersion) || executionVersion < 1))) {
+        throw new Error("EXECUTION_CONNECTION_SETTINGS_VERSION_REQUIRED");
+    }
+    const riskSchemaVersion = Number(riskSettingsSnapshot?.schemaVersion || 1);
+    const riskSettingsVersion = Number(riskSettingsSnapshot?.settingsVersion || 0);
+    const riskMaxDrawdownPct = Number(riskSettingsSnapshot?.maxDrawdownPct || 10);
+    const initialAllocation = riskInitialAllocation == null
+        ? (String(mode).toUpperCase() === "PAPER" ? null : "100000")
+        : String(riskInitialAllocation);
+    if (!Number.isSafeInteger(riskSchemaVersion) || riskSchemaVersion < 1
+        || !Number.isSafeInteger(riskSettingsVersion) || riskSettingsVersion < 0
+        || !Number.isFinite(riskMaxDrawdownPct) || riskMaxDrawdownPct <= 0 || riskMaxDrawdownPct > 100
+        || initialAllocation == null || initialAllocation.trim() === "") {
+        throw new Error("RUNTIME_RISK_SNAPSHOT_INVALID");
+    }
     await db.query(
-        `INSERT INTO strategy_runtimes (runtime_id, user_id, strategy_name, symbol, runtime_mode, actual_state, params, updated_at)
-         VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, NOW())
+        `INSERT INTO strategy_runtimes (
+            runtime_id, user_id, strategy_name, account_id, symbol, runtime_mode,
+            actual_state, params, data_connection_id, data_connection_settings_version, data_connection_mode,
+            execution_connection_id, execution_settings_version, risk_settings_snapshot,
+            risk_schema_version, risk_settings_version, risk_max_drawdown_pct, risk_initial_allocation, updated_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, NOW())
          ON CONFLICT (runtime_id) DO UPDATE
-         SET actual_state = 'ACTIVE', params = EXCLUDED.params, updated_at = NOW()`,
-        [runtimeId, userId, strategyName, symbol, mode, JSON.stringify(params || {})]
+         SET account_id = EXCLUDED.account_id,
+             actual_state = 'ACTIVE',
+             params = EXCLUDED.params,
+             data_connection_id = EXCLUDED.data_connection_id,
+             data_connection_settings_version = EXCLUDED.data_connection_settings_version,
+             data_connection_mode = EXCLUDED.data_connection_mode,
+             execution_connection_id = EXCLUDED.execution_connection_id,
+             execution_settings_version = EXCLUDED.execution_settings_version,
+             risk_settings_snapshot = EXCLUDED.risk_settings_snapshot,
+             risk_schema_version = EXCLUDED.risk_schema_version,
+             risk_settings_version = EXCLUDED.risk_settings_version,
+             risk_max_drawdown_pct = EXCLUDED.risk_max_drawdown_pct,
+             risk_initial_allocation = EXCLUDED.risk_initial_allocation,
+             updated_at = NOW()`,
+        [
+            runtimeId, userId, strategyName, accountId || null, symbol, mode,
+            JSON.stringify(params || {}), dataConnectionId || null,
+            dataVersion, dataConnectionMode, executionId, executionVersion,
+            riskSettingsSnapshot ? JSON.stringify(riskSettingsSnapshot) : null,
+            riskSchemaVersion, riskSettingsVersion, riskMaxDrawdownPct, initialAllocation,
+        ]
     );
 }
 
@@ -542,11 +663,51 @@ async function startStrategy(id, options = {}) {
         await lifecycle.boot({
             runtimeId,
             strategyInstance: instance,
-            profile: { runtimeId, strategyName: id, mode, symbol, userId, initialCash: options.initialCash || 100000, connectorType: options.connectorType || 'metaapi', params: mergedParams }
+            profile: {
+                runtimeId,
+                strategyName: id,
+                mode,
+                symbol,
+                userId,
+                accountId: options.accountId || null,
+                initialCash: options.initialCash ?? null,
+                isRecovery: options.isRecovery === true,
+                connectorType: options.connectorType || "metaapi",
+                dataConnectionId: options.dataConnectionId || null,
+                dataConnectionSettingsVersion: options.dataConnectionSettingsVersion ?? null,
+                executionConnectionId: options.executionConnectionId || null,
+                executionSettingsVersion: options.executionSettingsVersion ?? null,
+                riskSettingsSnapshot: options.riskSettingsSnapshot || undefined,
+                params: mergedParams,
+            }
         });
 
         stateManager.commit(id, 'ACTIVE', { runtimeId, reason: 'started' });
-        await _saveRuntimeDesiredState({ runtimeId, strategyName: id, userId, symbol, mode, params: mergedParams }).catch(() => {});
+        const runtimeEntry = runtimeRegistry.get(runtimeId);
+        await _saveRuntimeDesiredState({
+            runtimeId,
+            strategyName: id,
+            userId,
+            accountId: runtimeEntry?.accountId || options.accountId,
+            symbol,
+            mode,
+            params: mergedParams,
+            dataConnectionId: runtimeEntry?.dataConnectionId || options.dataConnectionId,
+            dataConnectionSettingsVersion: runtimeEntry?.dataConnectionSnapshot?.settingsVersion
+                ?? options.dataConnectionSettingsVersion,
+            executionConnectionId: runtimeEntry?.executionConnectionId || options.executionConnectionId,
+            executionSettingsVersion: runtimeEntry?.executionSettingsVersion ?? options.executionSettingsVersion,
+            riskSettingsSnapshot: runtimeEntry?.riskSettingsSnapshot || options.riskSettingsSnapshot,
+            riskInitialAllocation: runtimeEntry?.riskInitialAllocation ?? options.initialCash,
+        }).catch(async (error) => {
+            log.error(`[RUNTIME_STATE] Failed to persist desired-state pins for ${runtimeId}: ${error.message}`);
+            await lifecycle.terminate(runtimeId).catch((cleanupError) => {
+                log.error(`[RUNTIME_STATE] Runtime cleanup after persistence failure failed for ${runtimeId}: ${cleanupError.message}`);
+            });
+            const persistenceError = new Error("RUNTIME_PERSISTENCE_FAILED");
+            persistenceError.code = "RUNTIME_PERSISTENCE_FAILED";
+            throw persistenceError;
+        });
 
         await _updateRuntimeStateInDb(id, { runtimeMode: mode, runtimeState: 'RUNNING' }).catch(() => {});
 
@@ -759,4 +920,5 @@ module.exports = {
     getRuntimesForStrategy,
     saveParams,
     instantiateFromSource,
+    _restoreLogMessage,
 };

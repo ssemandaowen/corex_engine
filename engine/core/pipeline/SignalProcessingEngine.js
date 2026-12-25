@@ -42,27 +42,37 @@ class SignalProcessingEngine {
     }
 
     _validateRisk(intent, brokerInstance, runtimeId) {
-        const currentEquity = brokerInstance.getEquity();
-        const initialAllocation = brokerInstance.initialCash;
-        const currentDrawdownPct = ((initialAllocation - currentEquity) / initialAllocation) * 100;
-
-        if (currentDrawdownPct >= this.maxDrawdownThresholdPct) {
-            log.error(`[PROCESSING_RISK_BLOCK] Runtime ${runtimeId} blocked: Strategy crossed max drawdown limit ceiling (${currentDrawdownPct.toFixed(2)}% >= ${this.maxDrawdownThresholdPct}%).`);
-            return null;
-        }
-
         const currentPosition = brokerInstance.getPositionSnapshot(intent.symbol);
 
-        if (intent.intent === "EXIT" && currentPosition.side === "FLAT") {
+        // Exit/reduction intents must never be blocked by entry-risk controls.
+        // They are still rejected when there is no matching open position.
+        if (intent.intent === "EXIT") {
+            if (!currentPosition || currentPosition.side === "FLAT") return null;
+            return { accepted: true, signal: intent };
+        }
+
+        if (intent.intent !== "ENTER") return { accepted: true, signal: intent };
+
+        const currentEquity = brokerInstance.getEquity();
+        const initialAllocation = brokerInstance.initialCash;
+        if (currentEquity === null || currentEquity === undefined ||
+            !Number.isFinite(Number(currentEquity)) ||
+            !Number.isFinite(Number(initialAllocation)) || Number(initialAllocation) <= 0) {
+            log.warn(`[PROCESSING_RISK_BLOCK] Runtime ${runtimeId} blocked: account valuation is unavailable; new entries fail closed.`);
             return null;
         }
 
-        if (intent.intent === "ENTER" && currentPosition.side === intent.side) {
-            if (!intent.allowScaling) {
-                return null;
-            }
+        const currentDrawdownPct = ((Number(initialAllocation) - Number(currentEquity)) / Number(initialAllocation)) * 100;
+        const configuredMaxDrawdownPct = Number(brokerInstance.config?.maxDrawdownPct);
+        const maxDrawdownThresholdPct = Number.isFinite(configuredMaxDrawdownPct) && configuredMaxDrawdownPct > 0
+            ? configuredMaxDrawdownPct
+            : this.maxDrawdownThresholdPct;
+        if (currentDrawdownPct >= maxDrawdownThresholdPct) {
+            log.error(`[PROCESSING_RISK_BLOCK] Runtime ${runtimeId} blocked: Account max drawdown limit reached (${currentDrawdownPct.toFixed(2)}% >= ${maxDrawdownThresholdPct}%).`);
+            return null;
         }
 
+        if (currentPosition?.side === intent.side && !intent.allowScaling) return null;
         return { accepted: true, signal: intent };
     }
 }

@@ -48,6 +48,7 @@
     "corex-auth": "./packages/corex-auth",
     "corex-gateway": "./packages/corex-gateway",
     "corex-portfolio": "./packages/corex-portfolio",
+    "corex-accounting": "./packages/corex-accounting",
     "corex-strategy-engine": "./packages/corex-strategy-engine"
   },
   "author": "Ssemanda Owen (Apex Trait Ltd)",
@@ -60,6 +61,7 @@
     "cors": "^2.8.6",
     "data-forge": "^1.10.4",
     "data-forge-fs": "^0.0.9",
+    "decimal.js": "^10.6.0",
     "dotenv": "^17.2.3",
     "eventemitter3": "^5.0.1",
     "express": "^5.2.1",
@@ -100,7 +102,9 @@
       "^corex-broker-contract$": "<rootDir>/packages/corex-broker-contract/index.js",
       "^corex-market-data$": "<rootDir>/packages/corex-market-data/index.js",
       "^corex-gateway$": "<rootDir>/packages/corex-gateway/index.js",
-      "^corex-strategy-engine$": "<rootDir>/packages/corex-strategy-engine/index.js"
+      "^corex-accounting$": "<rootDir>/packages/corex-accounting/index.js",
+      "^corex-strategy-engine$": "<rootDir>/packages/corex-strategy-engine/index.js",
+      "^corex-strategy-engine/(.*)$": "<rootDir>/packages/corex-strategy-engine/$1"
     }
   }
 }

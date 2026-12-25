@@ -29,23 +29,18 @@ describe("Broker persistence integration: method → event → DB", () => {
         broker.positions = new Map();
     });
 
-    test("calling broker.setCash emits event which triggers pgStore upsert", async () => {
-        const ok = broker.setCash(500);
-        expect(ok).toBe(true);
-
-        // Wait for async event handler to run
+    test("broker cannot mutate an accounting-owned cash balance", async () => {
+        expect(broker.setCash(500)).toBe(false);
+        expect(broker.cash).toBe(0);
         await new Promise((r) => setTimeout(r, 20));
-
-        expect(pgStore.upsertBrokerSettingsForUser).toHaveBeenCalledWith("u1", "paper", expect.objectContaining({ cash: 500 }));
+        expect(pgStore.upsertBrokerSettingsForUser).not.toHaveBeenCalled();
     });
 
-    test("calling broker.setInitialCash emits event which triggers pgStore upsert", async () => {
-        const ok = broker.setInitialCash(1000);
-        expect(ok).toBe(true);
-
+    test("broker cannot mutate accounting-owned funded capital", async () => {
+        expect(broker.setInitialCash(1000)).toBe(false);
+        expect(broker.initialCash).toBe(0);
         await new Promise((r) => setTimeout(r, 20));
-
-        expect(pgStore.upsertBrokerSettingsForUser).toHaveBeenCalledWith("u1", "paper", expect.objectContaining({ initialCash: 1000 }));
+        expect(pgStore.upsertBrokerSettingsForUser).not.toHaveBeenCalled();
     });
 
     test("calling broker.updateConfig emits event which triggers pgStore upsert", async () => {
@@ -57,12 +52,10 @@ describe("Broker persistence integration: method → event → DB", () => {
         expect(pgStore.upsertBrokerSettingsForUser).toHaveBeenCalledWith("u1", "paper", expect.objectContaining({ config: expect.objectContaining({ spread: 0.5, slippage: 0.1 }) }));
     });
 
-    test("calling broker.resetAccount emits event which triggers pgStore upsert", async () => {
-        broker.resetAccount(200);
-
+    test("broker reset cannot overwrite the accounting-owned account ledger", async () => {
+        expect(broker.resetAccount(200)).toBe(false);
         await new Promise((r) => setTimeout(r, 20));
-
-        expect(pgStore.upsertBrokerSettingsForUser).toHaveBeenCalledWith("u1", "paper", expect.objectContaining({ cash: 200 }));
+        expect(pgStore.upsertBrokerSettingsForUser).not.toHaveBeenCalled();
     });
 
     test("direct call to brokerPersistence.persistBrokerSettings also writes to pgStore", async () => {

@@ -19,7 +19,7 @@ const INTERVAL_MAP = {
 };
 
 class TwelveDataBroker {
-    constructor() {
+    constructor({ listenForConfigRefresh = true } = {}) {
         // --- 1. CONFIGURATION ---
         this.config = {
             restBase: null,
@@ -64,7 +64,8 @@ class TwelveDataBroker {
         this._lastPriceAtBySymbol = new Map();
 
         this._loadConfig();
-        bus.on(EVENTS.SYSTEM.CONFIG_REFRESH, () => this._loadConfig());
+        this._configRefreshListener = listenForConfigRefresh ? () => this._loadConfig() : null;
+        if (this._configRefreshListener) bus.on(EVENTS.SYSTEM.CONFIG_REFRESH, this._configRefreshListener);
     }
 
     _loadConfig() {
@@ -113,6 +114,9 @@ class TwelveDataBroker {
         }
         if (next.websocketEnabled != null) {
             this.config.websocketEnabled = !!next.websocketEnabled;
+        }
+        if (next.restFallbackEnabled != null) {
+            this.config.restFallbackEnabled = !!next.restFallbackEnabled;
         }
 
         if (!this.config.websocketEnabled && this.stream) {
@@ -529,6 +533,10 @@ class TwelveDataBroker {
     }
 
     cleanup() {
+        if (this._configRefreshListener) {
+            bus.removeListener(EVENTS.SYSTEM.CONFIG_REFRESH, this._configRefreshListener);
+            this._configRefreshListener = null;
+        }
         this._disposeSocket();
         this._stopWatchdog();
         this._stopRestPolling();
@@ -562,4 +570,7 @@ class TwelveDataBroker {
     }
 }
 
-module.exports = new TwelveDataBroker();
+const defaultBroker = new TwelveDataBroker();
+defaultBroker.createInstance = () => new TwelveDataBroker({ listenForConfigRefresh: false });
+
+module.exports = defaultBroker;

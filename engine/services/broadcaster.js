@@ -138,6 +138,8 @@ class Broadcaster {
 
         /** Registered bus listeners — kept so we can cleanly remove them on stop(). */
         this._listeners = [];
+        this._eventSequence = 0;
+        this._lastDisconnectByUser = new Map();
     }
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -341,8 +343,10 @@ class Broadcaster {
 
         if (buffered > WS_MAX_BUFFERED_BYTES) {
             ws._bufferMisses = (ws._bufferMisses || 0) + 1;
+            ws.lastDropReason = "BACKPRESSURE_BUFFER_LIMIT";
 
             if (ws._bufferMisses >= WS_MAX_BUFFER_MISSES) {
+                ws.lastCloseReason = "BACKPRESSURE_LIMIT";
                 logger.warn(
                     `[WS] Client ${ws.userId || "<anon>"} exceeded buffer limit ` +
                     `${ws._bufferMisses} times in a row — terminating slow connection.`
@@ -360,8 +364,14 @@ class Broadcaster {
 
         try {
             ws.send(message);
+            const sequence = /"sequence":(\d+)/.exec(message);
+            if (sequence) ws.lastEventSequence = Number(sequence[1]);
+            ws.lastEventAt = Date.now();
+            ws.lastDropReason = null;
             return true;
-        } catch {
+        } catch (error) {
+            ws.lastDropReason = "SEND_FAILED";
+            ws.lastCloseReason = "SEND_FAILED";
             return false;
         }
     }
@@ -402,16 +412,17 @@ class Broadcaster {
     }
 
     _stringifyWsMessage(type, payload, meta = {}) {
-    // Reuse the existing meta where possible rather than spreading
+        const ts = meta.ts || Date.now();
+        const sequence = ++this._eventSequence;
         return JSON.stringify({
             type,
             payload: payload || {},
             meta: {
                 server: "CoreX-Hub",
-                ts: meta.ts || Date.now(),
+                ts,
+                sequence,
                 schema: "corex.ws.v1",
-                eventId: meta.eventId || this._newEventId(type, meta.ts),
-                // Explicitly map required fields instead of ...meta
+                eventId: meta.eventId || this._newEventId(type, ts),
                 userId: meta.userId,
                 channel: meta.channel,
                 category: meta.category
@@ -429,12 +440,41 @@ class Broadcaster {
         return count;
     }
 
+    getClientDiagnosticsForUser(userId) {
+        const uid = String(userId || "").trim();
+        if (!uid) return { connected: false, sessions: [], lastDisconnect: null };
+        const sessions = [];
+        this.wss?.clients?.forEach((ws) => {
+            if (ws.userId !== uid) return;
+            sessions.push({
+                connected: ws.readyState === WebSocket.OPEN,
+                connectedAt: ws.connectedAt || null,
+                lastPongAt: ws.lastPongAt || null,
+                lastEventAt: ws.lastEventAt || null,
+                lastEventSequence: Number(ws.lastEventSequence || 0),
+                lastDropReason: ws.lastDropReason || null,
+                bufferedAmount: this._getBufferedAmount(ws),
+            });
+        });
+        return {
+            connected: sessions.length > 0,
+            sessions,
+            lastDisconnect: this._lastDisconnectByUser.get(uid) || null,
+        };
+    }
+
     _handleConnection(ws, req) {
         const ip = req.socket.remoteAddress;
 
         ws.userId         = String(req?.user?.sub  || "").trim() || null;
         ws.role           = String(req?.user?.role  || "").trim().toLowerCase() || "user";
         ws._bufferMisses  = 0;
+        ws.connectedAt = Date.now();
+        ws.lastPongAt = null;
+        ws.lastEventAt = null;
+        ws.lastEventSequence = 0;
+        ws.lastDropReason = null;
+        ws.lastCloseReason = null;
         ws.subscriptions  = {
             channels: new Set(DEFAULT_CHANNELS),
             symbols:  new Set(DEFAULT_SYMBOLS)
@@ -449,14 +489,25 @@ class Broadcaster {
         this._emitStatusUpdate(ws);
         this._emitFeedMetrics(ws);
 
-        ws.on("pong",    ()    => { ws.isAlive = true; });
+        ws.on("pong", () => {
+            ws.isAlive = true;
+            ws.lastPongAt = Date.now();
+        });
         ws.on("message", (msg) => this._handleClientMessage(ws, msg));
         ws.on("error",   (err) => logger.error(`WS Error [${ip}]: ${err.message}`));
-        ws.on("close",   (code, reason) => {
-            logger.info(
-                `WS Client Disconnected [IP: ${ip}, Code: ${code}, ` +
-                `Reason: ${reason || "none"}]`
-            );
+        ws.on("close", (code, reason) => {
+            const diagnostics = {
+                connectedAt: ws.connectedAt,
+                disconnectedAt: Date.now(),
+                lastPongAt: ws.lastPongAt,
+                lastEventAt: ws.lastEventAt,
+                lastEventSequence: ws.lastEventSequence,
+                lastDropReason: ws.lastDropReason,
+                closeCode: Number(code || 0),
+                closeReason: String(ws.lastCloseReason || reason || "CLIENT_CLOSED"),
+            };
+            if (ws.userId) this._lastDisconnectByUser.set(ws.userId, diagnostics);
+            logger.info("WS Client Disconnected", { userId: ws.userId, ip, ...diagnostics });
         });
     }
 
@@ -510,7 +561,10 @@ class Broadcaster {
     _heartbeat() {
         if (!this.wss) return;
         this.wss.clients.forEach((ws) => {
-            if (!ws.isAlive) return ws.terminate();
+            if (!ws.isAlive) {
+                ws.lastCloseReason = "HEARTBEAT_TIMEOUT";
+                return ws.terminate();
+            }
             ws.isAlive = false;
             ws.ping();
         });

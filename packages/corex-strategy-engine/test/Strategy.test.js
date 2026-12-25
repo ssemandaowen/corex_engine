@@ -38,11 +38,26 @@ describe("Standalone Strategy Engine & ContextBuilder Benchmark", () => {
     test("Strategy executes lifecycle and places order successfully", async () => {
         BaseBroker.setRiskValidator(() => ({ accepted: true }));
         const strategy = new TestEngineStrategy({ symbols: ["EURUSD"], timeframe: "1m" });
+        const snapshot = {
+            balance: "10000", equity: "10000", currency: "USD",
+            usedMargin: "0", availableMargin: "10000", marginLevel: null,
+            valuationStatus: "FRESH", positions: {}, openCount: 0, totalUnrealized: "0",
+        };
+        const accountingStateProvider = {
+            ensurePaperAccount: jest.fn(async () => snapshot),
+            getAccountSnapshot: jest.fn(async () => snapshot),
+            evaluateOrderMargin: jest.fn(async () => ({ allowed: true, additionalMargin: "0" })),
+            updatePriceObservation: jest.fn(async () => snapshot),
+        };
         const broker = new CoreXPaperDriver({
             runtimeId: "r1",
             symbol: "EURUSD",
+            userId: "strategy-engine-test-user",
+            accountId: "cx_pap_strategy_engine_test",
             initialCash: 10000,
-            mode: "PAPER"
+            mode: "PAPER",
+            accountingStateProvider,
+            onExecutionFill: jest.fn(async () => ({ status: "POSTED", journalId: "strategy-engine-test-journal" })),
         });
         await broker.initialize({ runtimeId: "r1", mode: "PAPER" });
 

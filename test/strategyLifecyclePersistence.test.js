@@ -54,12 +54,18 @@ function makeFakeDb({ strategies = [], runtimes = [] } = {}) {
                 if (row.actual_state !== "ACTIVE") continue;
                 if (state.strategies.has(row.strategy_name)) continue;
                 state.runtimes.set(runtimeId, { ...row, actual_state: "STOPPED" });
-                reconciled.push({ runtime_id: runtimeId, strategy_name: row.strategy_name });
+                reconciled.push({
+                    runtime_id: runtimeId,
+                    strategy_name: row.strategy_name,
+                    user_id: row.user_id,
+                    account_id: row.account_id,
+                    runtime_mode: row.runtime_mode,
+                });
             }
             return { rows: reconciled, rowCount: reconciled.length };
         }
 
-        if (text.startsWith("SELECT runtime_id, strategy_name, user_id, symbol")) {
+        if (text.startsWith("SELECT runtime_id, strategy_name, user_id, account_id")) {
             const rows = [...state.runtimes.values()].filter((r) => r.actual_state === "ACTIVE");
             return { rows, rowCount: rows.length };
         }
@@ -92,10 +98,18 @@ const ACTIVE = (runtimeId, strategyName, extra = {}) => ({
     runtime_id: runtimeId,
     user_id: "u1",
     strategy_name: strategyName,
+    account_id: "acc1",
     symbol: "EURUSD",
     runtime_mode: "PAPER",
     actual_state: "ACTIVE",
     params: {},
+    data_connection_id: "conn-1",
+    data_connection_settings_version: 1,
+    data_connection_mode: "PINNED",
+    risk_schema_version: 1,
+    risk_settings_version: 0,
+    risk_max_drawdown_pct: "10.00",
+    risk_initial_allocation: "100000",
     ...extra
 });
 
@@ -118,6 +132,29 @@ describe("B10 startup reconciliation", () => {
 
     /** Statements in the order the implementation issued them. */
     const statements = () => fake.calls.map((c) => c.text);
+
+    test("restore success, skip and failure logs always identify the runtime owner", () => {
+        for (const [outcome, reason] of [
+            ["RESTORED", "NONE"],
+            ["SKIPPED", "PAPER_RUNTIME_PINS_MISSING"],
+            ["FAILED", "PAPER_ACCOUNT_NOT_FUNDED"],
+        ]) {
+            const message = strategyLoader._restoreLogMessage({
+                runtimeId: "u1::Alpha::EURUSD::PAPER",
+                userId: "u1",
+                accountId: "acc1",
+                mode: "PAPER",
+                outcome,
+                reason,
+            });
+            expect(message).toContain("runtime=u1::Alpha::EURUSD::PAPER");
+            expect(message).toContain("owner=u1");
+            expect(message).toContain("account=acc1");
+            expect(message).toContain(`outcome=${outcome}`);
+            expect(message).toContain(`reason=${reason}`);
+            expect(message).not.toContain("apiKey");
+        }
+    });
 
     test("1. an orphaned ACTIVE runtime is reconciled before restoration", async () => {
         install({
@@ -149,6 +186,21 @@ describe("B10 startup reconciliation", () => {
         const restored = fake.calls.find((c) => c.text.startsWith("SELECT name, script_body"));
         expect(restored).toBeDefined();
         expect(restored.params).toEqual(["u1::Good"]);
+    });
+
+    test("legacy PAPER rows without immutable data pins are skipped", async () => {
+        install({
+            strategies: [{ name: "u1::Legacy", script_body: "class X {}" }],
+            runtimes: [ACTIVE("u1::Legacy::EURUSD::PAPER", "u1::Legacy", {
+                data_connection_id: null,
+                data_connection_settings_version: null,
+                data_connection_mode: "LEGACY",
+            })]
+        });
+
+        await strategyLoader.init({});
+
+        expect(fake.calls.some((call) => call.text.startsWith("SELECT name, script_body"))).toBe(false);
     });
 
     test("3. reconciliation leaves unrelated valid runtimes untouched", async () => {

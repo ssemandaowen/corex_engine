@@ -1,0 +1,23 @@
+{
+  "name": "corex-accounting",
+  "version": "2026.12.12",
+  "description": "CoreX Accounting — pure accounting domain contracts, exact decimal arithmetic, journal posting and rebuildable projections",
+  "main": "index.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "jest --passWithNoTests --testTimeout=20000"
+  },
+  "dependencies": {
+    "decimal.js": "^10.6.0"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0"
+  },
+  "jest": {
+    "testMatch": [
+      "**/test/**/*.test.js"
+    ]
+  }
+}

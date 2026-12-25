@@ -2,6 +2,10 @@
 
 // Mock pg pool
 const mockQuery = jest.fn();
+jest.mock("@core/services/postgres", () => ({
+    query: (...args) => mockQuery(...args),
+    withTransaction: (callback) => callback({ query: (...args) => mockQuery(...args) }),
+}));
 jest.mock("pg", () => ({
     Pool: jest.fn(() => ({
         query: mockQuery
@@ -102,7 +106,7 @@ jest.mock("corex-accounts", () => {
         connectionsService: new ConnectionsService({ pool: { query: mockQuery } }),
         CONNECTOR_SCHEMAS: {
             twelvedata: {
-                config: { wsEnabled: { type: "boolean", default: true }, restFallback: { type: "boolean", default: true }, rateLimit: { type: "number", default: 8 } },
+                config: {},
                 secrets: ["apiKey"]
             },
             metaapi: {
@@ -122,11 +126,12 @@ describe("connectorSettingsService (accountId-based)", () => {
 
     test("saveConnectorConfig takes accountId directly", async () => {
         const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
-        mockQuery.mockResolvedValueOnce({ rows: [{ connection_id: "conn1" }] });
-        await connectorSettingsService.saveConnectorConfig(accId, "metaapi", {}, { token: "tok" });
-        const params = mockQuery.mock.calls[0][1];
-        expect(params[1]).toBe(accId);
-        expect(params[2]).toBe("metaapi");
+        mockQuery.mockResolvedValue({ rows: [] });
+        await connectorSettingsService.saveConnectorConfig(accId, "metaapi", { accountId: "meta-account-1" }, { token: "tok" });
+        const insert = mockQuery.mock.calls.find(([sql]) => sql.includes("INSERT INTO connections"));
+        expect(insert[1][1]).toBe(accId);
+        expect(insert[1][2]).toBe("metaapi");
+        expect(mockQuery).toHaveBeenCalledTimes(2);
     });
 
     test("getConnectorConfig takes accountId directly", async () => {
@@ -142,12 +147,23 @@ describe("connectorSettingsService (accountId-based)", () => {
     test("two different accounts can each hold an independent metaapi connection", async () => {
         const accA = "cx_pap_01HZX89K329RVTNABCDEF1234";
         const accB = "cx_pap_01HZX89K329RVTNABCDEF5678";
-        mockQuery.mockResolvedValueOnce({ rows: [{ connection_id: "conn1" }] });
-        mockQuery.mockResolvedValueOnce({ rows: [{ connection_id: "conn2" }] });
-        mockQuery.mockResolvedValueOnce({ rows: [{ credentials: { token: "secretA" } }] });
-        mockQuery.mockResolvedValueOnce({ rows: [{ credentials: { token: "secretB" } }] });
-        await connectorSettingsService.saveConnectorConfig(accA, "metaapi", {}, { token: "secretA" });
-        await connectorSettingsService.saveConnectorConfig(accB, "metaapi", {}, { token: "secretB" });
+        mockQuery.mockImplementation(async (sql, params) => {
+            if (sql.includes("FROM connections") && sql.includes("connector_type")) {
+                const accountId = params[0];
+                return { rows: [{
+                    connection_id: accountId === accA ? "conn1" : "conn2",
+                    account_id: accountId,
+                    connector_type: "metaapi",
+                    credentials: { token: accountId === accA ? "secretA" : "secretB" },
+                    config_json: { accountId: accountId === accA ? "meta-a" : "meta-b" },
+                    status: "active",
+                    settings_version: 1,
+                }] };
+            }
+            return { rows: [] };
+        });
+        await connectorSettingsService.saveConnectorConfig(accA, "metaapi", { accountId: "meta-a" }, { token: "secretA" });
+        await connectorSettingsService.saveConnectorConfig(accB, "metaapi", { accountId: "meta-b" }, { token: "secretB" });
         const connA = await connectorSettingsService.getConnectorConfig(accA, "metaapi");
         const connB = await connectorSettingsService.getConnectorConfig(accB, "metaapi");
         expect(connA.secrets.token).toBe("secretA");
@@ -167,13 +183,13 @@ describe("connectorSettingsService (accountId-based)", () => {
     test("listForUser returns only twelvedata and metaapi", () => {
         const list = connectorSettingsService.listForUser();
         const types = list.map(l => l.connectorType);
-        expect(types).toEqual(["twelvedata", "metaapi"]);
+        expect(types).toEqual(["metaapi", "twelvedata"]);
     });
 
     test("getPublicConfig returns hasSecrets=true and masked token for metaapi with secret saved", async () => {
         const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
         const RAW_TOKEN = "sk-raw-secret-token-DO-NOT-LEAK-12345";
-        mockQuery.mockResolvedValueOnce({ rows: [{ credentials: { token: RAW_TOKEN } }] });
+        mockQuery.mockResolvedValueOnce({ rows: [{ connector_type: "metaapi", account_id: accId, credentials: { token: RAW_TOKEN }, config_json: {} }] });
         const result = await connectorSettingsService.getPublicConfig(accId, "metaapi");
         expect(result.hasSecrets).toBe(true);
         expect(result.maskedKeys.token).toBe("<redacted>");
@@ -185,7 +201,7 @@ describe("connectorSettingsService (accountId-based)", () => {
     test("getPublicConfig returns hasSecrets=true and masked apiKey for twelvedata with secret saved", async () => {
         const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
         const RAW_KEY = "twelvedata-raw-key-DO-NOT-LEAK-67890";
-        mockQuery.mockResolvedValueOnce({ rows: [{ credentials: { apiKey: RAW_KEY } }] });
+        mockQuery.mockResolvedValueOnce({ rows: [{ connector_type: "twelvedata", account_id: accId, credentials: { apiKey: RAW_KEY }, config_json: {} }] });
         const result = await connectorSettingsService.getPublicConfig(accId, "twelvedata");
         expect(result.hasSecrets).toBe(true);
         expect(result.maskedKeys.apiKey).toBe("<redacted>");
@@ -205,7 +221,7 @@ describe("connectorSettingsService (accountId-based)", () => {
     test("getPublicConfig uses the connector's specific secret schema, not DEFAULT_SECRET_PATHS", async () => {
         const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
         const RAW_TOKEN = "metaapi-token-DO-NOT-LEAK-abcdef";
-        mockQuery.mockResolvedValueOnce({ rows: [{ credentials: { token: RAW_TOKEN, apiKey: "not-a-twelvedata-key-just-noise" } }] });
+        mockQuery.mockResolvedValueOnce({ rows: [{ connector_type: "metaapi", account_id: accId, credentials: { token: RAW_TOKEN, apiKey: "not-a-twelvedata-key-just-noise" }, config_json: {} }] });
         const result = await connectorSettingsService.getPublicConfig(accId, "metaapi");
         // metaapi schema declares only ["token"] as secrets — apiKey should NOT be masked here
         // because it's not part of the metaapi schema. The schema is the source of truth.

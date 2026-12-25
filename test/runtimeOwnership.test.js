@@ -12,11 +12,25 @@
  * market-data provider/feed. The ownership mechanism itself is never mocked.
  */
 
-jest.mock("@data", () => ({
-    MarketFeed: { subscribe: jest.fn(), unsubscribe: jest.fn(), setDeps: jest.fn() },
-    DataProviderFactory: { fetchHistorical: jest.fn(async () => []) },
-    legacyMarketData: {}
-}));
+jest.mock("@data", () => {
+    const providerFactory = {
+        fetchHistorical: jest.fn(async ({ outputsize = 5 } = {}) => Array.from({ length: outputsize }, (_, index) => ({
+            time: 1700000000000 + index * 60000,
+            open: 1.1, high: 1.11, low: 1.09, close: 1.1, volume: 1,
+        }))),
+    };
+    return {
+        MarketFeed: { subscribe: jest.fn(), unsubscribe: jest.fn(), setDeps: jest.fn() },
+        DataProviderFactory: providerFactory,
+        providerPluginRegistry: {
+            getDescriptor: () => ({ capabilities: { realtime: { supported: true } } }),
+            create: jest.fn(async () => ({
+                fetchHistory: async (options) => providerFactory.fetchHistorical(options),
+            })),
+        },
+        legacyMarketData: {},
+    };
+});
 
 jest.mock("@core/services/postgres", () => {
     // The transaction client shares the query mock, so assertions on db.query
@@ -29,8 +43,24 @@ jest.mock("@core/services/postgres", () => {
     };
 });
 
+jest.mock("../engine/services/accountingExecutionService", () => ({
+    getAccountSnapshot: jest.fn(async () => ({ balance: "10000", fundedCapital: "10000" })),
+    handleFill: jest.fn(async () => ({ status: "POSTED" })),
+    evaluateOrderMargin: jest.fn(async () => ({ allowed: true, additionalMargin: "0" })),
+    updatePriceObservation: jest.fn(async () => ({ balance: "10000", fundedCapital: "10000" })),
+}));
+
 // strategyController only needs metadata lookup/invalidation and stop from the
 // loader facade; keeping it real would pull in the compiler and the DB.
+jest.mock("../engine/services/connectionRuntimeResolver", () => class TestConnectionRuntimeResolver {
+    async resolve({ accountId, connectionId, purpose }) {
+        return {
+            snapshot: { accountId, connectionId, connectorType: "twelvedata", settingsVersion: 1, config: {}, purpose },
+            credentials: { apiKey: "test-only" },
+        };
+    }
+});
+
 jest.mock("@core/core/loader/StrategyLoader", () => ({
     invalidate: jest.fn(),
     stop: jest.fn(async () => true),
@@ -114,6 +144,7 @@ function profile(strategyName, overrides = {}) {
         strategyName: `u1::${strategyName}`,
         userId: "u1",
         accountId: "u1",
+        dataConnectionId: "test-data-connection",
         symbol: "EURUSD",
         mode: "PAPER",
         params: {},
@@ -256,7 +287,7 @@ describe("ENGINE-01 Stage 2 — runtime ownership", () => {
         expect(entry.broker.initializeCalls).toBe(1);
         expect(strategy.attached).toMatchObject({ runtimeId: "u1::OkA::EURUSD::PAPER", mode: "PAPER" });
         expect(runtimeRegistry.pendingSize).toBe(0);
-        expect(MarketFeed.subscribe).toHaveBeenCalledWith("u1::OkA::EURUSD::PAPER", "EURUSD");
+        expect(MarketFeed.subscribe).toHaveBeenCalledWith("u1::OkA::EURUSD::PAPER", "EURUSD", expect.objectContaining({ sourceId: "u1::OkA::EURUSD::PAPER" }));
 
         await new RuntimeLifecycle().terminate("u1::OkA::EURUSD::PAPER");
     });

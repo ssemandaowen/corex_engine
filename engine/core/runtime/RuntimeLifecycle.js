@@ -17,13 +17,36 @@
 const runtimeRegistry    = require("./RuntimeRegistry");
 const { RuntimeBrokerFactory } = require("corex-broker-contract");
 const { MarketFeed: marketFeed } = require("@data");
-const { DataProviderFactory } = require("@data");
+const { providerPluginRegistry } = require("@data");
+const ConnectionRuntimeResolver = require("../../services/connectionRuntimeResolver");
+const tradingAccountSettingsService = require("../../services/tradingAccountSettingsService");
+const accountingExecutionService = require("../../services/accountingExecutionService");
+const { resolveFundedCapital } = require("corex-accounting");
 const stateManager       = require("@utils/stateController");
-const pgStore            = require("@core/services/pgStore");
 const { bus, EVENTS }    = require("@events/bus");
 const logger             = require("@utils/logger");
 
 const log = logger.createModuleLogger("LIFECYCLE");
+
+const NETWORK_ERROR_CODES = new Set([
+    "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT",
+    "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "ERR_NETWORK"
+]);
+
+function classifyWarmupFailure(error) {
+    const code = String(error?.code || error?.cause?.code || "").toUpperCase();
+    const status = Number(error?.response?.status || error?.status || 0);
+    if (NETWORK_ERROR_CODES.has(code)) {
+        return { category: "NETWORK_UNAVAILABLE", code, host: error?.hostname || error?.cause?.hostname || "" };
+    }
+    if (status > 0 || code === "DATA_UNAVAILABLE") {
+        return { category: "PROVIDER_API_ERROR", code: code || "HTTP_ERROR", status };
+    }
+    if (code.startsWith("PROVIDER_")) {
+        return { category: "PROVIDER_CONFIGURATION_ERROR", code };
+    }
+    return { category: "PROVIDER_REQUEST_ERROR", code: code || "UNKNOWN" };
+}
 
 /**
  * In-flight terminations, keyed by runtimeId. Lifecycle operations on one
@@ -33,6 +56,11 @@ const log = logger.createModuleLogger("LIFECYCLE");
 const _terminations = new Map();
 
 class RuntimeLifecycle {
+    constructor({ connectionResolver, pluginRegistry } = {}) {
+        this.connectionResolver = connectionResolver || new ConnectionRuntimeResolver();
+        this.pluginRegistry = pluginRegistry || providerPluginRegistry;
+    }
+
     /**
      * Boot a runtime workspace.
      *
@@ -43,7 +71,7 @@ class RuntimeLifecycle {
      * failed boot leaves no phantom runtime and does not block a later retry.
      *
      * @param {object} config
-     * @param {string} config.runtimeId        - Composite ID "userId::strategy::SYMBOL::MODE"
+     * @param {string} config.runtimeId        - Composite ID including account suffix for PAPER/LIVE
      * @param {object} config.strategyInstance - Pre-instantiated BaseStrategy subclass
      * @param {object} config.profile          - Runtime profile (mode, symbol, userId, etc.)
      */
@@ -52,13 +80,16 @@ class RuntimeLifecycle {
         if (!strategyInstance) throw new Error("[RuntimeLifecycle] strategyInstance is required");
         if (!profile)          throw new Error("[RuntimeLifecycle] profile is required");
 
-        const accountId = profile.accountId || profile.userId || "system";
+        const mode = String(profile.mode || "PAPER").toUpperCase();
+        const accountId = String(profile.accountId || "").trim() || null;
+        if ((mode === "PAPER" || mode === "LIVE") && !accountId) {
+            throw new Error("[RuntimeLifecycle] accountId is required for PAPER/LIVE runtimes");
+        }
         const symbol = profile.symbol;
-        const mode = profile.mode;
 
         // ── Claim ownership before any asynchronous work ──────────────────────
-        // Rejects duplicate creation of this identity, an already-registered
-        // runtime, and the one-runtime-per-account/symbol/mode rule.
+        // Rejects duplicate creation of this strategy/account/symbol/mode identity
+        // while allowing other strategies to share the same account and symbol.
         const token = runtimeRegistry.reserve({
             runtimeId,
             userId:       profile.userId,
@@ -70,36 +101,114 @@ class RuntimeLifecycle {
         });
 
         let broker = null;
+        let dataProvider = null;
+        let dataConnectionSnapshot = null;
+        let riskSettingsSnapshot = null;
         let registered = false;
+        const bootAbortController = new AbortController();
+        const reservation = runtimeRegistry.getReservation(runtimeId);
+        if (reservation && reservation.token === token) {
+            reservation.bootAbortController = bootAbortController;
+        }
 
-        log.info(`Booting runtime: ${runtimeId}`);
+        const bootContext = {
+            runtimeId,
+            userId: profile.userId || null,
+            accountId,
+            mode,
+            strategyName: profile.strategyName || null,
+            symbol: profile.symbol || null,
+        };
+        log.info("Booting runtime", bootContext);
 
         try {
-            // ── Load persisted account settings (paper/live only) ──────────────
-            // Settings saved via PATCH /api/settings/account/:mode while no
-            // runtime was active live here — this is where they take effect.
-            let brokerConfig = {};
-            let persistedInitialCash = null;
-            const modeUpper = String(profile.mode || "").toUpperCase();
-            if (modeUpper === "PAPER" || modeUpper === "LIVE") {
-                try {
-                    const persisted = await pgStore.getBrokerSettingsForUser(profile.userId, profile.mode);
-                    if (persisted) {
-                        brokerConfig = persisted.config || {};
-                        if (persisted.initialCash > 0) persistedInitialCash = persisted.initialCash;
+            riskSettingsSnapshot = profile.riskSettingsSnapshot
+                ? { ...profile.riskSettingsSnapshot }
+                : await tradingAccountSettingsService.getEffectiveForRuntime(accountId);
+            const maxDrawdownPct = Number(riskSettingsSnapshot?.maxDrawdownPct);
+            if (!Number.isFinite(maxDrawdownPct) || maxDrawdownPct <= 0 || maxDrawdownPct > 100) {
+                throw new Error("ACCOUNT_RISK_SETTINGS_INVALID");
+            }
+
+            // PAPER starts and recovery share this gate. The cash-funded balance,
+            // not mark-to-market equity or a caller-supplied default, establishes
+            // the initial allocation. Valuation and order-margin checks remain separate.
+            let initialCash = profile.initialCash ?? null;
+            if (mode === "PAPER") {
+                const accountSnapshot = await accountingExecutionService.getAccountSnapshot({
+                    userId: profile.userId,
+                    tradingAccountId: accountId,
+                    mode: "PAPER",
+                    leverage: "1",
+                });
+                if (!accountSnapshot) {
+                    const error = new Error("PAPER_ACCOUNT_SNAPSHOT_UNAVAILABLE");
+                    error.code = "PAPER_ACCOUNT_SNAPSHOT_UNAVAILABLE";
+                    throw error;
+                }
+                if (profile.isRecovery === true) {
+                    initialCash = resolveFundedCapital({ fundedCapital: profile.initialCash });
+                    if (initialCash === null) {
+                        const error = new Error("PAPER_RECOVERY_ALLOCATION_INVALID");
+                        error.code = "PAPER_RECOVERY_ALLOCATION_INVALID";
+                        throw error;
                     }
-                } catch (e) {
-                    log.warn(`[BOOT:${runtimeId}] Failed to load persisted broker settings: ${e.message}`);
+                } else {
+                    initialCash = resolveFundedCapital(accountSnapshot);
+                    if (initialCash === null) {
+                        const error = new Error("PAPER_ACCOUNT_NOT_FUNDED");
+                        error.code = "PAPER_ACCOUNT_NOT_FUNDED";
+                        throw error;
+                    }
                 }
             }
+
+            // Resolve the exact account-owned market-data connection when one is
+            // selected. Never fall back to another connection of the same provider.
+            if (profile.dataConnectionId) {
+                if (!accountId) throw new Error("DATA_CONNECTION_ACCOUNT_REQUIRED");
+                const resolved = await this.connectionResolver.resolve({
+                    accountId,
+                    connectionId: profile.dataConnectionId,
+                    purpose: "data",
+                    expectedSettingsVersion: profile.dataConnectionSettingsVersion
+                });
+                dataConnectionSnapshot = resolved.snapshot;
+                const descriptor = this.pluginRegistry.getDescriptor(resolved.snapshot.connectorType);
+                if (!descriptor) throw new Error("DATA_PROVIDER_PLUGIN_UNAVAILABLE");
+                if (!descriptor.capabilities?.realtime?.supported) {
+                    throw new Error("DATA_PROVIDER_REALTIME_UNSUPPORTED");
+                }
+                dataProvider = await this.pluginRegistry.create(resolved.snapshot.connectorType, {
+                    ...resolved.snapshot.config,
+                    ...resolved.credentials,
+                    sourceId: runtimeId
+                });
+            }
+
+            // Account-owned execution configuration is resolved separately from
+            // market-data credentials. The broker continues to receive no data
+            // provider secrets or process-wide provider configuration.
+            const brokerConfig = {
+                baseCurrency: profile.accountCurrency || profile.baseCurrency || "USD",
+                reportingCurrency: profile.reportingCurrency || profile.accountCurrency || profile.baseCurrency || "USD",
+                accountingInstrument: profile.accountingInstrument || profile.instrumentMetadata || null,
+                commissionCurrency: profile.commissionCurrency || null,
+                maxDrawdownPct: riskSettingsSnapshot?.maxDrawdownPct,
+                connectionId: profile.executionConnectionId || profile.connectionId || null,
+                settingsVersion: profile.executionSettingsVersion ?? null,
+            };
 
             // ── Create broker ────────────────────────────────────────────────
             broker = RuntimeBrokerFactory.createBroker(profile.mode, {
                 runtimeId:     profile.runtimeId || runtimeId,
                 symbol:        profile.symbol,
                 userId:        profile.userId,
-                initialCash:   profile.initialCash ?? persistedInitialCash,
+                accountId,
+                initialCash,
                 connectorType: profile.connectorType,
+                accountingStateProvider: mode === "PAPER" ? accountingExecutionService : undefined,
+                onExecutionFill: mode === "PAPER" ? accountingExecutionService.handleFill : undefined,
                 brokerConfig,
             });
 
@@ -108,7 +217,8 @@ class RuntimeLifecycle {
                 runtimeId:   profile.runtimeId || runtimeId,
                 mode:        profile.mode,
                 symbol:      profile.symbol,
-                initialCash: profile.initialCash ?? persistedInitialCash,
+                accountId,
+                initialCash
             });
 
             // ── Live mode: reconcile positions from broker history ────────────
@@ -136,23 +246,39 @@ class RuntimeLifecycle {
                 symbol:       profile.symbol,
                 mode:         profile.mode.toUpperCase(),
                 userId:       profile.userId,
-                accountId:    profile.accountId || profile.userId,
+                accountId,
                 strategyName: profile.strategyName,
                 actualState:  "ACTIVE",
                 params:       profile.params || {},
                 startedAt:    Date.now(),
+                riskSettingsSnapshot,
+                riskInitialAllocation: String(initialCash ?? broker.initialCash ?? "0"),
+                dataConnectionId: dataConnectionSnapshot?.connectionId || null,
+                dataConnectionSnapshot,
+                executionConnectionId: profile.executionConnectionId || null,
+                executionSettingsVersion: profile.executionSettingsVersion ?? null,
+                dataProviderSourceId: dataProvider ? runtimeId : null,
+                dataProvider,
+                bootAbortController,
             });
             registered = true;
 
-            // ── Wire broker + env into strategy instance ──────────────────────
-            // Must happen after runtimeRegistry.set() so any tick that
-            // arrives during warmup sees a fully wired instance.
+            // ── Wire read-only runtime context into the strategy instance ────
+            // The broker and execution-capable driver remain host-owned. Strategy
+            // code receives only a minimal account snapshot and position snapshot.
+            // Attach after registry commit so the host has a complete runtime entry.
             if (typeof strategyInstance._attachRuntime === "function") {
                 strategyInstance._attachRuntime({
-                    broker,
-                    mode:      profile.mode,
+                    accountSnapshot: typeof broker.getStrategyAccountSnapshot === "function"
+                        ? broker.getStrategyAccountSnapshot()
+                        : null,
+                    positionSnapshot: typeof broker.getPositionSnapshot === "function"
+                        ? broker.getPositionSnapshot()
+                        : null,
+                    mode: profile.mode,
                     runtimeId,
-                    symbol:    profile.symbol,
+                    symbol: profile.symbol,
+                    instrument: profile.instrument,
                 });
             }
 
@@ -174,7 +300,6 @@ class RuntimeLifecycle {
             // BACKTEST runtimes are driven entirely by the backtest worker
             // (historical data already loaded by the job) — no live feed needed.
             let coldStart = false;
-            const mode = profile.mode.toUpperCase();
             if (mode === "PAPER" || mode === "LIVE") {
                 try {
                     stateManager.commit(runtimeId, "WARMING_UP", { reason: "lifecycle_boot_warmup" });
@@ -182,9 +307,20 @@ class RuntimeLifecycle {
                     log.warn(`[BOOT:${runtimeId}] stateManager.commit(WARMING_UP) failed: ${e.message}`);
                 }
 
-                coldStart = !(await this._warmup(strategyInstance, profile));
-                if (coldStart) {
-                    log.warn(`[BOOT:${runtimeId}] Warmup incomplete — starting in cold-start mode (awaiting live ticks).`);
+                coldStart = !(await this._warmup(
+                    strategyInstance,
+                    profile,
+                    dataProvider,
+                    bootAbortController.signal,
+                    dataConnectionSnapshot
+                ));
+                if (coldStart && !bootAbortController.signal.aborted) {
+                    log.warn(`[BOOT:${runtimeId}] Warmup incomplete — entering DEGRADED state (awaiting live ticks).`);
+                    try {
+                        stateManager.commit(runtimeId, "DEGRADED", { reason: "Warmup incomplete: requested or ready history not available" });
+                    } catch (e) {
+                        log.warn(`[BOOT:${runtimeId}] stateManager.commit(DEGRADED) failed: ${e.message}`);
+                    }
                 }
 
                 // ── Ownership re-check after the last long await ───────────────
@@ -193,11 +329,13 @@ class RuntimeLifecycle {
                 // back to the terminator. Same abort code as the pre-commit check.
                 this._assertOwnership(runtimeId, token);
 
-                try {
-                    marketFeed.subscribe(runtimeId, profile.symbol);
-                } catch (e) {
-                    log.warn(`[BOOT:${runtimeId}] MarketFeed subscribe failed: ${e.message}`);
+                if (!dataProvider) {
+                    throw new Error("DATA_PROVIDER_REQUIRED: runtime cannot activate without its account-owned market-data provider.");
                 }
+                await marketFeed.subscribe(runtimeId, profile.symbol, {
+                    provider: dataProvider,
+                    sourceId: runtimeId
+                });
             }
 
             // ── Ownership re-check before activation ───────────────────────────
@@ -207,8 +345,8 @@ class RuntimeLifecycle {
 
             // ── State tracking ───────────────────────────────────────────────
             try {
-                stateManager.commit(runtimeId, "ACTIVE", {
-                    reason: coldStart ? "Cold-start active: awaiting market data" : "lifecycle_boot"
+                stateManager.commit(runtimeId, coldStart ? "DEGRADED" : "ACTIVE", {
+                    reason: coldStart ? "Warmup incomplete: awaiting sufficient live market data" : "lifecycle_boot"
                 });
             } catch (e) {
                 log.warn(`[BOOT:${runtimeId}] stateManager.commit failed: ${e.message}`);
@@ -219,14 +357,37 @@ class RuntimeLifecycle {
                 strategyId: profile.strategyName || runtimeId,
                 mode:       profile.mode,
                 symbol:     profile.symbol,
-            }, { userId: profile.userId, ts: Date.now() });
+            }, { userId: profile.userId, accountId, runtimeId, ts: Date.now() });
 
-            log.info(`Runtime booted: ${runtimeId}`);
+            log.info("Runtime booted", { ...bootContext, outcome: "ACTIVE" });
             return true;
 
         } catch (error) {
-            log.error(`[BOOT:${runtimeId}] Failed: ${error.message}`);
-            await this._rollbackBoot({ runtimeId, token, broker, strategyInstance, profile, registered });
+            if (!bootAbortController.signal.aborted) bootAbortController.abort(error);
+            log.error("Runtime boot failed", {
+                ...bootContext,
+                outcome: "FAILED",
+                reasonCode: String(error.code || error.message || "RUNTIME_BOOT_FAILED").slice(0, 100),
+            });
+            try {
+                if (profile.userId) {
+                    bus.emit(EVENTS.RUNTIME.FAILED, {
+                        runtimeId,
+                        strategyId: profile.strategyName || runtimeId,
+                        mode,
+                        symbol,
+                        errorCode: String(error.code || "RUNTIME_BOOT_FAILED").slice(0, 80),
+                    }, {
+                        userId: profile.userId,
+                        accountId,
+                        runtimeId,
+                        ts: Date.now(),
+                    });
+                }
+            } catch (eventError) {
+                log.warn(`[BOOT:${runtimeId}] Failed to publish runtime failure event: ${eventError.message}`);
+            }
+            await this._rollbackBoot({ runtimeId, token, broker, strategyInstance, dataProvider, profile, registered });
             throw error;
         }
     }
@@ -243,7 +404,7 @@ class RuntimeLifecycle {
     _assertOwnership(runtimeId, token) {
         const entry = runtimeRegistry.get(runtimeId);
         const owned = Boolean(entry) && runtimeRegistry.isOwnedBy(runtimeId, token);
-        if (!owned || entry.actualState === "STOPPING") {
+        if (!owned || entry.actualState === "STOPPING" || entry.bootAbortController?.signal.aborted) {
             throw abortError(runtimeId);
         }
     }
@@ -268,7 +429,7 @@ class RuntimeLifecycle {
      *     further. Only a boot that never committed (nothing was ever handed to the
      *     registry) destroys the objects it created itself.
      */
-    async _rollbackBoot({ runtimeId, token, broker, strategyInstance, profile, registered }) {
+    async _rollbackBoot({ runtimeId, token, broker, strategyInstance, dataProvider, profile, registered }) {
         const entry = runtimeRegistry.get(runtimeId);
         const ownsEntry = Boolean(entry) && runtimeRegistry.isOwnedBy(runtimeId, token);
 
@@ -303,7 +464,7 @@ class RuntimeLifecycle {
             // Never committed and no claim left: nothing was handed to the registry,
             // so this boot still owns the objects it created.
             log.warn(`[ROLLBACK:${runtimeId}] No entry or reservation to clean up`);
-            await this._destroyOrphaned({ runtimeId, broker, strategyInstance, profile });
+            await this._destroyOrphaned({ runtimeId, broker, strategyInstance, dataProvider, profile });
             return { failures: [], finalized: false, skipped: true };
         }
 
@@ -329,6 +490,7 @@ class RuntimeLifecycle {
                     entry: ownsEntry ? entry : null,
                     broker,
                     strategyInstance,
+                    dataProvider,
                     profile,
                     reason: "ROLLBACK",
                 });
@@ -348,6 +510,7 @@ class RuntimeLifecycle {
                     reservation.pendingBroker = broker || null;
                     reservation.pendingInstance = strategyInstance || null;
                     reservation.pendingProfile = profile || null;
+                    reservation.pendingDataProvider = dataProvider || null;
                 }
                 log.error(
                     `[ROLLBACK:${runtimeId}] Cleanup incomplete — ownership retained: ${failures.join("; ")}`
@@ -405,10 +568,15 @@ class RuntimeLifecycle {
      * identity left to unsubscribe). Destroy failures are logged — there is no holder
      * left to record them on.
      */
-    async _destroyOrphaned({ runtimeId, broker, strategyInstance, profile }) {
+    async _destroyOrphaned({ runtimeId, broker, strategyInstance, dataProvider, profile }) {
         if (broker) {
             const failure = await destroyQuietly(broker, runtimeId, "ROLLBACK_ORPHAN");
             if (failure) log.error(`[ROLLBACK:${runtimeId}] Orphaned broker cleanup failed: ${failure}`);
+        }
+
+        if (dataProvider && typeof dataProvider.cleanup === "function") {
+            try { await dataProvider.cleanup(); }
+            catch (e) { log.error(`[ROLLBACK:${runtimeId}] Orphaned data-provider cleanup failed: ${e.message}`); }
         }
 
         if (strategyInstance && typeof strategyInstance.destroy === "function") {
@@ -463,7 +631,7 @@ class RuntimeLifecycle {
      *
      * @returns {Promise<string[]>} failure descriptions (empty when cleanup is complete)
      */
-    async _runCleanup({ runtimeId, holder, entry, broker, strategyInstance, profile, reason }) {
+    async _runCleanup({ runtimeId, holder, entry, broker, strategyInstance, dataProvider, profile, reason }) {
         holder.cleanupDone = holder.cleanupDone || {};
         holder.cleanupFailures = [];
 
@@ -473,12 +641,14 @@ class RuntimeLifecycle {
 
         const entryBroker = entry ? entry.broker : broker;
         const entryInstance = entry ? entry.instance : strategyInstance;
+        const entryDataProvider = entry ? entry.dataProvider : (dataProvider || holder.pendingDataProvider || null);
 
         // ── Feed subscription (PAPER/LIVE only) ───────────────────────────────
         if ((mode === "PAPER" || mode === "LIVE") && !holder.cleanupDone.unsubscribe) {
             try {
-                marketFeed.unsubscribe(runtimeId, symbol);
+                await marketFeed.unsubscribe(runtimeId, symbol, entryDataProvider);
                 holder.cleanupDone.unsubscribe = true;
+                if (entry) entry.dataProvider = null;
             } catch (e) {
                 failures.push(`marketFeed.unsubscribe: ${e.message}`);
             }
@@ -521,37 +691,74 @@ class RuntimeLifecycle {
      *
      * @returns {Promise<boolean>} true if warmup succeeded (bars ingested)
      */
-    async _warmup(strategyInstance, profile) {
+    async _warmup(strategyInstance, profile, dataProvider = null, signal = null, dataConnectionSnapshot = null) {
         const symbol = profile.symbol;
+        if (!dataProvider) {
+            log.error(`[BOOT:${profile.runtimeId}] No account-owned data provider bound; refusing global-provider warmup fallback.`);
+            return false;
+        }
         const timeframe = strategyInstance.timeframe || "1m";
         const lookback = Math.max(1, Number(strategyInstance.lookback || 100));
 
         try {
-            const bars = await DataProviderFactory.fetchHistorical({
+            const historyRequest = dataProvider.fetchHistory({
                 symbol,
                 interval: timeframe,
                 outputsize: lookback,
-                max_candles: lookback
+                signal: signal || undefined
             });
+            const bars = await awaitWithAbort(historyRequest, signal);
 
+            if (signal?.aborted) return false;
             if (!Array.isArray(bars) || bars.length === 0) return false;
 
+            // The completed-bar path initializes the indicator manager and then
+            // advances indicators once per ingested bar, so indicators whose
+            // required history is available are ready before onStart.
+            strategyInstance._ensureInitialized?.();
+
+            let ingestedBars = 0;
             for (const bar of bars) {
+                if (signal?.aborted) return false;
                 if (!bar || !Number.isFinite(Number(bar.time))) continue;
-                strategyInstance.dataManager.ingestBar({
+                const frame = {
                     symbol,
                     time: Number(bar.time),
                     open: Number(bar.open),
                     high: Number(bar.high),
                     low: Number(bar.low),
                     close: Number(bar.close),
-                    volume: Number(bar.volume || 0)
-                });
+                    volume: Number(bar.volume || 0),
+                };
+                if (![frame.open, frame.high, frame.low, frame.close, frame.volume].every(Number.isFinite)) continue;
+                if (typeof strategyInstance.dataManager?.ingestBar !== "function") continue;
+                strategyInstance.dataManager.ingestBar(frame);
+                strategyInstance._indicatorManager?.updateIndicators?.(frame);
+                if (typeof strategyInstance._evaluatePlotHistorical === "function") {
+                    strategyInstance._evaluatePlotHistorical([frame]);
+                }
+                ingestedBars++;
+            }
+
+            if (ingestedBars < lookback) return false;
+
+            const indicatorNames = strategyInstance._indicatorManager?.indicatorNames || [];
+            for (const name of indicatorNames) {
+                const indicator = strategyInstance._indicatorManager?.getIndicatorValue?.(name);
+                if (indicator && indicator.ready !== true) return false;
             }
 
             return true;
         } catch (e) {
-            log.warn(`[WARMUP:${symbol}] failed: ${e.message}`);
+            if (!signal?.aborted) {
+                const failure = classifyWarmupFailure(e);
+                const provider = dataConnectionSnapshot?.connectorType ||
+                    dataProvider?.constructor?.name || "market-data";
+                const detail = failure.category === "NETWORK_UNAVAILABLE"
+                    ? `provider=${provider} symbol=${symbol} code=${failure.code}${failure.host ? ` host=${failure.host}` : ""}`
+                    : `provider=${provider} symbol=${symbol} code=${failure.code}${failure.status ? ` status=${failure.status}` : ""} message=${String(e?.message || "Unknown provider error").slice(0, 180)}`;
+                log.warn(`[WARMUP][${failure.category}] ${detail}. Runtime remains cold-started and awaits live market data.`);
+            }
             return false;
         }
     }
@@ -623,6 +830,15 @@ class RuntimeLifecycle {
     }
 
     async _terminate(runtimeId) {
+        // Signal cancellation before joining cleanup so an in-flight warmup
+        // cannot continue into subscription/activation after stop was requested.
+        const stoppingEntry = runtimeRegistry.get(runtimeId);
+        const pendingReservation = runtimeRegistry.getReservation(runtimeId);
+        const abortController = stoppingEntry?.bootAbortController || pendingReservation?.bootAbortController;
+        if (abortController && !abortController.signal.aborted) {
+            abortController.abort(abortError(runtimeId));
+        }
+
         // ── Join a rollback that is still cleaning up ──────────────────────────
         // A rollback owns the same holder; running a second cleanup would destroy
         // the same collaborators twice. Awaiting the in-flight promise and then
@@ -663,6 +879,7 @@ class RuntimeLifecycle {
                 const pendingBroker = reservation.pendingBroker || null;
                 const pendingInstance = reservation.pendingInstance || null;
                 const pendingProfile = reservation.pendingProfile || null;
+                const pendingDataProvider = reservation.pendingDataProvider || null;
 
                 const cleanup = await this._runCleanupSerialized({
                     runtimeId,
@@ -670,6 +887,7 @@ class RuntimeLifecycle {
                     entry: null,
                     broker: pendingBroker,
                     strategyInstance: pendingInstance,
+                    dataProvider: pendingDataProvider,
                     profile: pendingProfile,
                     reason: "TERMINATE_RETRY",
                 });
@@ -687,6 +905,7 @@ class RuntimeLifecycle {
 
                 current.pendingBroker = null;
                 current.pendingInstance = null;
+                current.pendingDataProvider = null;
                 runtimeRegistry.releaseReservation(current.token);
                 log.warn(`[TERMINATE:${runtimeId}] Completed deferred rollback cleanup — claim released`);
                 return true;
@@ -729,6 +948,7 @@ class RuntimeLifecycle {
             broker: null,
             strategyInstance: null,
             profile: { mode: entry.mode, symbol: entry.symbol },
+            dataProvider: entry.dataProvider || null,
             reason: "TERMINATE",
         });
 
@@ -768,7 +988,7 @@ class RuntimeLifecycle {
                 runtimeId,
                 strategyId: entry.strategyName || runtimeId,
                 reason:     "lifecycle_terminate",
-            }, { ts: Date.now() });
+            }, { userId: entry.userId, accountId: entry.accountId || null, runtimeId, ts: Date.now() });
         } catch (e) {
             log.warn(`[TERMINATE:${runtimeId}] emit stop event failed: ${e.message}`);
         }
@@ -798,6 +1018,23 @@ async function destroyQuietly(broker, runtimeId, phase) {
         log.warn(`[${phase}:${runtimeId}] broker.${method}() threw: ${e.message}`);
         return `broker.${method}: ${e.message}`;
     }
+}
+
+function awaitWithAbort(promise, signal) {
+    if (!signal) return Promise.resolve(promise);
+    if (signal.aborted) {
+        return Promise.reject(signal.reason || Object.assign(new Error("Operation aborted"), { name: "AbortError" }));
+    }
+
+    let onAbort;
+    const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason || Object.assign(new Error("Operation aborted"), { name: "AbortError" }));
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+
+    return Promise.race([Promise.resolve(promise), aborted]).finally(() => {
+        signal.removeEventListener("abort", onAbort);
+    });
 }
 
 function abortError(runtimeId) {
