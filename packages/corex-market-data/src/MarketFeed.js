@@ -34,6 +34,7 @@ class MarketFeed {
         this._started = false;
         this._startedAt = null;
         this._subscribers = new Map();
+        this._providersByRuntime = new Map();
         this._symbolStats = new Map();
         this._totalTicks = 0;
         this._lastTickAt = 0;
@@ -64,44 +65,81 @@ class MarketFeed {
         log.info("Market feed listener attached");
     }
 
-    subscribe(runtimeId, symbol) {
+    async subscribe(runtimeId, symbol, { provider, sourceId } = {}) {
         if (!symbol) return;
         const sym = String(symbol).toUpperCase();
+        const { registry } = this._resolveDeps();
+        const entry = registry.get(runtimeId);
+        const runtimeProvider = provider || entry?.dataProvider || null;
 
         if (!this._subscribers.has(sym)) {
             this._subscribers.set(sym, new Set());
         }
         this._subscribers.get(sym).add(runtimeId);
+        this.start();
 
-        try {
+        if (runtimeProvider) {
+            if (sourceId && runtimeProvider._sourceId && runtimeProvider._sourceId !== sourceId) {
+                this._subscribers.get(sym)?.delete(runtimeId);
+                if (this._subscribers.get(sym)?.size === 0) this._subscribers.delete(sym);
+                throw new Error("DATA_PROVIDER_SOURCE_ID_MISMATCH");
+            }
+            try {
+                if (!this._providersByRuntime.has(runtimeId)) {
+                    this._providersByRuntime.set(runtimeId, runtimeProvider);
+                    if (typeof runtimeProvider.connect !== "function") {
+                        throw new Error("DATA_PROVIDER_CONNECT_REQUIRED");
+                    }
+                    await runtimeProvider.connect();
+                }
+                if (typeof runtimeProvider.subscribe !== "function") {
+                    throw new Error("DATA_PROVIDER_SUBSCRIBE_REQUIRED");
+                }
+                await runtimeProvider.subscribe([sym]);
+            } catch (error) {
+                this._providersByRuntime.delete(runtimeId);
+                this._subscribers.get(sym)?.delete(runtimeId);
+                if (this._subscribers.get(sym)?.size === 0) this._subscribers.delete(sym);
+                throw error;
+            }
+        } else {
+            if (entry?.dataProviderSourceId) {
+                this._subscribers.get(sym)?.delete(runtimeId);
+                if (this._subscribers.get(sym)?.size === 0) this._subscribers.delete(sym);
+                throw new Error("RUNTIME_DATA_PROVIDER_REQUIRED");
+            }
             const all = Array.from(new Set([...this._allSubscribedSymbols()]));
-            DataProviderFactory.subscribe(all).catch((e) => {
-                log.warn(`[SUBSCRIBE:${sym}] factory subscribe failed: ${e.message}`);
-            });
-        } catch (e) {
-            log.warn(`[SUBSCRIBE:${sym}] subscribe failed: ${e.message}`);
+            await DataProviderFactory.subscribe(all);
         }
 
-        this.start();
     }
 
-    unsubscribe(runtimeId, symbol) {
+    async unsubscribe(runtimeId, symbol, provider = null) {
         if (!symbol) return;
         const sym = String(symbol).toUpperCase();
+        const runtimeProvider = provider || this._providersByRuntime.get(runtimeId);
+
+        if (runtimeProvider) {
+            if (typeof runtimeProvider.unsubscribe !== "function") {
+                throw new Error("DATA_PROVIDER_UNSUBSCRIBE_REQUIRED");
+            }
+            await runtimeProvider.unsubscribe([sym]);
+            this._providersByRuntime.delete(runtimeId);
+        } else {
+            const { registry } = this._resolveDeps();
+            const entry = registry.get(runtimeId);
+            if (entry?.dataProviderSourceId) {
+                throw new Error("RUNTIME_DATA_PROVIDER_REQUIRED");
+            }
+        }
 
         const set = this._subscribers.get(sym);
         if (set) {
             set.delete(runtimeId);
-            if (set.size === 0) this._subscribers.delete(sym);
-        }
-
-        try {
-            const all = Array.from(new Set([...this._allSubscribedSymbols()]));
-            DataProviderFactory.unsubscribe(all).catch((e) => {
-                log.warn(`[UNSUBSCRIBE:${sym}] factory unsubscribe failed: ${e.message}`);
-            });
-        } catch (e) {
-            log.warn(`[UNSUBSCRIBE:${sym}] unsubscribe failed: ${e.message}`);
+            if (set.size === 0) {
+                this._subscribers.delete(sym);
+                if (!runtimeProvider) await DataProviderFactory.unsubscribe([sym]);
+            }
         }
     }
 
@@ -116,7 +154,10 @@ class MarketFeed {
 
         const { registry } = this._resolveDeps();
         const runtimes = registry.forSymbol(symbol)
-            .filter((r) => r.mode === "PAPER" || r.mode === "LIVE");
+            .filter((r) => r.mode === "PAPER" || r.mode === "LIVE")
+            .filter((r) => r.dataProviderSourceId
+                ? r.dataProviderSourceId === tick.sourceId
+                : !tick.sourceId);
 
         if (!runtimes.length) return;
 

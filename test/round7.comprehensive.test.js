@@ -108,75 +108,157 @@ describe("PaperBroker — side normalisation and trailing stop", () => {
     const MetricsAccumulator = require("@utils/metrics").MetricsAccumulator;
 
     function makePaper(friction = {}) {
+        const snapshot = {
+            balance: "10000",
+            equity: "10000",
+            currency: "USD",
+            usedMargin: "0",
+            availableMargin: "10000",
+            marginLevel: null,
+            totalUnrealized: "0",
+            valuationStatus: "FRESH",
+            positions: {},
+        };
+        const copySnapshot = () => ({
+            ...snapshot,
+            positions: Object.fromEntries(Object.entries(snapshot.positions).map(([key, value]) => [key, { ...value }])),
+        });
+        const accountingStateProvider = {
+            getAccountSnapshot: jest.fn(async () => copySnapshot()),
+            evaluateOrderMargin: jest.fn(async () => ({ allowed: true, additionalMargin: "0" })),
+            updatePriceObservation: jest.fn(async ({ price }) => {
+                const position = snapshot.positions.EURUSD;
+                if (position) {
+                    const direction = position.side === "long" ? 1 : -1;
+                    const unrealized = (Number(price) - Number(position.entryPrice)) * Number(position.quantity) * direction;
+                    snapshot.positions.EURUSD = {
+                        ...position,
+                        markPrice: String(price),
+                        unrealizedPnl: String(unrealized),
+                    };
+                    snapshot.totalUnrealized = String(unrealized);
+                    snapshot.equity = String(Number(snapshot.balance) + unrealized);
+                }
+                return copySnapshot();
+            }),
+        };
+        const onExecutionFill = jest.fn(async (fill) => {
+            const existing = snapshot.positions[fill.symbol];
+            const currentSigned = existing
+                ? (existing.side === "long" ? 1 : -1) * Number(existing.quantity)
+                : 0;
+            const fillSigned = fill.side === "BUY" ? Number(fill.quantity) : -Number(fill.quantity);
+            const nextSigned = currentSigned + fillSigned;
+            if (Math.abs(nextSigned) < 1e-9) {
+                delete snapshot.positions[fill.symbol];
+            } else if (!existing || Math.sign(nextSigned) !== Math.sign(currentSigned)) {
+                snapshot.positions[fill.symbol] = {
+                    side: nextSigned > 0 ? "long" : "short",
+                    quantity: String(Math.abs(nextSigned)),
+                    entryPrice: String(fill.price),
+                    markPrice: String(fill.price),
+                    unrealizedPnl: "0",
+                };
+            } else {
+                snapshot.positions[fill.symbol] = {
+                    ...existing,
+                    quantity: String(Math.abs(nextSigned)),
+                };
+            }
+            return { status: "POSTED", journalId: "paper-test-journal" };
+        });
+
         const b = Object.create(PaperBroker.prototype);
-        b.runtimeId   = "r1";
-        b.symbol      = "EURUSD";
-        b.userId      = "u1";
-        b.mode        = "PAPER";
-        b.balance     = 10000;
-        b.initialCash = 10000;
-        b.cash        = 10000;
-        b.config      = {};
-        b.trades      = [];
-        b.positions   = new Map();
-        b.commission  = friction.commission ?? 0;
-        b.slippage    = friction.slippage   ?? 0;
-        b.spread      = friction.spread     ?? 0;
-        b._lastPrice  = 0;
-        b._metrics    = new MetricsAccumulator();
+        b.runtimeId = "r1";
+        b.symbol = "EURUSD";
+        b.userId = "u1";
+        b.accountId = "a1";
+        b.mode = "PAPER";
+        b.initialCash = "10000";
+        b.config = { baseCurrency: "USD", maxDrawdownPct: friction.maxDrawdownPct };
+        b.commission = friction.commission ?? 0;
+        b.slippage = friction.slippage ?? 0;
+        b.spread = friction.spread ?? 0;
+        b.accountingStateProvider = accountingStateProvider;
+        b.onExecutionFill = onExecutionFill;
+        b._accountingSnapshot = copySnapshot();
+        b._pendingOrders = [];
+        b._protectionOrders = new Map();
+        b._drawdownLimitWarned = false;
+        b._lastPrice = 0;
+        b._metrics = new MetricsAccumulator();
         b._metrics.init(10000);
+        b.testSnapshot = snapshot;
+        b.testAccountingStateProvider = accountingStateProvider;
+        b.testOnExecutionFill = onExecutionFill;
         return b;
     }
 
-    test("side 'buy' is normalised to 'long' in position record", async () => {
+    test("side 'buy' is normalised to BUY in the accounting fill", async () => {
         const b = makePaper();
         const entry = await b.execute({ intent: "ENTER", side: "buy", quantity: 1, symbol: "EURUSD" }, { close: 1.1, time: 1 });
-        expect(entry.side).toBe("long");
+        expect(entry.side).toBe("BUY");
+        expect(b.testOnExecutionFill.mock.calls[0][0].side).toBe("BUY");
     });
 
-    test("side 'sell' is normalised to 'short' in position record", async () => {
+    test("side 'sell' is normalised to SELL in the accounting fill", async () => {
         const b = makePaper();
         const entry = await b.execute({ intent: "ENTER", side: "sell", quantity: 1, symbol: "EURUSD" }, { close: 1.1, time: 1 });
-        expect(entry.side).toBe("short");
+        expect(entry.side).toBe("SELL");
+        expect(b.testOnExecutionFill.mock.calls[0][0].side).toBe("SELL");
     });
 
-    test("trailPct stored in position record", async () => {
+    test("trailPct is kept as broker protection state, not in the accounting position", async () => {
         const b = makePaper();
-        const entry = await b.execute({ intent: "ENTER", side: "long", quantity: 1, symbol: "EURUSD", trailPct: 2.0 }, { close: 1.1, time: 1 });
-        expect(entry.trailPct).toBe(2.0);
-        expect(entry.hwm).toBeCloseTo(1.1, 5);
+        await b.execute({ intent: "ENTER", side: "long", quantity: 1, symbol: "EURUSD", trailPct: 2.0 }, { close: 1.1, time: 1 });
+        expect(b._protectionOrders.get("EURUSD").trailPct).toBe(2.0);
+        expect(b._protectionOrders.get("EURUSD").highWatermark).toBeCloseTo(1.1, 5);
+        expect(b.testSnapshot.positions.EURUSD).not.toHaveProperty("hwm");
     });
 
-    test("getPositionSnapshot uses normalised side for unrealized calc", async () => {
+    test("getPositionSnapshot reads the authoritative accounting valuation", async () => {
         const b = makePaper();
         await b.execute({ intent: "ENTER", side: "long", quantity: 1, symbol: "EURUSD" }, { close: 1.1, time: 1 });
-        b._lastPrice = 1.11;
+        await b.onTick({ symbol: "EURUSD", price: 1.11, time: 2 });
         const snap = b.getPositionSnapshot("EURUSD");
-        expect(snap.totalUnrealized).toBeCloseTo(0.01, 5);
+        expect(snap.position.side).toBe("long");
+        expect(Number(snap.totalUnrealized)).toBeCloseTo(0.01, 5);
     });
 
-    test("trailing stop auto-closes position in onBar when breached (long)", async () => {
+    test("trailing stop submits an exit through accounting when breached", async () => {
         const b = makePaper();
-        // Enter long with 5% trail at 1.1000 → hwm=1.1000, trailStop=1.1000*(1-0.05)=1.0450
         await b.execute({ intent: "ENTER", side: "long", quantity: 1, symbol: "EURUSD", trailPct: 5 }, { close: 1.1, time: 1 });
-        // Price rallies to 1.15 → hwm updates to 1.15, trailStop=1.1500*0.95=1.0925
         await b.onBar({ symbol: "EURUSD", open: 1.1, high: 1.15, low: 1.10, close: 1.15, time: 2 });
-        expect(b.positions.get("EURUSD")).toBeTruthy(); // still open
-        expect(b.positions.get("EURUSD").hwm).toBeCloseTo(1.15, 4);
+        expect(b.testSnapshot.positions.EURUSD).toBeTruthy();
+        expect(b._protectionOrders.get("EURUSD").highWatermark).toBeCloseTo(1.15, 4);
 
-        // Price drops to 1.09 (below trailStop 1.0925) → auto-close
         await b.onBar({ symbol: "EURUSD", open: 1.15, high: 1.15, low: 1.08, close: 1.09, time: 3 });
-        expect(b.positions.get("EURUSD")).toBeUndefined(); // closed
+        expect(b.testSnapshot.positions.EURUSD).toBeUndefined();
+        expect(b.testOnExecutionFill).toHaveBeenCalledTimes(2);
+        expect(b.testOnExecutionFill.mock.calls[1][0].side).toBe("SELL");
     });
 
-    test("commission deducted both sides", async () => {
-        const b = makePaper({ commission: 0.001 }); // 0.1%
+    test("pinned account max drawdown blocks new entries", async () => {
+        const b = makePaper({ maxDrawdownPct: 10 });
+        b.testSnapshot.equity = "8999";
+
+        const result = await b.execute(
+            { intent: "ENTER", side: "long", quantity: 1, symbol: "EURUSD" },
+            { close: 1.1, time: 1 }
+        );
+
+        expect(result).toMatchObject({ status: "REJECTED", reason: "MAX_DRAWDOWN_LIMIT" });
+        expect(b.testOnExecutionFill).not.toHaveBeenCalled();
+    });
+
+    test("commission is passed to the accounting authority on entry and exit", async () => {
+        const b = makePaper({ commission: 0.001 });
         await b.execute({ intent: "ENTER", side: "long", quantity: 1, symbol: "EURUSD" }, { close: 1.1, time: 1 });
-        const balAfterEntry = b.balance;
         await b.execute({ intent: "EXIT", symbol: "EURUSD" }, { close: 1.11, time: 2 });
-        // Both entry and exit commission should be deducted
-        const trades = b._metrics.getSnapshot().trades;
-        expect(trades[0].commissionPaid).toBeGreaterThan(0);
+        const fills = b.testOnExecutionFill.mock.calls.map(([fill]) => fill);
+        expect(fills).toHaveLength(2);
+        expect(Number(fills[0].commission)).toBeGreaterThan(0);
+        expect(Number(fills[1].commission)).toBeGreaterThan(0);
     });
 });
 

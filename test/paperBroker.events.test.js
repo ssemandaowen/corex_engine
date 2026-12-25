@@ -14,7 +14,6 @@ describe("PaperBroker event emissions", () => {
         broker.symbol = "EURUSD";
         broker.userId = "u1";
         broker.mode = "paper";
-        broker.cash = 0;
         broker.initialCash = 0;
         broker.config = {};
         broker.trades = [];
@@ -25,16 +24,16 @@ describe("PaperBroker event emissions", () => {
         jest.clearAllMocks();
     });
 
-    test("setCash emits BROKER.STATE_CHANGED with cash", () => {
+    test("setCash returns false (accounting owns financial state)", () => {
         const ok = broker.setCash(500);
-        expect(ok).toBe(true);
-        expect(emitSpy).toHaveBeenCalledWith(EVENTS.BROKER.STATE_CHANGED, expect.objectContaining({ userId: "u1", mode: broker.mode, payload: expect.objectContaining({ cash: 500 }) }));
+        expect(ok).toBe(false);
+        expect(emitSpy).not.toHaveBeenCalledWith(EVENTS.BROKER.STATE_CHANGED, expect.objectContaining({ payload: expect.objectContaining({ cash: 500 }) }));
     });
 
-    test("setInitialCash emits BROKER.STATE_CHANGED with initialCash", () => {
+    test("setInitialCash returns false (accounting owns financial state)", () => {
         const ok = broker.setInitialCash(1000);
-        expect(ok).toBe(true);
-        expect(emitSpy).toHaveBeenCalledWith(EVENTS.BROKER.STATE_CHANGED, expect.objectContaining({ userId: "u1", mode: broker.mode, payload: expect.objectContaining({ initialCash: 1000 }) }));
+        expect(ok).toBe(false);
+        expect(emitSpy).not.toHaveBeenCalledWith(EVENTS.BROKER.STATE_CHANGED, expect.objectContaining({ payload: expect.objectContaining({ initialCash: 1000 }) }));
     });
 
     test("updateConfig emits BROKER.STATE_CHANGED with config", () => {
@@ -43,8 +42,9 @@ describe("PaperBroker event emissions", () => {
         expect(emitSpy).toHaveBeenCalledWith(EVENTS.BROKER.STATE_CHANGED, expect.objectContaining({ userId: "u1", mode: broker.mode, payload: expect.objectContaining({ config: expect.objectContaining({ foo: "bar" }) }) }));
     });
 
-    test("resetAccount emits BROKER.STATE_CHANGED with cash and initialCash", () => {
-        broker.resetAccount(200);
-        expect(emitSpy).toHaveBeenCalledWith(EVENTS.BROKER.STATE_CHANGED, expect.objectContaining({ userId: "u1", mode: broker.mode, payload: expect.objectContaining({ cash: 200 }) }));
+    test("resetAccount returns false (accounting owns financial state)", () => {
+        const ok = broker.resetAccount(200);
+        expect(ok).toBe(false);
+        expect(emitSpy).not.toHaveBeenCalledWith(EVENTS.BROKER.STATE_CHANGED, expect.objectContaining({ payload: expect.objectContaining({ cash: 200 }) }));
     });
 });

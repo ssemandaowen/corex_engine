@@ -1,11 +1,11 @@
 # PAPER-01 — PAPER leveraged-accounting vertical slice
 
-- **Status:** READY — real CoreX database backup verified; resume implementation
+- **Status:** IMPLEMENTATION VERIFIED — backend scope complete; 102 suites / 1,092 tests pass (the unrelated Vite-dependent multipart test is excluded); PR review/merge in progress. Google AI Studio UI handoff remains separate.
 - **Owner:** ChatGPT (implementation/review/approval delegated by Owen on 2026-12-24)
-- **Started:** 2026-12-24 (acceptance-plan and evidence reconciliation only; no implementation started)
+- **Started:** 2026-12-24; implementation resumed 2026-12-25
 - **Planning branch:** `paper01/acceptance-plan-20261224` (PR #92 merged)
-- **Implementation branch:** to be created from updated main when implementation starts
-- **Baseline:** `main` after PR #93 merge, `d796c191961dd7771ddbec0c50820df499799ba4`
+- **Implementation branch:** `paper01/leveraged-accounting-20261224`
+- **Baseline:** `main` after PR #94 merge, `6c41cca2066af668ca5a7f52ebc797c761cec16a`
 **Planning PR:** #92, merged 2026-12-24 as `c9f184fe193b2b6e0e02a5a46e53789b250e6710`  
 **Architecture:** `plans/architecture/CONNECTOR_ACCOUNTING_PAPER_DECISIONS_2026-12-20.md`  
 **Gap analysis:** `plans/Audit/CONNECTOR_ACCOUNTING_PAPER_GAP_ANALYSIS_2026-12-20.md`
@@ -77,16 +77,20 @@ The only database queries run so far are the SELECT-only BT-0b triage queries do
 
 Before any test suite runs, inspect its setup/teardown and SQL for broad DELETE/TRUNCATE/DROP behavior. Only task-created test rows may be changed or deleted. Do not use a demo/separate database.
 
-## Handoff — 2026-12-24
+## Implementation closeout — 2026-12-25
 
-- Owner / agent: Owen-delegated ChatGPT reviewer/finisher.
-- Status: READY; acceptance plan created, implementation not yet started.
-- Planning branch: `paper01/acceptance-plan-20261224` / PR #92 merged.
-- Database prerequisite: real CoreX backup verified as described above.
-- Last verified baseline: `e5f079bb75f73eb87a799efd38e901647b05422d`.
-- Files changed in this planning PR: architecture decision record, gap analysis, roadmap, this task file, known issues and context handoff.
-- Completed: read AGENTS.md, SKILLS.md, roadmap, AGENT_WORKFLOW.md, STATUS.md (superseded), decisions.md, KNOWN_ISSUES.md and package-level accounting AGENTS.md; reviewed the D1–D7 decision and G1–G12 report; inspected actual `settlement.js` and PAPER start-gate code in the preserved dirty checkout.
-- Commands / results: real CoreX `pg_dump -Fc` succeeded; backup 1,850,024 bytes; `pg_restore --list` exit 0. BT-0b SELECT-only queries ran; no DML/DDL and no rows changed.
-- Unverified: all real-database persistence, restart, inbox, tenant-isolation and server integration acceptance.
-- Blockers: none at the database prerequisite stage. Implementation remains gated on safe inspection of candidate tests and code-level reconciliation of G1–G12/A4–A6.
-- Exact next action: create a clean PAPER-01 implementation worktree from updated main; inspect all relevant test setup/teardown and SQL before running any DB suite; reconcile committed accounting code against the preserved dirty checkout without overwriting or importing dirty files.
+- Owner / agent: Owen-delegated ChatGPT reviewer/finisher. No approval pause was used.
+- Implementation worktree: `C:\Users\SBUM\Desktop\corex-paper01-20261224`.
+- Branch: `paper01/leveraged-accounting-20261224`, based on `6c41cca2066af668ca5a7f52ebc797c761cec16a` (main after PR #94).
+- Real database backup before migration work: `C:\Users\SBUM\Desktop\corex-db-backups\2026-12-25\corex_engine-pre-PAPER01-046-resume-20261225.dump`; `pg_dump -Fc` exit 0; `pg_restore --list` exit 0; 1,865,703 bytes.
+- Migration history restored into this branch: source migrations 032–044 are present; migration 042 is preserved unchanged; the duplicate 045 installation migration was not retained; migration 046 adds runtime connection pins. Migration 046 was applied transactionally only after the verified backup. The broad `db:migrate` legacy-import path was not run.
+- Runtime implementation: PAPER start requires funded accounting capital plus an account-owned data connection ID and positive immutable settings version; no provider fallback is allowed. Recovery preserves the pinned initial allocation; runtime rows persist account/data/execution connection IDs and immutable settings versions plus risk snapshot; restore skips rows missing data/risk/allocation pins (and optional execution-settings pins); persistence failure terminates the just-started runtime rather than leaving an untracked process.
+- Accounting implementation: `packages/corex-accounting` owns journal, cash movements, fills, lots, realized/unrealized P&L, margin and snapshots. `CoreXPaperDriver` no longer maintains an independent cash/position ledger; fills and margin decisions are delegated to the accounting adapter. Cash-movement idempotency reuses the original journal event time.
+- Connector implementation: versioned, encrypted settings; public responses mask credentials; Twelve Data uses a dedicated provider instance per runtime and runtime-scoped tick source IDs. Retired per-user WebSocket/REST flags from migration 034 are not reintroduced.
+- Risk implementation: the account's pinned `maxDrawdownPct` is carried into the PAPER broker and blocks new entries at the threshold; the engine's early risk gate uses the same runtime-pinned value.
+- Recovery/diagnostics: owner-attributed structured restore outcomes; tenant-scoped runtime visibility; admin-only inventory; monotonic WebSocket sequence and disconnect/drop diagnostics.
+- LIVE remains disabled. No broker execution or real-money order was enabled. The durable accounting inbox has bounded retries and dead-letter handling; Graphile Worker was not introduced.
+- Database integration used only `paper01_it_user_20261224` / `cx_pap_paper01_it_20261224`. The account was archived and the test user deactivated; immutable journal history was retained. The post-restart snapshot was initially FRESH; after the configured valuation age elapsed, the later read correctly returned STALE while retaining the open position and cash-movement history. Tenant isolation returned true. Replaying an idempotency key with a different payload was rejected as `ACCOUNTING_EXECUTION_EVENT_CONFLICT`, with no duplicate journal posting.
+- Backend settings responses now take balance/equity only from Accounting, return null when no accounting snapshot exists, and reject attempts to patch balance/cash/initialCash/equity/margin fields. Google AI Studio was not edited; the backend schema and API contracts are ready for a separate frontend handoff.
+- Final automated verification: see `plans/Audit/PAPER-01-implementation-2026-12-25.md` for exact focused/full test counts and the one environment-dependent test excluded because Vite is not installed in the worktree dependency tree.
+- Remaining handoff: wire the authoritative Google AI Studio settings/runtime UI to the frozen backend schema and diagnostics endpoints. This is outside the backend PAPER-01 scope and does not enable LIVE execution.

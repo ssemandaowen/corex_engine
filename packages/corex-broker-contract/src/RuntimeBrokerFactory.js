@@ -15,6 +15,26 @@ const DRIVER_REGISTRY = {
 class RuntimeBrokerFactory {
     constructor() {
         this._sessions = new Map();
+        this._executionFillHandler = null;
+        this._accountingStateProvider = null;
+    }
+
+    setAccountingStateProvider(provider) {
+        if (provider !== null && (!provider
+            || typeof provider.ensurePaperAccount !== "function"
+            || typeof provider.getAccountSnapshot !== "function"
+            || typeof provider.evaluateOrderMargin !== "function"
+            || typeof provider.updatePriceObservation !== "function")) {
+            throw new TypeError("Accounting state provider must expose ensurePaperAccount(), getAccountSnapshot(), evaluateOrderMargin() and updatePriceObservation().");
+        }
+        this._accountingStateProvider = provider;
+    }
+
+    setExecutionFillHandler(handler) {
+        if (handler !== null && typeof handler !== "function") {
+            throw new TypeError("Execution fill handler must be a function or null.");
+        }
+        this._executionFillHandler = handler;
     }
 
     _getSessionKey(mode, opts = {}) {
@@ -63,9 +83,11 @@ class RuntimeBrokerFactory {
             broker = new CoreXPaperDriver({
                 runtimeId: opts.runtimeId,
                 symbol: assetSymbol,
+                accountingStateProvider: opts.accountingStateProvider || this._accountingStateProvider,
+                onExecutionFill: opts.onExecutionFill || this._executionFillHandler,
                 userId: opts.userId || "system_fallback",
                 accountId: opts.accountId || opts.brokerConfig?.accountId || null,
-                initialCash: Number(opts.initialCash || PAPER_BROKER_DEFAULTS.INITIAL_CASH),
+                initialCash: opts.initialCash == null ? String(PAPER_BROKER_DEFAULTS.INITIAL_CASH) : String(opts.initialCash),
                 mode: "PAPER",
                 brokerConfig: {
                     slippageBps: PAPER_BROKER_DEFAULTS.SLIPPAGE_BPS,
@@ -82,6 +104,7 @@ class RuntimeBrokerFactory {
             broker = new MetaApiDriver({
                 runtimeId: opts.runtimeId,
                 symbol: assetSymbol,
+                onExecutionFill: opts.onExecutionFill || this._executionFillHandler,
                 userId: opts.userId,
                 accountId: opts.accountId || opts.brokerConfig?.accountId || null,
                 connectorType: opts.connectorType || "metaapi",

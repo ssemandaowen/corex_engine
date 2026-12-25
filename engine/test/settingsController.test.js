@@ -1,6 +1,6 @@
 "use strict";
 
-jest.mock("@core/services/postgres", () => ({ query: jest.fn() }));
+jest.mock("@core/services/postgres", () => ({ query: jest.fn(), getPool: jest.fn(() => ({ query: jest.fn() })) }));
 jest.mock("@core/services/pgStore", () => ({ get: jest.fn(), set: jest.fn() }));
 jest.mock("@core/services/historicalCache", () => ({ get: jest.fn(), set: jest.fn(), invalidate: jest.fn() }));
 

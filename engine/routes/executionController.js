@@ -9,11 +9,18 @@ const runtimeService = require("@core/services/runtimeService");
 const loaderFacade = require("@core/core/loader/StrategyLoader");
 const stateManager = require("@utils/stateController");
 const logger = require("@utils/logger");
-const { MODES, TIME, BRIDGE_INTEGRATIONS } = require("@config/constants");
+const { MODES, TIME } = require("@config/constants");
+const { getExecutionModeCapabilities } = require("@core/services/executionModeCapabilities");
 const pgStore = require("@core/services/pgStore");
+const db = require("@core/services/postgres");
+const { TradingAccountRepository } = require("../../packages/corex-gateway/src/account/TradingAccountRepository");
 const tradeHistoryService = require("@core/services/tradeHistoryService");
+const accountingExecutionService = require("@core/services/accountingExecutionService");
+const { resolveFundedCapital } = require("corex-accounting");
 const engine = require("@core/core/engine");
+const RuntimeRegistry = require("@core/core/runtime/RuntimeRegistry");
 const jobWorkerSupervisor = require("@core/services/jobWorkerSupervisor");
+const broadcaster = require("@core/services/broadcaster");
 const { toScopedId, fromScopedId } = require("@core/services/userScope");
 
 const getUserId = (req) => String(req.user?.sub || "").trim();
@@ -83,6 +90,102 @@ router.get("/status", (req, res) => {
     const payload = {};
     strategies.forEach(s => { payload[s.id] = s; });
     res.json({ success: true, payload });
+});
+
+router.post("/accounting/inbox/:inboxId/replay", async (req, res) => {
+    const role = String(req.user?.role || "").toLowerCase();
+    if (role !== "admin") {
+        return res.status(403).json({ success: false, error: "FORBIDDEN_ADMIN_ONLY" });
+    }
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+    if (!db.hasDbConfig()) return res.status(503).json({ success: false, error: "DB_NOT_CONFIGURED" });
+    try {
+        const result = await accountingExecutionService.requestInboxReplay({
+            inboxId: req.params.inboxId,
+            requestedBy: userId,
+            reason: req.body?.reason,
+        });
+        return res.status(202).json({ success: true, payload: result });
+    } catch (error) {
+        const code = error.code || error.message;
+        const status = code === "ACCOUNTING_INBOX_DEAD_LETTER_NOT_FOUND" ? 404
+            : code === "ACCOUNTING_INBOX_REPLAY_DETAILS_REQUIRED" ? 400
+            : 500;
+        return res.status(status).json({ success: false, error: code, message: error.message });
+    }
+});
+
+router.get("/runtimes", (req, res) => {
+    try {
+        const userId = getUserId(req);
+        if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+
+        const feedMetrics = engine.getFeedMetrics();
+        const deliveryByRuntime = new Map(
+            (feedMetrics?.delivery?.runtimes || []).map((item) => [item.runtimeId, item])
+        );
+
+        const payload = RuntimeRegistry.all()
+            .filter((entry) => entry.userId === userId)
+            .map((entry) => {
+                const delivery = deliveryByRuntime.get(entry.runtimeId) || {};
+                const strategyName = String(entry.strategyName || "");
+                const strategyId = strategyName.startsWith(`${userId}::`)
+                    ? strategyName.slice(userId.length + 2)
+                    : strategyName;
+                return {
+                    runtimeId: entry.runtimeId,
+                    strategyId: strategyId || entry.strategyName,
+                    strategyName: strategyId || entry.strategyName,
+                    accountId: entry.accountId || null,
+                    dataConnectionId: entry.dataConnectionId || null,
+                    dataConnectionSettingsVersion: entry.dataConnectionSnapshot?.settingsVersion || null,
+                    symbol: entry.symbol,
+                    mode: entry.mode,
+                    state: entry.actualState,
+                    status: stateManager.getStatus(entry.runtimeId) || entry.actualState,
+                    startedAt: Number(entry.startedAt || 0),
+                    uptimeSeconds: Math.max(0, Math.floor((Date.now() - Number(entry.startedAt || Date.now())) / 1000)),
+                    dataDelivery: {
+                        receivedTicks: Number(delivery.receivedTicks || 0),
+                        processedTicks: Number(delivery.processedTicks || 0),
+                        failedTicks: Number(delivery.failedTicks || 0),
+                        lastTickAt: Number(delivery.lastTickAt || 0)
+                    }
+                };
+            });
+
+        return res.json({ success: true, payload });
+    } catch (error) {
+        logger.error("[RUNTIMES] Failed to list runtimes", { error: error.message });
+        return res.status(500).json({ success: false, error: "RUNTIMES_READ_FAILED", message: "Runtime state could not be loaded." });
+    }
+});
+
+router.get("/ws/diagnostics", (req, res) => {
+    const userId = getUserId(req);
+    if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+    return res.json({ success: true, payload: broadcaster.getClientDiagnosticsForUser(userId) });
+});
+
+router.get("/admin/runtimes", (req, res) => {
+    if (String(req.user?.role || "").toLowerCase() !== "admin") {
+        return res.status(403).json({ success: false, error: "FORBIDDEN_ADMIN_ONLY" });
+    }
+    if (!getUserId(req)) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+    const payload = RuntimeRegistry.all().map((entry) => ({
+        runtimeId: entry.runtimeId,
+        userId: entry.userId || null,
+        accountId: entry.accountId || null,
+        strategyName: entry.strategyName || null,
+        symbol: entry.symbol || null,
+        mode: entry.mode || null,
+        state: entry.actualState || null,
+        startedAt: Number(entry.startedAt || 0),
+        riskSettingsVersion: entry.riskSettingsSnapshot?.settingsVersion ?? null,
+    }));
+    return res.json({ success: true, payload });
 });
 
 router.get("/telemetry/:id", async (req, res) => {
@@ -167,6 +270,16 @@ router.get("/telemetry/:id", async (req, res) => {
         const runtimes = loaderFacade.getRuntimes(scopedId, scopedId.split("::")[0]);
         const runtimeEntry = runtimes.find((r) => r.symbol === symbol) || runtimes[0] || null;
         const broker = runtimeEntry?.broker || null;
+        const marketDataSource = {
+            connectionId: runtimeEntry?.dataConnectionId || null,
+            connectorType: runtimeEntry?.dataConnectionSnapshot?.connectorType || null,
+            settingsVersion: runtimeEntry?.dataConnectionSnapshot?.settingsVersion ?? null,
+            sourceId: runtimeEntry?.dataProviderSourceId || null,
+            symbol,
+            timeframe,
+            timestampUnit: "epoch-ms",
+            timezone: "UTC"
+        };
 
         let positionSnapshot = { positions: {}, openCount: 0, totalUnrealized: 0 };
         if (broker && typeof broker.getPositionSnapshot === "function") {
@@ -200,6 +313,10 @@ router.get("/telemetry/:id", async (req, res) => {
                 lookbackCoveragePct: meta?.metadata?.lookbackCoveragePct ?? 0,
                 candles,
                 candleSource,
+                marketDataSource,
+                plotSnapshot: typeof entry.instance.plotBuffer?.getPlotSnapshot === "function"
+                    ? entry.instance.plotBuffer.getPlotSnapshot()
+                    : { series: {}, seriesMetadata: {}, marks: [] },
                 activeCandle: store?.activeCandle || null,
                 lastTick: entry.instance.lastTick || null,
                 position: openPosition ? String(openPosition.side || "FLAT").toUpperCase() : "FLAT",
@@ -265,108 +382,6 @@ router.get("/history", async (req, res) => {
         return res.json({ success: true, payload });
     } catch (err) {
         return res.status(500).json({ success: false, error: "HISTORY_READ_FAILED", message: err.message });
-    }
-});
-
-router.get("/ops/telemetry", async (req, res) => {
-    const db = require("@core/services/postgres");
-    try {
-        const userId = getUserId(req);
-        if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-        const includeEvents = String(req.query?.includeEvents || "").trim().toLowerCase() === "true";
-        const eventLimit = Number(req.query?.eventLimit || 20);
-        const maxAgeSec = Math.max(30, Math.min(86400, Number(req.query?.staleAgeSec || 300)));
-        const telemetry = engine.getExecutionTelemetry({
-            includeEvents,
-            eventLimit
-        });
-
-        let stale = [];
-        let statusBreakdown = [];
-        if (db.hasDbConfig()) {
-            try {
-                const staleRes = await db.query(
-                    `SELECT id, strategy_name, symbol, status, created_at
-                     FROM orders o
-                     WHERE o.user_id = $1
-                       AND o.environment = 'LIVE'
-                       AND o.status IN ('PENDING', 'SENT')
-                       AND o.created_at < NOW() - ($2::int * interval '1 second')
-                       AND NOT EXISTS (SELECT 1 FROM order_fills f WHERE f.order_id = o.id)
-                     ORDER BY o.created_at ASC
-                     LIMIT 200`,
-                    [userId, maxAgeSec]
-                );
-                stale = (staleRes.rows || []).map((row) => ({
-                    ...row,
-                    strategy_name: toPublicStrategyId(req, row.strategy_name) || row.strategy_name
-                }));
-
-                const statusRes = await db.query(
-                    `SELECT status, COUNT(*)::int AS count
-                     FROM orders
-                     WHERE user_id = $1
-                       AND environment IN ('PAPER', 'LIVE')
-                       AND created_at >= NOW() - interval '7 days'
-                     GROUP BY status
-                     ORDER BY count DESC`,
-                    [userId]
-                );
-                statusBreakdown = (statusRes.rows || []).map((row) => ({
-                    status: String(row.status || ""),
-                    count: Number(row.count || 0)
-                }));
-            } catch (dbErr) {
-                logger.warn(`Execution telemetry DB probe degraded: ${dbErr.message}`);
-            }
-        }
-
-        // Flat runtime list the dashboard (HomeView) expects: { mode, status }.
-        // getExecutionTelemetry() returns per-mode contexts, not a top-level
-        // runtimes array, so derive it here (scoped to the requesting user).
-        const feed = engine.getFeedMetrics();
-        const runtimes = (feed.strategies || [])
-            .filter((s) => !userId || s.userId === userId)
-            .map((s) => ({
-                runtimeId: s.id,
-                strategyName: s.strategyName,
-                symbol: s.symbol,
-                mode: s.mode,
-                status: s.status === "ACTIVE" ? "running" : "stopped",
-                userId: s.userId,
-                startedAt: s.startedAt
-            }));
-
-        // Dashboard feed/engine telemetry HomeView reads off opsTelemetry.feed
-        // and opsTelemetry.engine — derive safe values so the UI never gets
-        // undefined (which would throw on .eventsPerSec / .memoryUseMb).
-        const uptimeSec = Number(feed.uptimeMs || 0) / 1000;
-        const feedTelemetry = {
-            eventsPerSec: uptimeSec > 0 ? Number(((feed.totalTicks || 0) / uptimeSec).toFixed(2)) : 0,
-            latencyMs: 0
-        };
-        const engineTelemetry = {
-            activeWorkerCount: jobWorkerSupervisor.proc ? 1 : 0,
-            memoryUseMb: Math.round((process.memoryUsage().heapUsed || 0) / 1048576)
-        };
-
-        return res.json({
-            success: true,
-            payload: {
-                ...telemetry,
-                runtimes,
-                feed: feedTelemetry,
-                engine: engineTelemetry,
-                liveOrderStatus7d: statusBreakdown,
-                staleOrders: {
-                    thresholdSec: maxAgeSec,
-                    count: stale.length,
-                    sample: stale
-                }
-            }
-        });
-    } catch (err) {
-        return res.status(500).json({ success: false, error: "EXECUTION_TELEMETRY_FAILED", message: err.message });
     }
 });
 
@@ -596,17 +611,86 @@ router.post("/start/:id", async (req, res) => {
         if (id === "undefined" || !id) {
             return res.status(400).json({ success: false, error: "Strategy ID is required" });
         }
-        const { mode, params, timeframe, symbol } = req.body;
+        const { mode, params, timeframe, symbol, dataConnectionId, dataConnectionSettingsVersion } = req.body;
         const normalizedMode = String(mode || MODES.PAPER).toUpperCase();
         if (![MODES.PAPER, MODES.LIVE].includes(normalizedMode)) {
             return res.status(400).json({ success: false, error: `INVALID_MODE: ${normalizedMode}` });
         }
+        if (normalizedMode === MODES.LIVE) {
+            return res.status(409).json({
+                success: false,
+                error: "LIVE_EXECUTION_NOT_READY",
+                message: "Live execution remains disabled until an account-bound broker adapter is validated."
+            });
+        }
+
+        const userId = getUserId(req);
+        if (!userId || !db.hasDbConfig()) {
+            return res.status(503).json({ success: false, error: "TRADING_ACCOUNT_SERVICE_UNAVAILABLE" });
+        }
+        const accountRepository = new TradingAccountRepository({ pool: db.getPool() });
+        const requestedAccountId = String(req.body?.accountId || "").trim();
+        const account = requestedAccountId
+            ? await accountRepository.getByAccountId(requestedAccountId)
+            : await accountRepository.getDefaultForUser(userId, "paper");
+        if (!account || account.userId !== userId || account.status !== "active") {
+            return res.status(400).json({ success: false, error: "PAPER_ACCOUNT_REQUIRED", message: "Select an active paper account owned by this user." });
+        }
+        if (account.type !== "paper") {
+            return res.status(400).json({ success: false, error: "ACCOUNT_MODE_MISMATCH", message: "PAPER execution requires a paper account." });
+        }
+        const normalizedDataConnectionId = String(dataConnectionId || "").trim();
+        const normalizedDataConnectionVersion = Number(dataConnectionSettingsVersion);
+        if (!normalizedDataConnectionId || !Number.isInteger(normalizedDataConnectionVersion) || normalizedDataConnectionVersion <= 0) {
+            return res.status(400).json({
+                success: false,
+                error: "DATA_CONNECTION_REQUIRED",
+                message: "Select an account-owned market-data connection and its immutable settings version before starting PAPER.",
+            });
+        }
+
+        // Funding eligibility is independent of live mark-to-market valuation.
+        // A funded account may start while valuation is stale; the broker's
+        // margin gate still rejects new exposure until usable marks are fresh.
+        let accountSnapshot;
+        try {
+            accountSnapshot = await accountingExecutionService.getAccountSnapshot({
+                userId,
+                tradingAccountId: account.accountId,
+                mode: "PAPER",
+                leverage: "1",
+            });
+        } catch (baselineError) {
+            logger.warn("Unable to establish PAPER runtime risk baseline", {
+                accountId: account.accountId,
+                errorCode: baselineError.code || "ACCOUNTING_SNAPSHOT_READ_FAILED",
+            });
+            return res.status(503).json({
+                success: false,
+                error: "ACCOUNT_RISK_BASELINE_UNAVAILABLE",
+                message: "CoreX could not read the selected account's authoritative equity. No runtime was started.",
+            });
+        }
+        const fundedCapital = resolveFundedCapital(accountSnapshot);
+        if (fundedCapital === null) {
+            return res.status(409).json({
+                success: false,
+                error: "PAPER_ACCOUNT_NOT_FUNDED",
+                message: "The selected PAPER account needs a positive funded cash allocation before a runtime can start.",
+            });
+        }
+
         const normalizedTf = String(timeframe || TIME.DEFAULT_TIMEFRAMES[0]);
         const requestedSymbol = String(symbol || req.query.symbol || "").trim();
         const result = await runtimeService.startStrategy(id, {
             mode: normalizedMode,
+            accountId: account.accountId,
+            userId,
             timeframe: normalizedTf,
             symbol: requestedSymbol || undefined,
+            dataConnectionId: normalizedDataConnectionId,
+            dataConnectionSettingsVersion: normalizedDataConnectionVersion,
+            initialCash: String(fundedCapital),
             params: params || {}
         });
         if (!result || !result.ok) {
@@ -614,7 +698,16 @@ router.post("/start/:id", async (req, res) => {
             const status = (reason === "START_IN_PROGRESS" ||
                 reason === "STRATEGY_BEING_DELETED" ||
                 reason === "START_BLOCKED_CLEANUP_PENDING" ||
-                reason === "START_CANCELLED") ? 409
+                reason === "START_CANCELLED" ||
+                reason === "PAPER_ACCOUNT_NOT_FUNDED") ? 409
+                : (reason === "TRADING_ACCOUNT_REQUIRED" ||
+                   reason === "AUTHENTICATED_USER_REQUIRED" ||
+                   reason === "TRADING_ACCOUNT_NOT_FOUND_OR_NOT_OWNED" ||
+                   reason === "DATA_CONNECTION_ACCOUNT_REQUIRED" ||
+                   reason === "DATA_CONNECTION_REQUIRED" ||
+                   reason === "DATA_PROVIDER_REALTIME_UNSUPPORTED") ? 400
+                : reason === "RUNTIME_PERSISTENCE_FAILED" ? 503
+                : reason.startsWith("CONNECTION_") ? 400
                 : reason.includes("not found") ? 404
                 : 500;
             return res.status(status).json({ success: false, error: "START_FAILED", message: reason });
@@ -627,17 +720,26 @@ router.post("/start/:id", async (req, res) => {
             message: `Run initiated for ${rawId}. Engine handover in progress...`,
             payload: {
                 runtimeId: result.runtimeId,
+                accountId: account.accountId,
                 mode: result.mode,
                 symbol: result.symbol,
+                dataConnectionId: result.dataConnectionId || null,
                 alreadyRunning: !!result.alreadyRunning,
                 params: result.params || {}
             }
         });
     } catch (err) {
-        const status = (err.message.includes("not supported") || err.message.includes("declares no symbols")) ? 400
+        const code = String(err?.code || "");
+        const status = (code === "DATA_CONNECTION_REQUIRED" ||
+            code === "DATA_CONNECTION_SELECTION_REQUIRED" ||
+            code === "DATA_CONNECTION_NOT_FOUND" ||
+            code === "DATA_CONNECTION_AXIS_MISMATCH" ||
+            code === "DATA_CONNECTION_LOOKUP_FAILED" ||
+            code.startsWith("CONNECTION_")) ? 400
+            : err.message.includes("not supported") || err.message.includes("declares no symbols") ? 400
             : err.message.includes("not found") ? 404
             : 500;
-        res.status(status).json({ success: false, error: "START_FAILED", message: err.message });
+        res.status(status).json({ success: false, error: "START_FAILED", message: err.message, ...(code ? { reason: code } : {}) });
     }
 });
 
@@ -650,7 +752,13 @@ router.post("/stop/:id", async (req, res) => {
         // Allow an explicit runtimeId to be passed in the body (composite
         // userId::strategy::SYMBOL::MODE) for surgical single-instance stops.
         const explicitRuntimeId = req.body && req.body.runtimeId ? String(req.body.runtimeId) : null;
-        const ok = await runtimeService.stopStrategy(id, explicitRuntimeId ? { runtimeId: explicitRuntimeId } : {});
+        // Only an explicit stop request reaches this route. Logout, account
+        // switching and WebSocket disconnects never call stop.
+        const ok = await runtimeService.stopStrategy(id, {
+            ...(explicitRuntimeId ? { runtimeId: explicitRuntimeId } : {}),
+            userId: getUserId(req) || undefined,
+            source: "api_explicit_stop"
+        });
         if (!ok) return res.status(404).json({ success: false, error: "STRATEGY_NOT_RUNNING", message: `No active runtime found for ${rawId}` });
         res.json({ success: true, message: `Stop signal processed for ${rawId}. Connections closing.` });
     } catch (err) {
@@ -699,32 +807,24 @@ router.get("/config", async (req, res) => {
         const persisted = await pgStore.getSystemSettingsForUser(userId);
         const payload = persisted?.payload || {};
         const run = payload.run && typeof payload.run === "object" ? payload.run : {};
-        const providers = Array.isArray(run.bridgeProviders) && run.bridgeProviders.length > 0
-            ? run.bridgeProviders
-            : [BRIDGE_INTEGRATIONS.PYTHON_RECEIVER, BRIDGE_INTEGRATIONS.MQL5_RECEIVER, BRIDGE_INTEGRATIONS.METAAPI];
-
-        const defaultMode = String(run.defaultMode || MODES.PAPER).toUpperCase();
-        const allowedModes = Array.isArray(run.allowedModes) && run.allowedModes.length > 0
-            ? run.allowedModes.map((m) => String(m).toUpperCase())
-            : [MODES.PAPER, MODES.LIVE];
-
+        const capabilities = getExecutionModeCapabilities();
         const timeframes = Array.isArray(run.timeframes) && run.timeframes.length > 0
             ? run.timeframes
             : TIME.DEFAULT_TIMEFRAMES;
+        const requestedTimeframe = String(run.defaultTimeframe || timeframes[0]);
 
         res.json({
             success: true,
             payload: {
-                modes: allowedModes,
-                defaultMode: allowedModes.includes(defaultMode) ? defaultMode : allowedModes[0],
+                modes: capabilities.availableModes,
+                defaultMode: capabilities.defaultMode,
+                disabledModes: capabilities.disabledModes,
                 timeframes,
-                defaultTimeframe: run.defaultTimeframe || timeframes[0],
-                bridgeProviders: providers,
-                activeBridgeProvider: String(run.activeBridgeProvider || providers[0] || BRIDGE_INTEGRATIONS.PYTHON_RECEIVER)
+                defaultTimeframe: timeframes.includes(requestedTimeframe) ? requestedTimeframe : timeframes[0]
             }
         });
-    } catch (err) {
-        res.status(500).json({ success: false, error: "RUN_CONFIG_READ_FAILED", message: err.message });
+    } catch {
+        res.status(500).json({ success: false, error: "RUN_CONFIG_READ_FAILED" });
     }
 });
 

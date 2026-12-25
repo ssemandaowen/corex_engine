@@ -164,6 +164,17 @@ async function waitForDbConnection({
     }
 }
 
+function stripTransactionEnvelope(sql) {
+    let text = String(sql);
+    const leading = text.match(/^(?:(?:\s+)|(?:--[^\r\n]*(?:\r?\n|$))|(?:\/\*[\s\S]*?\*\/))*/);
+    const prefix = leading?.[0] || "";
+    const body = text.slice(prefix.length);
+    if (/^BEGIN(?:\s+TRANSACTION)?\s*;/i.test(body)) {
+        text = prefix + body.replace(/^BEGIN(?:\s+TRANSACTION)?\s*;\s*/i, "");
+    }
+    return text.replace(/\s*COMMIT\s*;\s*$/i, "");
+}
+
 async function applyMigrations() {
     await db.query(
         `CREATE TABLE IF NOT EXISTS public.schema_migrations (
@@ -177,7 +188,7 @@ async function applyMigrations() {
         const exists = await db.query("SELECT 1 FROM public.schema_migrations WHERE version = $1", [version]);
         if (exists.rowCount > 0) continue;
 
-        const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), "utf8");
+        const sql = stripTransactionEnvelope(fs.readFileSync(path.join(MIGRATION_DIR, file), "utf8"));
         await db.withTransaction(async (tx) => {
             await tx.query(sql);
             await tx.query("INSERT INTO public.schema_migrations (version) VALUES ($1)", [version]);
@@ -458,5 +469,6 @@ if (require.main === module) {
 
 module.exports = {
     run,
-    getDbWaitState
+    getDbWaitState,
+    stripTransactionEnvelope
 };

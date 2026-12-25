@@ -4,6 +4,41 @@ const BacktestDriver = require("../src/drivers/BacktestDriver");
 const CoreXPaperDriver = require("../src/drivers/CoreXPaperDriver");
 const MetaApiDriver = require("../src/drivers/MetaApiDriver");
 
+function makePaperDriver(overrides = {}) {
+    const snapshot = {
+        balance: "10000",
+        equity: "10000",
+        currency: "USD",
+        usedMargin: "0",
+        availableMargin: "10000",
+        marginLevel: null,
+        valuationStatus: "FRESH",
+        positions: {},
+        openCount: 0,
+        totalUnrealized: "0",
+    };
+    const accountingStateProvider = {
+        getAccountSnapshot: jest.fn(async () => snapshot),
+        evaluateOrderMargin: jest.fn(async () => ({ allowed: true, additionalMargin: "0" })),
+        updatePriceObservation: jest.fn(async () => snapshot),
+    };
+    const onExecutionFill = jest.fn(async () => ({ status: "POSTED", journalId: "test-journal" }));
+    const driver = new CoreXPaperDriver({
+        runtimeId: "u1::strat::EURUSD::PAPER",
+        symbol: "EURUSD",
+        initialCash: 10000,
+        fillPolicy: "instant",
+        userId: "test-user",
+        accountId: "cx_pap_test_account",
+        accountingStateProvider,
+        onExecutionFill,
+        ...overrides,
+    });
+    driver._accountingSnapshot = snapshot;
+    driver.config = { ...(driver.config || {}), fillPolicy: overrides.fillPolicy || "instant" };
+    return { driver, accountingStateProvider, onExecutionFill, snapshot };
+}
+
 describe("BacktestDriver", () => {
     test("extends BaseBroker and has capability flags", () => {
         const driver = new BacktestDriver({ runtimeId: "u1::strat::EURUSD::BACKTEST", symbol: "eur/usd", initialCash: 10000 });
@@ -105,14 +140,14 @@ describe("BacktestDriver", () => {
 
 describe("CoreXPaperDriver", () => {
     test("extends BaseBroker with correct capability flags", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD", initialCash: 10000 });
+        const { driver } = makePaperDriver();
         expect(driver.supports_trading).toBe(true);
         expect(driver.supports_streaming_data).toBe(true);
         expect(driver.mode).toBe("PAPER");
     });
 
     test("submit fills market order successfully", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD", initialCash: 10000 });
+        const { driver } = makePaperDriver();
         driver._ready = true;
         driver._lastPrice = 1.1000;
         const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY", StopLoss: 1.0900, TakeProfit: 1.1100 });
@@ -122,7 +157,7 @@ describe("CoreXPaperDriver", () => {
     });
 
     test("submit with next_bar fillPolicy returns PENDING", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD", initialCash: 10000, brokerConfig: { fillPolicy: "next_bar" } });
+        const { driver } = makePaperDriver({ fillPolicy: "next_bar" });
         driver._ready = true;
         driver._lastPrice = 1.1000;
         const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY" });
@@ -130,43 +165,45 @@ describe("CoreXPaperDriver", () => {
     });
 
     test("submit returns REJECTED when no market data", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD", initialCash: 10000 });
+        const { driver } = makePaperDriver();
         driver._ready = true;
         const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY" });
         expect(result.status).toBe("REJECTED");
     });
 
     test("modify throws UnsupportedOperationError", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
+        const { driver } = makePaperDriver({ runtimeId: "r1" });
         await expect(driver.modify("order1", {})).rejects.toBeInstanceOf(require("../src/base/UnsupportedOperationError"));
     });
 
     test("cancel throws UnsupportedOperationError when no pending orders", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
+        const { driver } = makePaperDriver({ runtimeId: "r1" });
         driver._ready = true;
         await expect(driver.cancel("order1")).rejects.toThrow(/only cancel pending orders/);
     });
 
     test("getPosition returns null when no position", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
+        const { driver } = makePaperDriver({ runtimeId: "r1" });
         expect(driver.getPosition("EURUSD")).toBeNull();
     });
 
-    test("resetState resets balance and clears positions", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
-        driver.resetState();
-        expect(driver.balance).toBe(10000);
-        expect(driver.positions.size).toBe(0);
+    test("account state is read from the central accounting provider, not a private ledger", () => {
+        const { driver } = makePaperDriver({ runtimeId: "r1" });
+        expect(driver.getAccount()).toMatchObject({ balance: "10000", equity: "10000", currency: "USD" });
+        expect(driver.getEquity()).toBe("10000");
+        expect(driver.balance).toBeUndefined();
+        expect(driver.getPositionSnapshot("EURUSD").openCount).toBe(0);
     });
 
-    test("resetAccount resets to new balance", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
-        driver.resetAccount(50000);
-        expect(driver.balance).toBe(50000);
+    test("session reset does not reset the accounting-owned balance", () => {
+        const { driver } = makePaperDriver({ runtimeId: "r1" });
+        driver.resetState();
+        expect(driver.getAccount().balance).toBe("10000");
+        expect(driver.resetAccount()).toBe(false);
     });
 
     test("dataSource is stored for paper mode flexibility", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000, dataSource: "twelvedata_stream" });
+        const { driver } = makePaperDriver({ runtimeId: "r1", dataSource: "twelvedata_stream" });
         expect(driver.dataSource).toBe("twelvedata_stream");
     });
 });

@@ -36,7 +36,37 @@ describe("RuntimeBrokerFactory", () => {
         });
         expect(broker).toBeInstanceOf(CoreXPaperDriver);
         expect(broker.mode).toBe("PAPER");
-        expect(broker.initialCash).toBe(PAPER_BROKER_DEFAULTS.INITIAL_CASH);
+        expect(broker.initialCash).toBe(String(PAPER_BROKER_DEFAULTS.INITIAL_CASH));
+    });
+
+    test("preserves PAPER funded capital as an exact decimal string", () => {
+        const broker = factory.createBroker(MODES.PAPER, {
+            runtimeId: "u1::decimal::EURUSD::PAPER",
+            symbol: "EURUSD",
+            userId: "u1",
+            initialCash: "100000000000.12345678",
+        });
+        expect(broker.initialCash).toBe("100000000000.12345678");
+    });
+
+    test("injects the authoritative accounting provider and fill handler into PAPER", () => {
+        const accountingStateProvider = {
+            ensurePaperAccount: jest.fn(),
+            getAccountSnapshot: jest.fn(),
+            evaluateOrderMargin: jest.fn(),
+            updatePriceObservation: jest.fn(),
+        };
+        const onExecutionFill = jest.fn();
+        const broker = factory.createBroker(MODES.PAPER, {
+            runtimeId: "u1::accounting-wiring::EURUSD::PAPER",
+            symbol: "EURUSD",
+            userId: "u1",
+            accountId: "cx_pap_wiring_test",
+            accountingStateProvider,
+            onExecutionFill,
+        });
+        expect(broker.accountingStateProvider).toBe(accountingStateProvider);
+        expect(broker.onExecutionFill).toBe(onExecutionFill);
     });
 
     test("creates MetaApiDriver for LIVE mode with metaapi connector", () => {

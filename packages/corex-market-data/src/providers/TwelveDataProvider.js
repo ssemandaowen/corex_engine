@@ -3,20 +3,19 @@
 /**
  * TwelveDataProvider.js
  *
- * Adapter that wraps the package-internal legacy TwelveData singleton
- * (`src/legacy/twelvedata.js`) behind the DataProviderContract. Moves from
- * engine/core/data/providers/ to packages/corex-market-data/src/providers/.
+ * Adapter that wraps a TwelveDataBroker transport instance behind the
+ * DataProviderContract. The legacy factory may use the shared default broker;
+ * account-scoped runtime providers receive isolated broker instances.
  *
  * DESIGN NOTES
  * ────────────
  * - Thin adapter: delegates transport/reconnection/fallback logic to the
- *   singleton. Does NOT reimplement those.
+ *   selected broker instance. Does NOT reimplement those.
  * - Symbol normalization at provider boundary (spec #4 / decision #3):
  *   every symbol passed to subscribe/fetchHistory is canonicalized via
  *   SymbolNormalizer before reaching the upstream. Tick emission is
- *   normalized by wrapping the singleton's _normalize and
- *   fetchLatestPrice tick constructors, so emitted EVENTS.MARKET.TICK
- *   always carries a canonical symbol.
+ *   normalized by wrapping that instance's _normalize and fetchLatestPrice
+ *   tick constructors, so emitted EVENTS.MARKET.TICK always carries a canonical symbol.
  * - Behavior-preserving: adapter output is identical to calling
  *   twelvedata.js directly, except symbols are canonicalized first.
  */
@@ -43,6 +42,9 @@ class TwelveDataProvider extends DataProviderContract {
         this._broker = opts.broker || twelvedata;
         this._apiKey = opts.apiKey != null ? String(opts.apiKey)
             : (process.env.TWELVE_DATA_KEY || process.env.TWELVE_DATA_API_KEY || null);
+        this._sourceId = opts.sourceId == null ? null : String(opts.sourceId);
+        this._websocketEnabled = opts.websocketEnabled == null ? null : Boolean(opts.websocketEnabled);
+        this._restFallbackEnabled = opts.restFallbackEnabled == null ? null : Boolean(opts.restFallbackEnabled);
         this._lastHeartbeat = null;
 
         this._wrapTickNormalization();
@@ -66,6 +68,7 @@ class TwelveDataProvider extends DataProviderContract {
                     const { symbol } = SymbolNormalizer.normalize(tick.symbol);
                     tick.symbol = symbol;
                 }
+                if (tick && this._sourceId) tick.sourceId = this._sourceId;
                 return tick;
             };
         }
@@ -78,6 +81,7 @@ class TwelveDataProvider extends DataProviderContract {
                     const { symbol: normalized } = SymbolNormalizer.normalize(tick.symbol);
                     tick.symbol = normalized;
                 }
+                if (tick && this._sourceId) tick.sourceId = this._sourceId;
                 return tick;
             };
         }
@@ -92,8 +96,12 @@ class TwelveDataProvider extends DataProviderContract {
      * applyRuntimeConfig().
      */
     async connect() {
-        if (this._apiKey) {
-            try { this._broker.applyRuntimeConfig({ apiKey: this._apiKey }); } catch { /* no-op */ }
+        const runtimeConfig = {};
+        if (this._apiKey) runtimeConfig.apiKey = this._apiKey;
+        if (this._websocketEnabled != null) runtimeConfig.websocketEnabled = this._websocketEnabled;
+        if (this._restFallbackEnabled != null) runtimeConfig.restFallbackEnabled = this._restFallbackEnabled;
+        if (Object.keys(runtimeConfig).length) {
+            try { this._broker.applyRuntimeConfig(runtimeConfig); } catch { /* no-op */ }
         }
         return this._broker.connect();
     }

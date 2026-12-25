@@ -62,6 +62,14 @@ class RuntimeService {
                 mode: runtime.mode,
                 symbol: runtime.symbol,
                 userId,
+                accountId: runtime.accountId,
+                dataConnectionId: runtime.dataConnectionId,
+                dataConnectionSettingsVersion: runtime.dataConnectionSnapshot?.settingsVersion ?? null,
+                executionConnectionId: runtime.executionConnectionId,
+                executionSettingsVersion: runtime.executionSettingsVersion,
+                riskSettingsSnapshot: runtime.riskSettingsSnapshot,
+                initialCash: runtime.riskInitialAllocation == null ? undefined : String(runtime.riskInitialAllocation),
+                isRecovery: true,
                 params: runtime.params,
             });
             if (result?.ok) restarted.push(result.runtimeId);

@@ -22,13 +22,43 @@ jest.mock("@data", () => ({
         setDeps: jest.fn(),
         getMetrics: jest.fn(() => ({ symbols: [], totalTicks: 0, lastTickAt: 0, startedAt: null }))
     },
-    DataProviderFactory: { fetchHistorical: jest.fn(async () => []) },
+    DataProviderFactory: {
+        fetchHistorical: jest.fn(async ({ outputsize = 5 } = {}) => Array.from({ length: outputsize }, (_, index) => ({
+            time: 1700000000000 + index * 60000,
+            open: 1.1, high: 1.11, low: 1.09, close: 1.1, volume: 1,
+        }))),
+    },
+    providerPluginRegistry: {
+        getDescriptor: () => ({ capabilities: { realtime: { supported: true } } }),
+        create: jest.fn(async () => ({
+            fetchHistory: async ({ outputsize = 5 } = {}) => Array.from({ length: outputsize }, (_, index) => ({
+                time: 1700000000000 + index * 60000,
+                open: 1.1, high: 1.11, low: 1.09, close: 1.1, volume: 1,
+            })),
+        })),
+    },
     legacyMarketData: { cleanup: jest.fn() }
 }));
+
+jest.mock("../engine/services/connectionRuntimeResolver", () => class TestConnectionRuntimeResolver {
+    async resolve({ accountId, connectionId, purpose }) {
+        return {
+            snapshot: { accountId, connectionId, connectorType: "twelvedata", settingsVersion: 1, config: {}, purpose },
+            credentials: { apiKey: "test-only" },
+        };
+    }
+});
 
 jest.mock("@core/services/postgres", () => ({
     hasDbConfig: () => false,
     query: jest.fn(async () => ({ rows: [], rowCount: 0 }))
+}));
+
+jest.mock("../engine/services/accountingExecutionService", () => ({
+    getAccountSnapshot: jest.fn(async () => ({ balance: "10000", fundedCapital: "10000" })),
+    handleFill: jest.fn(async () => ({ status: "POSTED" })),
+    evaluateOrderMargin: jest.fn(async () => ({ allowed: true, additionalMargin: "0" })),
+    updatePriceObservation: jest.fn(async () => ({ balance: "10000", fundedCapital: "10000" })),
 }));
 
 jest.mock("@utils/storageManager", () => ({
@@ -140,6 +170,8 @@ function makeProfile({ strategyName, userId, symbol, mode }) {
         strategyName: `${userId}::${strategyName}`,
         userId,
         accountId: userId,
+        dataConnectionId: "test-data-connection",
+        dataConnectionSettingsVersion: 1,
         symbol,
         mode,
         params: {},
@@ -568,8 +600,12 @@ describe("T10 re-enable after DISABLED", () => {
 
         const result = await strategyLoader.startStrategy("u1::StratA", {
             userId: "u1",
+            accountId: "u1",
+            dataConnectionId: "test-data-connection",
+            dataConnectionSettingsVersion: 1,
             mode: "PAPER",
-            symbol: "EURUSD"
+            symbol: "EURUSD",
+            initialCash: "100000",
         });
         expect(result.ok).toBe(true);
         expect(result.runtimeId).toBe(runtimeId);
