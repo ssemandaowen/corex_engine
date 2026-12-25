@@ -3,18 +3,19 @@
 Last updated: 2026-12-25
 Purpose: durable handoff for another ChatGPT session, agent, or developer. Repository plans and task files are authoritative; this is a navigation summary, not a replacement.
 
-## Current handoff — BT-2 domain implementation (2026-12-25)
+## Current handoff — BT-2 complete; BT-4 next (2026-12-25)
 
 - PAPER-01 is DONE. PR #95 merged as `a5c57e16b3c0c2c2afce6320a55bcb24c4244e6f`.
-- BT-0c and BT-0R are DONE. BT-1 is DONE: PR #96 merged as `4753b00474141d1bc9815260d3129573be6ce25f`; GitHub clean-install/full Jest workflow passed; package-config and root-config Jest each passed 4 suites / 31 tests.
-- Active BT-2 worktree: `C:\Users\SBUM\Desktop\corex-bt2-20261225`; branch: `bt2/domain-implementation-20261225`; base: `4753b00474141d1bc9815260d3129573be6ce25f` from `origin/main` after BT-1 merge. Task: `plans/tasks/BT-2-corex-backtest-domain.md`.
-- BT-2 implements the concrete `SimulationRunner`, a pure in-memory `ArrayBarSource`, and analytics behind the BT-1 contracts. No engine consumer, persistence, CSV, database, worker, frontend or cutover changes are allowed; BT-3 owns adapters/cutover.
-- The legacy simulation order is: execution mark update → intra-bar protections → strategy decision → signal execution → deferred same-bar flip. Preserve per-signal SL/TP, global SL/TP percentages, trailing-stop priority, 100 ms / 5-strike strategy quota, and 500-bar yield batch defaults.
-- BT-0c is the deterministic synthetic EURUSD 1m 120-bar fixture: 6 long trades, net profit 3 on capital 10,000, equity 10,000 → 10,003, stable output hash `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`. The only approved stable difference is profitFactor 0 → null per BT-0R; all other stable fields, trades and equity points must match.
-- BT-0R profit-factor contract: gross profit / gross loss when gross loss > 0; no losses or no trades = null; losses with no profit = 0; JSON values finite or null. Do not use the legacy `profitFactor ?? 0` behavior.
-- BT-2 implementation commit `359b4ecc3ef86d54681f33aa8bddba70e946e8cf` is pushed on `bt2/domain-implementation-20261225`; PR #97 is open: https://github.com/ssemandaowen/corex_engine/pull/97. Package-config and root-config Jest each passed 9 suites / 60 tests; BT-0c stable projection matched twice except approved profitFactor 0 → null. Twelve `node --check` checks and `git diff --check` passed. GitHub checks have not appeared yet.
-- Original checkout `C:\Users\SBUM\Desktop\corex` remains dirty and untouched. PAPER-01 and BT-1 worktrees remain separate. Do not merge or overwrite any existing worktree.
-- Exact next action: refresh PR #97 GitHub checks, complete the delegated one-pass review, and merge only after required checks pass. Do not edit `engine/backtestManager.js` or `BacktestDriver`; BT-3 owns engine cutover. Do not enable LIVE.
+- BT-0c and BT-0R are DONE. BT-1 is DONE: PR #96 merged as `4753b00474141d1bc9815260d3129573be6ce25f`.
+- BT-2 is DONE: PR #97 squash-merged as `79ac9ed2636df84bbd8f6aeafdb81c6271b74781`. Implementation commit: `359b4ecc3ef86d54681f33aa8bddba70e946e8cf`.
+- BT-2 implemented `BarSource`, in-memory `ArrayBarSource`, deterministic `SimulationRunner` and pure analytics behind the BT-1 contracts. No engine consumer, persistence, CSV, database, worker, frontend or cutover changes were included; BT-3 owns adapters/cutover.
+- BT-2 verification: package-config and root-config Jest each passed 9 suites / 60 tests; GitHub clean-install/full Jest passed **112 suites / 1,153 tests**. BT-0c stable projection matched twice except approved profitFactor 0 → null. Twelve `node --check` checks and `git diff --check` passed.
+- The legacy simulation order is: execution mark update → intra-bar protections → strategy decision → signal execution → deferred same-bar flip. Per-signal SL/TP, global SL/TP percentages, trailing-stop priority, 100 ms / 5-strike quota and 500-bar yield defaults are preserved.
+- BT-0R profit-factor contract: gross profit / gross loss when gross loss > 0; no losses or no trades = null; losses with no profit = 0; JSON values finite or null. Do not use legacy `profitFactor ?? 0`.
+- BT-3 is BLOCKED until STAGE-4 dataset resource contract status is confirmed by Owen and Owen explicitly approves the dataset/cutover scope. Do not begin engine cutover before that gate.
+- BT-4 is the next unblocked staged workstream: its dependencies BT-0R and BT-2 are satisfied. Scope is limited to correctness/reliability findings still confirmed against the current merged implementation baseline; create its task file when the workstream starts.
+- Original checkout `C:\Users\SBUM\Desktop\corex` remains dirty and untouched. PAPER-01, BT-1 and BT-2 worktrees remain separate. Do not merge or overwrite any existing worktree.
+- Exact next action: start BT-4 in its own worktree, re-check candidate findings against current main once, implement only confirmed in-scope fixes and add focused regression tests. Do not enable LIVE.
 
 ---
 
