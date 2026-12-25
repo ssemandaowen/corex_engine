@@ -3,9 +3,13 @@
 const api = require("corex-backtest");
 
 describe("corex-backtest public API", () => {
-    test("exports the explicit BT-1 contract surface", () => {
+    test("exports the explicit contract and domain surface", () => {
         for (const name of [
             "BacktestRunner",
+            "SimulationRunner",
+            "BarSource",
+            "ArrayBarSource",
+            "buildBacktestAnalytics",
             "BacktestContractError",
             "validateBacktestRunRequest",
             "validateBacktestPorts",
@@ -21,7 +25,6 @@ describe("corex-backtest public API", () => {
     });
 
     test("does not expose implementation internals or infrastructure adapters", () => {
-        expect(api.SimulationRunner).toBeUndefined();
         expect(api.BacktestManager).toBeUndefined();
         expect(api.PostgresBacktestRepository).toBeUndefined();
         expect(api.BacktestDriver).toBeUndefined();

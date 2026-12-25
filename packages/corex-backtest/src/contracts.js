@@ -39,8 +39,8 @@ const { BacktestContractError } = require("./errors");
  * @property {(symbol: string) => (Object|null)} [consumeDeferredSignal]
  *
  * @typedef {Object} ExecutionPort
- * @property {(bar: Bar) => void} onBar
- * @property {(signal: Object, bar: Bar) => (Object|null)} execute
+ * @property {(bar: Bar) => (void|Promise<void>)} onBar
+ * @property {(signal: Object, bar: Bar) => (Object|null|Promise<Object|null>)} execute
  * @property {() => Object} getPerformanceMetrics
  * @property {() => Object} getAccount
  * @property {() => (void|Promise<void>)} destroy

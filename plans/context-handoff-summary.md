@@ -3,12 +3,27 @@
 Last updated: 2026-12-25
 Purpose: durable handoff for another ChatGPT session, agent, or developer. Repository plans and task files are authoritative; this is a navigation summary, not a replacement.
 
-## Current handoff — BT-1 package contracts (2026-12-25)
+## Current handoff — BT-2 domain implementation (2026-12-25)
+
+- PAPER-01 is DONE. PR #95 merged as `a5c57e16b3c0c2c2afce6320a55bcb24c4244e6f`.
+- BT-0c and BT-0R are DONE. BT-1 is DONE: PR #96 merged as `4753b00474141d1bc9815260d3129573be6ce25f`; GitHub clean-install/full Jest workflow passed; package-config and root-config Jest each passed 4 suites / 31 tests.
+- Active BT-2 worktree: `C:\Users\SBUM\Desktop\corex-bt2-20261225`; branch: `bt2/domain-implementation-20261225`; base: `4753b00474141d1bc9815260d3129573be6ce25f` from `origin/main` after BT-1 merge. Task: `plans/tasks/BT-2-corex-backtest-domain.md`.
+- BT-2 implements the concrete `SimulationRunner`, a pure in-memory `ArrayBarSource`, and analytics behind the BT-1 contracts. No engine consumer, persistence, CSV, database, worker, frontend or cutover changes are allowed; BT-3 owns adapters/cutover.
+- The legacy simulation order is: execution mark update → intra-bar protections → strategy decision → signal execution → deferred same-bar flip. Preserve per-signal SL/TP, global SL/TP percentages, trailing-stop priority, 100 ms / 5-strike strategy quota, and 500-bar yield batch defaults.
+- BT-0c is the deterministic synthetic EURUSD 1m 120-bar fixture: 6 long trades, net profit 3 on capital 10,000, equity 10,000 → 10,003, stable output hash `cdbecb45dd74a5b51d6790d297146aa82b344f0e731a48dd10765b915e4831f9`. The only approved stable difference is profitFactor 0 → null per BT-0R; all other stable fields, trades and equity points must match.
+- BT-0R profit-factor contract: gross profit / gross loss when gross loss > 0; no losses or no trades = null; losses with no profit = 0; JSON values finite or null. Do not use the legacy `profitFactor ?? 0` behavior.
+- BT-2 implementation commit `359b4ecc3ef86d54681f33aa8bddba70e946e8cf` is pushed on `bt2/domain-implementation-20261225`; PR #97 is open: https://github.com/ssemandaowen/corex_engine/pull/97. Package-config and root-config Jest each passed 9 suites / 60 tests; BT-0c stable projection matched twice except approved profitFactor 0 → null. Twelve `node --check` checks and `git diff --check` passed. GitHub checks have not appeared yet.
+- Original checkout `C:\Users\SBUM\Desktop\corex` remains dirty and untouched. PAPER-01 and BT-1 worktrees remain separate. Do not merge or overwrite any existing worktree.
+- Exact next action: refresh PR #97 GitHub checks, complete the delegated one-pass review, and merge only after required checks pass. Do not edit `engine/backtestManager.js` or `BacktestDriver`; BT-3 owns engine cutover. Do not enable LIVE.
+
+---
+
+## Completed handoff — BT-1 package contracts (2026-12-25)
 
 - PAPER-01 is DONE. PR #95 was squash-merged on 2026-12-25 as `a5c57e16b3c0c2c2afce6320a55bcb24c4244e6f`. Final isolated-worktree Jest: 102 suites / 1,092 tests passed with only the unrelated Vite-dependent multipart test excluded; final connection-revocation/reservation regressions: 2 suites / 16 tests. GitHub clean-install/Jest and deterministic golden-run checks passed. LIVE remains disabled; the Google AI Studio UI handoff remains separate.
 - BT-0c and BT-0R are DONE. BT-0c PR #85 merged as `c053a8f2f795ba9539863ccc3467bb222d52b947`; BT-0R PR #94 merged as `d796c191961dd7771ddbec0c50820df499799ba4`. The profit-factor contract is fixed in `plans/tasks/BT-0R-evidence-review.md`; do not reopen it in BT-1/BT-2.
 - Active BT-1 worktree: `C:\Users\SBUM\Desktop\corex-bt1-20261225`; branch: `bt1/package-contracts-20261225`; base: `a5c57e16b3c0c2c2afce6320a55bcb24c4244e6f` from `origin/main` after PAPER-01 merge. Task: `plans/tasks/BT-1-corex-backtest-contracts.md`.
-- BT-1 PR #96 is open: https://github.com/ssemandaowen/corex_engine/pull/96 (head `dd5c3248f642e35a04c21e3d95c35f410b6302f8`). It is limited to the new `packages/corex-backtest` public contract and package skeleton: request/bar/report/progress contracts; injected BarSource, ExecutionFactory, Clock and optional ProgressSink; StrategyPort and ExecutionPort; typed validators/errors; CommonJS package entry point; root alias/Jest mapping; package-level tests. No simulation loop, analytics, engine consumer or cutover is being added in BT-1.
+- BT-1 PR #96 is merged as `4753b00474141d1bc9815260d3129573be6ce25f`. It delivered the new `packages/corex-backtest` public contract and package skeleton: request/bar/report/progress contracts; injected BarSource, ExecutionFactory, Clock and optional ProgressSink; StrategyPort and ExecutionPort; typed validators/errors; CommonJS package entry point; root alias/Jest mapping; package-level tests. No simulation loop, analytics, engine consumer or cutover is being added in BT-1.
 - Final BT-1 package-config and root-config Jest runs each passed 4 suites / 31 tests after the JSDoc and dependency-boundary refinements. All package JS files passed `node --check`; `git diff --check`, package manifest parsing and root alias checks passed. No dependencies were installed; Jest is reused read-only from the separate `corex` checkout.
 - The original checkout `C:\Users\SBUM\Desktop\corex` remains dirty and untouched. The PAPER-01 worktree `C:\Users\SBUM\Desktop\corex-paper01-20261224` remains separate. Do not merge or overwrite either worktree.
 - BT-2 remains dependent on BT-1 and will implement the concrete SimulationRunner and analytics only after BT-1 is merged. BT-3 owns engine adapters/cutover and still requires STAGE-4 dataset contract and parity/rollback evidence.
