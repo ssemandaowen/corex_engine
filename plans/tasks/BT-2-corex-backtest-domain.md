@@ -1,12 +1,12 @@
 # BT-2 — corex-backtest domain implementation
 
-- **Status:** IN_PROGRESS — PR #97 open; GitHub checks pending
+- **Status:** DONE — merged PR #97 as `79ac9ed2636df84bbd8f6aeafdb81c6271b74781`
 - **Owner:** ChatGPT (delegated review/approval/merge authority recorded in `plans/ROADMAP.md` on 2026-12-24)
 - **Branch:** `bt2/domain-implementation-20261225`
 - **Worktree:** `C:\Users\SBUM\Desktop\corex-bt2-20261225`
 - **Base:** `origin/main` at `4753b00474141d1bc9815260d3129573be6ce25f` (BT-1 merge)
 - **Dependencies:** BT-0c DONE; BT-0R DONE; BT-1 DONE (PR #96)
-- **Next dependency:** BT-3 engine adapters/cutover, after STAGE-4 dataset contract and parity/rollback evidence
+- **Next unblocked workstream:** BT-4 correctness/reliability fixes (BT-0R and BT-2 dependencies satisfied). BT-3 remains blocked by STAGE-4 and Owen approval.
 
 ## Objective
 
@@ -76,12 +76,13 @@ The engine remains responsible for resolving/compiling strategies, supplying dat
 - [x] BT-0c golden run is reproduced twice deterministically. Only the approved PF difference (0 → null) is allowed.
 - [x] Package source remains free of engine, broker, market-data, database, filesystem, worker, Express, provider and frontend imports.
 - [x] Package-config and root-config Jest tests pass; all changed JavaScript passes `node --check`; `git diff --check` passes.
-- [x] Roadmap/task/handoff are updated in the BT-2 PR before merge.
+- [x] BT-2 scope and verification evidence were included in the implementation PR; roadmap/task/handoff were closed to DONE immediately after merge.
 
 ## Verification results — 2026-12-25
 
 - Package-config Jest: `node ../corex/node_modules/jest/bin/jest.js --runInBand --config packages/corex-backtest/package.json --modulePaths=../corex/node_modules` — **9 suites / 60 tests passed**.
 - Root-config Jest selection for all nine `packages/corex-backtest/test` suites — **9 suites / 60 tests passed**.
+- GitHub clean-install/full Jest workflow on PR #97 — **112 suites / 1,153 tests passed**; PR #97 squash-merged as `79ac9ed2636df84bbd8f6aeafdb81c6271b74781`.
 - The BT-0c synthetic EURUSD 1m fixture ran twice through independent ArrayBarSource/SimulationRunner instances. Stable projected metadata, performance fields, six trade rows and seven equity points matched the golden fixture exactly; the only financial difference is the approved `profitFactor: 0 → null`. The engine-owned `meta.csvUrl` is intentionally excluded because BT-2 cannot own report persistence or API URLs.
 - Focused coverage includes stable ordering, points/date range selection, no source mutation, per-signal/global SL/TP, trailing stop, side reversal, deferred signal, bar quota, progress, cancellation between bars and after a 500-bar yield, lifecycle hooks and cleanup failure precedence.
 - `node --check` passed for all 12 changed package source/test JavaScript files.
@@ -92,7 +93,7 @@ The engine remains responsible for resolving/compiling strategies, supplying dat
 
 ### Handoff — 2026-12-25
 Owner / agent: ChatGPT
-Status: IN_PROGRESS — PR #97 open; GitHub checks pending.
+Status: DONE — PR #97 squash-merged as `79ac9ed2636df84bbd8f6aeafdb81c6271b74781`.
 Branch: `bt2/domain-implementation-20261225`
 Worktree: `C:\\Users\\SBUM\\Desktop\\corex-bt2-20261225`
 Base: `4753b00474141d1bc9815260d3129573be6ce25f` (BT-1 merge)
@@ -101,8 +102,8 @@ PR: [#97 — feat(backtest): implement pure simulation and analytics](https://gi
 Files changed: `packages/corex-backtest/src/{BarSource,ArrayBarSource,SimulationRunner,analytics}.js`; package root exports/README/contracts; six package test files; this task, roadmap, and handoff.
 Completed: ArrayBarSource, deterministic SimulationRunner, pure analytics and BT-0R profit-factor behavior implemented. BT-0c stable projection and repeat-run parity pass. Legacy engine files remain untouched.
 Commands and test results: package Jest 9 suites / 60 tests passed; root Jest selection 9 suites / 60 tests passed; 12 `node --check` checks passed; `git diff --check` passed.
-Unverified items / limitations: GitHub CI checks have not appeared yet. No engine adapter integration, report persistence, CSV URL, real provider data or end-to-end engine run; BT-3 owns those.
+Unverified items / limitations: no engine adapter integration, report persistence, CSV URL, real provider data or end-to-end engine run; BT-3 owns those and remains gated by STAGE-4 and Owen approval.
 Decisions needed: none within the approved BT-2 scope.
 Blockers: none.
-Exact next action: refresh PR #97 GitHub checks, complete the delegated one-pass review, and merge only after required checks pass.
-May another agent continue? YES — use this task file and the recorded BT-2 worktree/branch.
+Exact next action: start BT-4 in a separate task/worktree; re-verify only findings still confirmed against the merged implementation baseline. Skip BT-3 until STAGE-4 is confirmed and Owen approves the dataset contract/cutover.
+May another agent continue? YES — BT-2 is complete; follow `plans/ROADMAP.md` and start BT-4 in a separate worktree. BT-3 remains blocked by STAGE-4 confirmation and Owen approval.
