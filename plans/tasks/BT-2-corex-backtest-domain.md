@@ -1,6 +1,6 @@
 # BT-2 — corex-backtest domain implementation
 
-- **Status:** IN_PROGRESS
+- **Status:** IN_PROGRESS — PR #97 open; GitHub checks pending
 - **Owner:** ChatGPT (delegated review/approval/merge authority recorded in `plans/ROADMAP.md` on 2026-12-24)
 - **Branch:** `bt2/domain-implementation-20261225`
 - **Worktree:** `C:\Users\SBUM\Desktop\corex-bt2-20261225`
@@ -92,15 +92,17 @@ The engine remains responsible for resolving/compiling strategies, supplying dat
 
 ### Handoff — 2026-12-25
 Owner / agent: ChatGPT
-Status: IN_PROGRESS — implementation and focused verification complete; final review/PR/merge outstanding.
+Status: IN_PROGRESS — PR #97 open; GitHub checks pending.
 Branch: `bt2/domain-implementation-20261225`
 Worktree: `C:\\Users\\SBUM\\Desktop\\corex-bt2-20261225`
 Base: `4753b00474141d1bc9815260d3129573be6ce25f` (BT-1 merge)
+Implementation commit: `359b4ecc3ef86d54681f33aa8bddba70e946e8cf`
+PR: [#97 — feat(backtest): implement pure simulation and analytics](https://github.com/ssemandaowen/corex_engine/pull/97)
 Files changed: `packages/corex-backtest/src/{BarSource,ArrayBarSource,SimulationRunner,analytics}.js`; package root exports/README/contracts; six package test files; this task, roadmap, and handoff.
 Completed: ArrayBarSource, deterministic SimulationRunner, pure analytics and BT-0R profit-factor behavior implemented. BT-0c stable projection and repeat-run parity pass. Legacy engine files remain untouched.
 Commands and test results: package Jest 9 suites / 60 tests passed; root Jest selection 9 suites / 60 tests passed; 12 `node --check` checks passed; `git diff --check` passed.
-Unverified items / limitations: no engine adapter integration, report persistence, CSV URL, real provider data or end-to-end engine run; BT-3 owns those. One-pass final diff review, commit, push, GitHub CI and PR merge remain.
+Unverified items / limitations: GitHub CI checks have not appeared yet. No engine adapter integration, report persistence, CSV URL, real provider data or end-to-end engine run; BT-3 owns those.
 Decisions needed: none within the approved BT-2 scope.
 Blockers: none.
-Exact next action: perform the final staged-diff review, commit and push this branch, open the BT-2 PR, review once under delegated authority, merge only after required GitHub checks pass.
+Exact next action: refresh PR #97 GitHub checks, complete the delegated one-pass review, and merge only after required checks pass.
 May another agent continue? YES — use this task file and the recorded BT-2 worktree/branch.
