@@ -1,6 +1,6 @@
 # BT-1 — corex-backtest package contracts and skeleton
 
-- **Status:** IN_PROGRESS
+- **Status:** DONE — PR #96 merged as `4753b00474141d1bc9815260d3129573be6ce25f`
 - **Owner:** ChatGPT (delegated review/approval/merge authority recorded in `plans/ROADMAP.md` on 2026-12-24)
 - **Branch:** `bt1/package-contracts-20261225`
 - **Worktree:** `C:\Users\SBUM\Desktop\corex-bt1-20261225`
@@ -88,15 +88,15 @@ The engine supplies the package's collaborators through explicit ports. The engi
 
 ### Handoff — 2026-12-25
 Owner / agent: ChatGPT
-Status: REVIEW
+Status: DONE
 Branch: `bt1/package-contracts-20261225`
-Last verified commit: `dd5c3248f642e35a04c21e3d95c35f410b6302f8` (PR #96 head; docs closeout update pending)
+Last verified commit: `1108710f85fb6dd5c1002b48cd534d0d42a2c0f6` (PR #96 head); squash merge: `4753b00474141d1bc9815260d3129573be6ce25f`
 PR: [#96 — feat(backtest): add pure corex-backtest contracts](https://github.com/ssemandaowen/corex_engine/pull/96)
 Files changed: `package.json`; `packages/corex-backtest/` (package manifest, README, AGENTS, root entry, contracts, abstract runner, four tests); `plans/ROADMAP.md`; `plans/context-handoff-summary.md`; `plans/tasks/BT-1-corex-backtest-contracts.md`.
-Completed: BT-1 public contract and package skeleton implemented. No simulation, analytics or engine consumer added. PAPER-01 and BT-0 prerequisites are merged. PR #96 opened; GitHub clean-install/Jest workflow is queued.
+Completed: BT-1 public contract and package skeleton implemented and merged in PR #96. No simulation, analytics or engine consumer added. PAPER-01 and BT-0 prerequisites are merged. GitHub clean-install/full Jest workflow passed.
 Commands and test results: package-config and root-config Jest runs each passed 4 suites / 31 tests; all package JS files passed `node --check`; manifests parsed; root alias check and `git diff --check` passed.
-Unverified items / limitations: GitHub Actions for PR #96 is pending; no full repository suite was run locally; BT-2 must implement the concrete SimulationRunner behind this contract. No engine integration or real market data was exercised.
+Unverified items / limitations: no full repository suite was run locally, but GitHub clean-install/full Jest passed. BT-2 implements the concrete SimulationRunner behind this contract. No engine integration or real market data was exercised in BT-1.
 Decisions needed: none within the approved task scope.
 Blockers: none.
-Exact next action: refresh PR #96 checks, perform the delegated one-pass review, and merge only after the clean-install/Jest workflow succeeds. Then mark BT-1 DONE and start BT-2 as a separate workstream.
+Exact next action: none for BT-1. BT-2 is now the active workstream in `plans/tasks/BT-2-corex-backtest-domain.md`.
 May another agent continue? YES — use this task file and the recorded BT-1 worktree/branch.
