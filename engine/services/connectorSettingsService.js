@@ -275,7 +275,7 @@ async function deleteConnection(connectionId, accountId) {
         for (const runtime of persistedResult.rows || []) {
             runtimesById.set(String(runtime.runtime_id), runtime);
         }
-        for (const runtime of RuntimeRegistry.all()) {
+        for (const runtime of RuntimeRegistry.registeredEntries()) {
             const dataId = runtime.dataConnectionId || runtime.data_connection_id || runtime.profile?.dataConnectionId;
             const executionId = runtime.executionConnectionId || runtime.execution_connection_id || runtime.profile?.executionConnectionId;
             if (dataId !== connection.connectionId && executionId !== connection.connectionId) continue;

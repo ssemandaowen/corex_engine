@@ -12,10 +12,12 @@ jest.mock("pg", () => ({
     }))
 }));
 const mockReservationsForConnection = jest.fn(() => []);
+const mockRegisteredEntries = jest.fn(() => []);
 const mockClaimConnectionDeletion = jest.fn(() => "deletion-token");
 const mockReleaseConnectionDeletion = jest.fn(() => true);
 jest.mock("../core/runtime/RuntimeRegistry", () => ({
     all: jest.fn(() => []),
+    registeredEntries: (...args) => mockRegisteredEntries(...args),
     reservationsForConnection: (...args) => mockReservationsForConnection(...args),
     claimConnectionDeletion: (...args) => mockClaimConnectionDeletion(...args),
     releaseConnectionDeletion: (...args) => mockReleaseConnectionDeletion(...args),
@@ -132,6 +134,7 @@ describe("connectorSettingsService (accountId-based)", () => {
     beforeEach(() => {
         mockQuery.mockReset();
         mockReservationsForConnection.mockReset().mockReturnValue([]);
+        mockRegisteredEntries.mockReset().mockReturnValue([]);
         mockClaimConnectionDeletion.mockReset().mockReturnValue("deletion-token");
         mockReleaseConnectionDeletion.mockReset().mockReturnValue(true);
     });
@@ -275,6 +278,23 @@ describe("connectorSettingsService (accountId-based)", () => {
 
         await expect(connectorSettingsService.deleteConnection("conn-1", accId))
             .rejects.toMatchObject({ code: "CONNECTION_HAS_DEPENDENT_RUNTIMES", runtimeIds: ["runtime-starting"] });
+        expect(mockQuery).toHaveBeenCalledTimes(2);
+    });
+
+    test("deleteConnection blocks a registered STOPPING runtime that the live-only list omits", async () => {
+        const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
+        mockQuery
+            .mockResolvedValueOnce({ rows: [{
+                connection_id: "conn-1", account_id: accId, connector_type: "twelvedata",
+            }] })
+            .mockResolvedValueOnce({ rows: [] });
+        mockRegisteredEntries.mockReturnValue([{
+            runtimeId: "runtime-stopping", desiredState: "STOPPED", actualState: "STOPPING",
+            dataConnectionId: "conn-1",
+        }]);
+
+        await expect(connectorSettingsService.deleteConnection("conn-1", accId))
+            .rejects.toMatchObject({ code: "CONNECTION_HAS_DEPENDENT_RUNTIMES", runtimeIds: ["runtime-stopping"] });
         expect(mockQuery).toHaveBeenCalledTimes(2);
     });
 
