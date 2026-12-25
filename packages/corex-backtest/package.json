@@ -1,0 +1,23 @@
+{
+  "name": "corex-backtest",
+  "version": "2026.12.25",
+  "description": "CoreX backtest-domain contracts and simulation runner boundary",
+  "main": "index.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "jest --passWithNoTests --testTimeout=20000"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0"
+  },
+  "jest": {
+    "testMatch": [
+      "**/test/**/*.test.js"
+    ],
+    "moduleNameMapper": {
+      "^corex-backtest$": "<rootDir>/index.js"
+    }
+  }
+}
