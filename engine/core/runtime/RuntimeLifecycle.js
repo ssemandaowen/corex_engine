@@ -122,6 +122,13 @@ class RuntimeLifecycle {
         log.info("Booting runtime", bootContext);
 
         try {
+            if (mode === "PAPER" && (!String(profile.dataConnectionId || "").trim()
+                || !Number.isInteger(Number(profile.dataConnectionSettingsVersion))
+                || Number(profile.dataConnectionSettingsVersion) <= 0)) {
+                const error = new Error("DATA_CONNECTION_REQUIRED");
+                error.code = "DATA_CONNECTION_REQUIRED";
+                throw error;
+            }
             riskSettingsSnapshot = profile.riskSettingsSnapshot
                 ? { ...profile.riskSettingsSnapshot }
                 : await tradingAccountSettingsService.getEffectiveForRuntime(accountId);
@@ -163,8 +170,9 @@ class RuntimeLifecycle {
                 }
             }
 
-            // Resolve the exact account-owned market-data connection when one is
-            // selected. Never fall back to another connection of the same provider.
+            // PAPER requires the exact account-owned market-data connection and
+            // immutable settings version above. Never fall back to another
+            // connection of the same provider.
             if (profile.dataConnectionId) {
                 if (!accountId) throw new Error("DATA_CONNECTION_ACCOUNT_REQUIRED");
                 const resolved = await this.connectionResolver.resolve({

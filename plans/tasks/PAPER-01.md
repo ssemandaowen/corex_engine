@@ -1,6 +1,6 @@
 # PAPER-01 — PAPER leveraged-accounting vertical slice
 
-- **Status:** IMPLEMENTATION VERIFIED — backend scope complete; 101 suites / 1,084 tests pass; PR review/merge in progress. Google AI Studio UI handoff remains separate.
+- **Status:** IMPLEMENTATION VERIFIED — backend scope complete; 101 suites / 1,086 tests pass; PR review/merge in progress. Google AI Studio UI handoff remains separate.
 - **Owner:** ChatGPT (implementation/review/approval delegated by Owen on 2026-12-24)
 - **Started:** 2026-12-24; implementation resumed 2026-12-25
 - **Planning branch:** `paper01/acceptance-plan-20261224` (PR #92 merged)
@@ -84,7 +84,7 @@ Before any test suite runs, inspect its setup/teardown and SQL for broad DELETE/
 - Branch: `paper01/leveraged-accounting-20261224`, based on `6c41cca2066af668ca5a7f52ebc797c761cec16a` (main after PR #94).
 - Real database backup before migration work: `C:\Users\SBUM\Desktop\corex-db-backups\2026-12-25\corex_engine-pre-PAPER01-046-resume-20261225.dump`; `pg_dump -Fc` exit 0; `pg_restore --list` exit 0; 1,865,703 bytes.
 - Migration history restored into this branch: source migrations 032–044 are present; migration 042 is preserved unchanged; the duplicate 045 installation migration was not retained; migration 046 adds runtime connection pins. Migration 046 was applied transactionally only after the verified backup. The broad `db:migrate` legacy-import path was not run.
-- Runtime implementation: PAPER start requires funded accounting capital; recovery preserves the pinned initial allocation; runtime rows persist account/data/execution connection IDs and immutable settings versions plus risk snapshot; restore skips unpinned legacy PAPER rows; persistence failure terminates the just-started runtime rather than leaving an untracked process.
+- Runtime implementation: PAPER start requires funded accounting capital plus an account-owned data connection ID and positive immutable settings version; no provider fallback is allowed. Recovery preserves the pinned initial allocation; runtime rows persist account/data/execution connection IDs and immutable settings versions plus risk snapshot; restore skips rows missing data/risk/allocation pins (and optional execution-settings pins); persistence failure terminates the just-started runtime rather than leaving an untracked process.
 - Accounting implementation: `packages/corex-accounting` owns journal, cash movements, fills, lots, realized/unrealized P&L, margin and snapshots. `CoreXPaperDriver` no longer maintains an independent cash/position ledger; fills and margin decisions are delegated to the accounting adapter. Cash-movement idempotency reuses the original journal event time.
 - Connector implementation: versioned, encrypted settings; public responses mask credentials; Twelve Data uses a dedicated provider instance per runtime and runtime-scoped tick source IDs. Retired per-user WebSocket/REST flags from migration 034 are not reintroduced.
 - Risk implementation: the account's pinned `maxDrawdownPct` is carried into the PAPER broker and blocks new entries at the threshold; the engine's early risk gate uses the same runtime-pinned value.

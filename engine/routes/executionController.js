@@ -639,6 +639,15 @@ router.post("/start/:id", async (req, res) => {
         if (account.type !== "paper") {
             return res.status(400).json({ success: false, error: "ACCOUNT_MODE_MISMATCH", message: "PAPER execution requires a paper account." });
         }
+        const normalizedDataConnectionId = String(dataConnectionId || "").trim();
+        const normalizedDataConnectionVersion = Number(dataConnectionSettingsVersion);
+        if (!normalizedDataConnectionId || !Number.isInteger(normalizedDataConnectionVersion) || normalizedDataConnectionVersion <= 0) {
+            return res.status(400).json({
+                success: false,
+                error: "DATA_CONNECTION_REQUIRED",
+                message: "Select an account-owned market-data connection and its immutable settings version before starting PAPER.",
+            });
+        }
 
         // Funding eligibility is independent of live mark-to-market valuation.
         // A funded account may start while valuation is stale; the broker's
@@ -679,8 +688,8 @@ router.post("/start/:id", async (req, res) => {
             userId,
             timeframe: normalizedTf,
             symbol: requestedSymbol || undefined,
-            dataConnectionId: dataConnectionId || undefined,
-            dataConnectionSettingsVersion: dataConnectionSettingsVersion ?? undefined,
+            dataConnectionId: normalizedDataConnectionId,
+            dataConnectionSettingsVersion: normalizedDataConnectionVersion,
             initialCash: String(fundedCapital),
             params: params || {}
         });
@@ -695,6 +704,7 @@ router.post("/start/:id", async (req, res) => {
                    reason === "AUTHENTICATED_USER_REQUIRED" ||
                    reason === "TRADING_ACCOUNT_NOT_FOUND_OR_NOT_OWNED" ||
                    reason === "DATA_CONNECTION_ACCOUNT_REQUIRED" ||
+                   reason === "DATA_CONNECTION_REQUIRED" ||
                    reason === "DATA_PROVIDER_REALTIME_UNSUPPORTED") ? 400
                 : reason === "RUNTIME_PERSISTENCE_FAILED" ? 503
                 : reason.startsWith("CONNECTION_") ? 400

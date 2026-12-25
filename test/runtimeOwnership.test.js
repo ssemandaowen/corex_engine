@@ -145,6 +145,7 @@ function profile(strategyName, overrides = {}) {
         userId: "u1",
         accountId: "u1",
         dataConnectionId: "test-data-connection",
+        dataConnectionSettingsVersion: 1,
         symbol: "EURUSD",
         mode: "PAPER",
         params: {},

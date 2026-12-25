@@ -108,6 +108,7 @@ const ACTIVE = (runtimeId, strategyName, extra = {}) => ({
     data_connection_mode: "PINNED",
     risk_schema_version: 1,
     risk_settings_version: 0,
+    risk_settings_snapshot: { schemaVersion: 1, settingsVersion: 0, maxDrawdownPct: 10 },
     risk_max_drawdown_pct: "10.00",
     risk_initial_allocation: "100000",
     ...extra
@@ -195,6 +196,21 @@ describe("B10 startup reconciliation", () => {
                 data_connection_id: null,
                 data_connection_settings_version: null,
                 data_connection_mode: "LEGACY",
+            })]
+        });
+
+        await strategyLoader.init({});
+
+        expect(fake.calls.some((call) => call.text.startsWith("SELECT name, script_body"))).toBe(false);
+    });
+
+    test("legacy PAPER rows without a pinned risk snapshot or initial allocation are skipped", async () => {
+        install({
+            strategies: [{ name: "u1::LegacyRisk", script_body: "class X {}" }],
+            runtimes: [ACTIVE("u1::LegacyRisk::EURUSD::PAPER", "u1::LegacyRisk", {
+                risk_settings_snapshot: null,
+                risk_settings_version: 0,
+                risk_initial_allocation: null,
             })]
         });
 

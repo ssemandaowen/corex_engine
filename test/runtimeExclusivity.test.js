@@ -63,6 +63,26 @@ describe("Symbol-Level Runtime Exclusivity", () => {
         runtimeRegistry.clear();
     });
 
+    test("PAPER runtime requires an account-owned data connection and immutable settings version", async () => {
+        const lifecycle = new RuntimeLifecycle();
+        const runtimeId = "acc1::NoData::EURUSD::PAPER";
+        const profile = {
+            userId: "acc1",
+            accountId: "acc1",
+            symbol: "EURUSD",
+            mode: "PAPER",
+            strategyName: "NoData",
+            riskSettingsSnapshot: { schemaVersion: 1, settingsVersion: 0, maxDrawdownPct: 10 },
+        };
+
+        await expect(lifecycle.boot({
+            runtimeId,
+            strategyInstance: new StratA(),
+            profile,
+        })).rejects.toMatchObject({ code: "DATA_CONNECTION_REQUIRED" });
+        expect(runtimeRegistry.has(runtimeId)).toBe(false);
+    });
+
     test("Scenario 1: Two different strategies, same symbol, same account/mode -> second rejected", async () => {
         const lifecycle = new RuntimeLifecycle();
         const strat1 = new StratA();
@@ -72,6 +92,7 @@ describe("Symbol-Level Runtime Exclusivity", () => {
             userId: "acc1",
             accountId: "acc1",
             dataConnectionId: "conn-acc1",
+            dataConnectionSettingsVersion: 1,
             symbol: "EURUSD",
             mode: "PAPER",
             strategyName: "StratA"
@@ -101,6 +122,7 @@ describe("Symbol-Level Runtime Exclusivity", () => {
             userId: "acc1",
             accountId: "acc1",
             dataConnectionId: "conn-acc1",
+            dataConnectionSettingsVersion: 1,
             symbol: "EURUSD",
             mode: "PAPER",
             strategyName: "StratA"
@@ -131,6 +153,7 @@ describe("Symbol-Level Runtime Exclusivity", () => {
                 userId: "acc1",
                 accountId: "acc1",
             dataConnectionId: "conn-acc1",
+            dataConnectionSettingsVersion: 1,
                 symbol: "EURUSD",
                 mode: "PAPER",
                 strategyName: "StratA"
@@ -144,6 +167,7 @@ describe("Symbol-Level Runtime Exclusivity", () => {
                 userId: "acc2",
                 accountId: "acc2",
                 dataConnectionId: "conn-acc2",
+                dataConnectionSettingsVersion: 1,
                 symbol: "EURUSD",
                 mode: "PAPER",
                 strategyName: "StratA"
@@ -165,6 +189,7 @@ describe("Symbol-Level Runtime Exclusivity", () => {
                 userId: "acc1",
                 accountId: "acc1",
             dataConnectionId: "conn-acc1",
+            dataConnectionSettingsVersion: 1,
                 symbol: "EURUSD",
                 mode: "PAPER",
                 strategyName: "StratA"
@@ -238,6 +263,8 @@ describe("Symbol-Level Runtime Exclusivity", () => {
             profile: {
                 userId: "unfunded",
                 accountId: "unfunded",
+                dataConnectionId: "conn-unfunded",
+                dataConnectionSettingsVersion: 1,
                 symbol: "EURUSD",
                 mode: "PAPER",
                 strategyName: "StratA",

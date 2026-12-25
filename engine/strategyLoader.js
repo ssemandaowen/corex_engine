@@ -346,21 +346,29 @@ async function _restoreDesiredRuntimeStates() {
                 });
                 continue;
             }
+            const riskSettingsSnapshot = row.risk_settings_snapshot || {
+                schemaVersion: Number(row.risk_schema_version || 1),
+                settingsVersion: Number(row.risk_settings_version || 0),
+                maxDrawdownPct: Number(row.risk_max_drawdown_pct || 10),
+            };
+            const riskSettingsVersion = Number(riskSettingsSnapshot.settingsVersion ?? row.risk_settings_version ?? 0);
+            const maxDrawdownPct = Number(riskSettingsSnapshot.maxDrawdownPct ?? row.risk_max_drawdown_pct);
+            const hasRiskSettingsPin = (row.risk_settings_snapshot != null || riskSettingsVersion > 0)
+                && Number.isFinite(maxDrawdownPct) && maxDrawdownPct > 0 && maxDrawdownPct <= 100;
+            const hasInitialAllocation = Number(row.risk_initial_allocation) > 0;
+            const hasExecutionSettingsPin = !row.execution_connection_id
+                || Number(row.execution_settings_version) > 0;
             if (String(row.runtime_mode || "").toUpperCase() === "PAPER"
                 && (!row.account_id || !row.data_connection_id
-                    || row.data_connection_settings_version == null
-                    || row.data_connection_mode !== "PINNED")) {
+                    || Number(row.data_connection_settings_version) <= 0
+                    || row.data_connection_mode !== "PINNED"
+                    || !hasRiskSettingsPin || !hasInitialAllocation || !hasExecutionSettingsPin)) {
                 _writeRestoreLog({
                     runtimeId: row.runtime_id, userId: row.user_id, accountId: row.account_id,
                     mode: "PAPER", outcome: "SKIPPED", reason: "PAPER_RUNTIME_PINS_MISSING",
                 });
                 continue;
             }
-            const riskSettingsSnapshot = row.risk_settings_snapshot || {
-                schemaVersion: Number(row.risk_schema_version || 1),
-                settingsVersion: Number(row.risk_settings_version || 0),
-                maxDrawdownPct: Number(row.risk_max_drawdown_pct || 10),
-            };
             startStrategy(id, {
                 userId: row.user_id,
                 accountId: row.account_id,

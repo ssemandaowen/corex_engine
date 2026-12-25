@@ -21,11 +21,11 @@ Backend PAPER-01 scope implemented in the isolated worktree and under final veri
 
 ### Runtime and recovery
 
-- PAPER start requires funded accounting capital; mark-to-market equity is not used as a substitute for funded balance.
+- PAPER start requires funded accounting capital plus an account-owned data connection ID and positive immutable settings version; there is no provider fallback. Mark-to-market equity is not used as a substitute for funded balance.
 - Recovery preserves the runtime's pinned initial allocation rather than recalculating it from a later balance. The account's pinned `maxDrawdownPct` is passed into the PAPER broker and blocks new entries at the threshold.
 - Desired runtime state persists account ID, data connection ID and immutable data-settings version, optional execution connection ID/version, risk-settings snapshot and initial allocation.
 - Runtime registry retains the pinned snapshots and per-runtime provider instance needed for persistence, tick routing and cleanup.
-- Restore only starts ACTIVE rows with required account/data/settings pins. Legacy unpinned PAPER rows are skipped; rows for deleted strategies are reconciled as STOPPED. Restore logs carry runtime, owner, account, mode, outcome and reason metadata.
+- Restore only starts ACTIVE rows with required account/data-settings/risk-snapshot/initial-allocation pins; if an optional execution connection is present, its settings version must also be pinned. Legacy incomplete PAPER rows are skipped; rows for deleted strategies are reconciled as STOPPED. Restore logs carry runtime, owner, account, mode, outcome and reason metadata.
 - If desired-state persistence fails after boot, the just-started runtime is terminated and the start fails rather than leaving an untracked runtime.
 
 ### Connector and diagnostics
@@ -43,6 +43,7 @@ Backend PAPER-01 scope implemented in the isolated worktree and under final veri
 - If no accounting snapshot exists, the API returns null financial values rather than a synthetic default balance.
 - PATCH rejects attempts to set `balance`, `cash`, `initialCash`, `initialCapital`, `equity` or margin fields.
 - Backend schema/validation contracts are ready for the Google AI Studio frontend handoff. The frontend itself was not modified.
+- The legacy `/history` ROI baseline still uses `pgStore.initialCash`/`cash` or a 10,000 fallback; it does not affect account funding or execution, but may misstate report ROI. It is recorded for a separate account-scoped reporting follow-up in `plans/KNOWN_ISSUES.md` §14.
 
 ## Migration and database safety
 
@@ -68,7 +69,7 @@ Backend PAPER-01 scope implemented in the isolated worktree and under final veri
 - Focused suite before final release pass: 42 suites / 537 tests passed.
 - Focused package/runtime suite: 42 suites / 537 tests passed.
 - Account/connector extraction and financial-settings targeted suite: 6 suites / 35 tests passed.
-- Final full Jest suite: 101 suites / 1,084 tests passed. `test/multipart-upload-fix.test.js` was excluded because Vite is not installed in the worktree dependency tree; do not claim that test passed.
-- JavaScript syntax check: 96 changed JS files passed `node --check`.
-- `git diff --check`: passed.
+- Focused pinned-runtime/restore/controller suite after final pin checks: 7 suites / 83 tests passed.
+- Final full Jest suite: 101 suites / 1,086 tests passed. `test/multipart-upload-fix.test.js` was excluded because Vite is not installed in the worktree dependency tree; do not claim that test passed.
+- JavaScript syntax check and `git diff --check` are being rerun after the final pin-validation changes; record the final counts in the commit closeout.
 - Jest is run with `--forceExit` because the repository has the known open-handle issue documented in `plans/KNOWN_ISSUES.md` §12. This is a process-exit mitigation, not a teardown fix.
