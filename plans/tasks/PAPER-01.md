@@ -1,6 +1,6 @@
 # PAPER-01 — PAPER leveraged-accounting vertical slice
 
-- **Status:** IMPLEMENTATION VERIFIED — backend scope complete; 102 suites / 1,090 tests pass (the unrelated Vite-dependent multipart test is excluded); PR review/merge in progress. Google AI Studio UI handoff remains separate.
+- **Status:** IMPLEMENTATION VERIFIED — backend scope complete; 102 suites / 1,092 tests pass (the unrelated Vite-dependent multipart test is excluded); PR review/merge in progress. Google AI Studio UI handoff remains separate.
 - **Owner:** ChatGPT (implementation/review/approval delegated by Owen on 2026-12-24)
 - **Started:** 2026-12-24; implementation resumed 2026-12-25
 - **Planning branch:** `paper01/acceptance-plan-20261224` (PR #92 merged)

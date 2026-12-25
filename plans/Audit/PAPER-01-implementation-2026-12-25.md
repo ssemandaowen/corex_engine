@@ -70,7 +70,7 @@ Backend PAPER-01 scope implemented and verified in the isolated worktree. No LIV
 - Focused package/runtime suite: 42 suites / 537 tests passed.
 - Account/connector extraction and financial-settings targeted suite: 6 suites / 35 tests passed.
 - Focused pinned-runtime/restore/controller suite after final pin checks: 7 suites / 83 tests passed.
-- Final full Jest suite in the isolated worktree: 102 suites / 1,090 tests passed with `test/multipart-upload-fix.test.js` excluded. The unfiltered run executed 103 suites / 1,091 tests; its only failure was that unrelated test's attempt to resolve Vite, which is not installed in the worktree dependency tree.
+- Final full Jest suite in the isolated worktree: 102 suites / 1,092 tests passed with `test/multipart-upload-fix.test.js` excluded. The unfiltered run executed 103 suites / 1,091 tests; its only failure was that unrelated test's attempt to resolve Vite, which is not installed in the worktree dependency tree.
 - Final targeted connection-revocation/reservation suites: 2 suites / 16 tests passed after the in-process deletion fence and STOPPING-runtime guard were added.
 - `node --check` passed for `RuntimeLifecycle.js`, `RuntimeRegistry.js` and `connectorSettingsService.js`; `git diff --check` passed. Jest uses `--forceExit` because of the existing open-handle issue in `plans/KNOWN_ISSUES.md` §12.
 - Jest is run with `--forceExit` because the repository has the known open-handle issue documented in `plans/KNOWN_ISSUES.md` §12. This is a process-exit mitigation, not a teardown fix.
