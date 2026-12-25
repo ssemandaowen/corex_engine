@@ -53,6 +53,7 @@ const PLOT_INTERVAL_MS = Math.max(1000, Number(process.env.COREX_WS_PLOT_INTERVA
  * Reservation shape:
  * {
  *   runtimeId, userId, accountId, strategyName, symbol, mode,
+ *   dataConnectionId / executionConnectionId and pinned settings versions,
  *   token:        string,   ownership token required to commit/release
  *   owner:        string,   diagnostic label (caller)
  *   createdAt:    number,
@@ -73,6 +74,7 @@ class RuntimeRegistry {
         this._runtimes = new Map();
         this._reservations = new Map();
         this._deletionClaims = new Map();
+        this._connectionDeletionClaims = new Map();
     }
 
     /**
@@ -199,7 +201,11 @@ class RuntimeRegistry {
      * @throws Error code RUNTIME_ALREADY_OWNED | RUNTIME_EXCLUSIVITY_VIOLATION |
      *         RUNTIME_DELETION_IN_PROGRESS
      */
-    reserve({ runtimeId, userId, accountId, strategyName, symbol, mode, owner }) {
+    reserve({
+        runtimeId, userId, accountId, strategyName, symbol, mode, owner,
+        dataConnectionId, dataConnectionSettingsVersion,
+        executionConnectionId, executionSettingsVersion,
+    }) {
         if (!runtimeId || typeof runtimeId !== "string") {
             throw new Error("[RuntimeRegistry] reserve(): runtimeId is required");
         }
@@ -216,6 +222,15 @@ class RuntimeRegistry {
         const canonicalMode = String(mode || "PAPER").toUpperCase();
         const identifier = String(accountId || userId || "system");
         const canonicalStrategy = strategyName || runtimeId;
+        for (const connectionId of [dataConnectionId, executionConnectionId]) {
+            const id = String(connectionId || "").trim();
+            if (id && this._connectionDeletionClaims.has(id)) {
+                throw ownershipError(
+                    "CONNECTION_DELETION_IN_PROGRESS",
+                    `[RuntimeRegistry] Connection '${id}' is being revoked; new runtimes cannot depend on it.`
+                );
+            }
+        }
 
         const deletion = this._deletionClaims.get(canonicalStrategy);
         if (deletion) {
@@ -262,6 +277,10 @@ class RuntimeRegistry {
             symbol:         canonicalSymbol,
             mode:           canonicalMode,
             owner:          owner || "unknown",
+            dataConnectionId: dataConnectionId == null ? null : String(dataConnectionId).trim(),
+            dataConnectionSettingsVersion: dataConnectionSettingsVersion == null ? null : Number(dataConnectionSettingsVersion),
+            executionConnectionId: executionConnectionId == null ? null : String(executionConnectionId).trim(),
+            executionSettingsVersion: executionSettingsVersion == null ? null : Number(executionSettingsVersion),
             token,
             createdAt:      Date.now(),
             abortRequested: false,
@@ -279,6 +298,55 @@ class RuntimeRegistry {
 
     isReserved(runtimeId) {
         return this.getReservation(runtimeId) !== null;
+    }
+
+    /**
+     * Return safe summaries of in-flight boots that depend on one connection.
+     * The ownership token and pending collaborators are deliberately omitted.
+     */
+    reservationsForConnection(connectionId) {
+        const id = String(connectionId || "").trim();
+        if (!id) return [];
+        return Array.from(this._reservations.values())
+            .filter((reservation) => reservation.dataConnectionId === id || reservation.executionConnectionId === id)
+            .map((reservation) => ({
+                runtimeId: reservation.runtimeId,
+                userId: reservation.userId,
+                accountId: reservation.accountId,
+                strategyName: reservation.strategyName,
+                mode: reservation.mode,
+                dataConnectionId: reservation.dataConnectionId,
+                dataConnectionSettingsVersion: reservation.dataConnectionSettingsVersion,
+                executionConnectionId: reservation.executionConnectionId,
+                executionSettingsVersion: reservation.executionSettingsVersion,
+                desiredState: "ACTIVE",
+                actualState: "STARTING",
+            }));
+    }
+
+    /**
+     * Claim a connector connection while its persisted references are checked and it is revoked.
+     * The synchronous in-process claim closes the race with RuntimeLifecycle.reserve().
+     */
+    claimConnectionDeletion(connectionId) {
+        const id = String(connectionId || "").trim();
+        if (!id) throw new Error("[RuntimeRegistry] connectionId is required");
+        if (this._connectionDeletionClaims.has(id)) {
+            throw ownershipError(
+                "CONNECTION_DELETION_IN_PROGRESS",
+                `[RuntimeRegistry] Connection '${id}' is already being revoked.`
+            );
+        }
+        const token = `${id}#${Date.now().toString(36)}#${Math.random().toString(36).slice(2, 10)}`;
+        this._connectionDeletionClaims.set(id, token);
+        return token;
+    }
+
+    releaseConnectionDeletion(connectionId, token) {
+        const id = String(connectionId || "").trim();
+        if (!id || !token || this._connectionDeletionClaims.get(id) !== token) return false;
+        this._connectionDeletionClaims.delete(id);
+        return true;
     }
 
     /**
@@ -492,6 +560,7 @@ class RuntimeRegistry {
         this._runtimes.clear();
         this._reservations.clear();
         this._deletionClaims.clear();
+        this._connectionDeletionClaims.clear();
     }
 
     /**

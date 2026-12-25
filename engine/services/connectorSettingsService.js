@@ -242,26 +242,78 @@ async function getPublicConfig(accountId, connectorType) {
 }
 
 async function deleteConnection(connectionId, accountId) {
-    const connection = await getConnectionById(connectionId, accountId);
-    if (!connection) return null;
+    const id = String(connectionId || "").trim();
+    const account = String(accountId || "").trim();
+    if (!id || !account) throw new Error("CONNECTION_SCOPE_REQUIRED");
+
     const RuntimeRegistry = require("../core/runtime/RuntimeRegistry");
-    const runtimes = RuntimeRegistry.all().filter((runtime) => {
-        const dataId = runtime.dataConnectionId || runtime.profile?.dataConnectionId;
-        const executionId = runtime.executionConnectionId || runtime.profile?.executionConnectionId;
-        return dataId === connection.connectionId || executionId === connection.connectionId;
-    });
-    const active = runtimes.filter((runtime) =>
-        !["STOPPED", "DISABLED", "FAILED"].includes(String(runtime.actualState || runtime.state || "").toUpperCase())
-    );
-    if (active.length) {
-        const error = new Error("CONNECTION_HAS_DEPENDENT_RUNTIMES");
-        error.code = "CONNECTION_HAS_DEPENDENT_RUNTIMES";
-        error.runtimeIds = active.map((runtime) => runtime.runtimeId);
-        throw error;
-    }
-    await db.withTransaction(async (client) => {
+    const deletionToken = RuntimeRegistry.claimConnectionDeletion(id);
+    try {
+        return await db.withTransaction(async (client) => {
+        const connectionResult = await client.query(
+            "SELECT connection_id, account_id, connector_type " +
+            "FROM connections WHERE connection_id = $1 AND account_id = $2 FOR UPDATE",
+            [id, account]
+        );
+        const connectionRow = connectionResult.rows?.[0];
+        if (!connectionRow) return null;
+        const connection = {
+            connectionId: connectionRow.connection_id,
+            accountId: connectionRow.account_id,
+            connectorType: connectionRow.connector_type,
+        };
+
+        const persistedResult = await client.query(
+            "SELECT runtime_id, desired_state, actual_state, data_connection_id, " +
+            "data_connection_settings_version, execution_connection_id, execution_settings_version " +
+            "FROM strategy_runtimes WHERE account_id = $1 " +
+            "AND (data_connection_id = $2 OR execution_connection_id = $2) " +
+            "ORDER BY runtime_id FOR UPDATE",
+            [connection.accountId, connection.connectionId]
+        );
+        const runtimesById = new Map();
+        for (const runtime of persistedResult.rows || []) {
+            runtimesById.set(String(runtime.runtime_id), runtime);
+        }
+        for (const runtime of RuntimeRegistry.all()) {
+            const dataId = runtime.dataConnectionId || runtime.data_connection_id || runtime.profile?.dataConnectionId;
+            const executionId = runtime.executionConnectionId || runtime.execution_connection_id || runtime.profile?.executionConnectionId;
+            if (dataId !== connection.connectionId && executionId !== connection.connectionId) continue;
+            const runtimeId = String(runtime.runtimeId || runtime.runtime_id || "");
+            if (!runtimeId) continue;
+            runtimesById.set(runtimeId, { ...(runtimesById.get(runtimeId) || {}), ...runtime });
+        }
+        for (const reservation of RuntimeRegistry.reservationsForConnection(connection.connectionId)) {
+            runtimesById.set(reservation.runtimeId, { ...(runtimesById.get(reservation.runtimeId) || {}), ...reservation });
+        }
+
+        const runtimes = Array.from(runtimesById.values());
+        const terminalStates = new Set(["STOPPED", "DISABLED", "FAILED"]);
+        const active = runtimes.filter((runtime) => {
+            const desiredState = String(runtime.desiredState || runtime.desired_state || "").toUpperCase();
+            const actualState = String(runtime.actualState || runtime.actual_state || runtime.state || "").toUpperCase();
+            return desiredState === "ACTIVE" || (actualState && !terminalStates.has(actualState));
+        });
+        if (active.length) {
+            const error = new Error("CONNECTION_HAS_DEPENDENT_RUNTIMES");
+            error.code = "CONNECTION_HAS_DEPENDENT_RUNTIMES";
+            error.runtimeIds = active.map((runtime) => runtime.runtimeId || runtime.runtime_id);
+            throw error;
+        }
+
         for (const runtime of runtimes) {
-            const dataId = runtime.dataConnectionId || runtime.profile?.dataConnectionId;
+            const dataId = runtime.dataConnectionId || runtime.data_connection_id || runtime.profile?.dataConnectionId;
+            const runtimeId = runtime.runtimeId || runtime.runtime_id;
+            const settingsVersion = dataId === connection.connectionId
+                ? (runtime.dataConnectionSnapshot?.settingsVersion
+                    ?? runtime.data_connection_settings_version
+                    ?? runtime.dataConnectionSettingsVersion
+                    ?? runtime.profile?.dataConnectionSettingsVersion
+                    ?? null)
+                : (runtime.executionSettingsVersion
+                    ?? runtime.execution_settings_version
+                    ?? runtime.profile?.executionSettingsVersion
+                    ?? null);
             await client.query(
                 "INSERT INTO connection_deletion_runtime_audit " +
                 "(connection_id, account_id, connector_type, runtime_id, settings_version, runtime_state, deletion_reason) " +
@@ -269,11 +321,9 @@ async function deleteConnection(connectionId, accountId) {
                 "ON CONFLICT (connection_id, runtime_id) DO NOTHING",
                 [
                     connection.connectionId, connection.accountId, connection.connectorType,
-                    runtime.runtimeId,
-                    dataId === connection.connectionId
-                        ? (runtime.dataConnectionSnapshot?.settingsVersion ?? runtime.profile?.dataConnectionSettingsVersion ?? null)
-                        : (runtime.executionSettingsVersion ?? runtime.profile?.executionSettingsVersion ?? null),
-                    String(runtime.actualState || runtime.state || "UNKNOWN"),
+                    runtimeId,
+                    settingsVersion,
+                    String(runtime.actualState || runtime.actual_state || runtime.state || runtime.desiredState || runtime.desired_state || "UNKNOWN"),
                 ]
             );
         }
@@ -281,8 +331,11 @@ async function deleteConnection(connectionId, accountId) {
             "UPDATE connections SET status = 'revoked' WHERE connection_id = $1 AND account_id = $2",
             [connection.connectionId, connection.accountId]
         );
-    });
-    return { connectionId: connection.connectionId, deleted: true, status: "revoked" };
+        return { connectionId: connection.connectionId, deleted: true, status: "revoked" };
+        });
+    } finally {
+        RuntimeRegistry.releaseConnectionDeletion(id, deletionToken);
+    }
 }
 
 function listForUser() {

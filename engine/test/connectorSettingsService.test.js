@@ -11,6 +11,15 @@ jest.mock("pg", () => ({
         query: mockQuery
     }))
 }));
+const mockReservationsForConnection = jest.fn(() => []);
+const mockClaimConnectionDeletion = jest.fn(() => "deletion-token");
+const mockReleaseConnectionDeletion = jest.fn(() => true);
+jest.mock("../core/runtime/RuntimeRegistry", () => ({
+    all: jest.fn(() => []),
+    reservationsForConnection: (...args) => mockReservationsForConnection(...args),
+    claimConnectionDeletion: (...args) => mockClaimConnectionDeletion(...args),
+    releaseConnectionDeletion: (...args) => mockReleaseConnectionDeletion(...args),
+}));
 
 // Mock secretsVault — real maskSecrets implementation
 jest.mock("@core/services/secretsVault", () => {
@@ -122,6 +131,9 @@ const connectorSettingsService = require("@core/services/connectorSettingsServic
 describe("connectorSettingsService (accountId-based)", () => {
     beforeEach(() => {
         mockQuery.mockReset();
+        mockReservationsForConnection.mockReset().mockReturnValue([]);
+        mockClaimConnectionDeletion.mockReset().mockReturnValue("deletion-token");
+        mockReleaseConnectionDeletion.mockReset().mockReturnValue(true);
     });
 
     test("saveConnectorConfig takes accountId directly", async () => {
@@ -228,5 +240,81 @@ describe("connectorSettingsService (accountId-based)", () => {
         expect(result.maskedKeys.token).toBe("<redacted>");
         const serialized = JSON.stringify(result);
         expect(serialized.includes(RAW_TOKEN)).toBe(false);
+    });
+
+    test("deleteConnection blocks a persisted desired-ACTIVE runtime even when it is absent from this process", async () => {
+        const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
+        mockQuery
+            .mockResolvedValueOnce({ rows: [{
+                connection_id: "conn-1", account_id: accId, connector_type: "twelvedata",
+                credentials: { apiKey: "enc:secret" }, config_json: {}, status: "active", settings_version: 1,
+            }] })
+            .mockResolvedValueOnce({ rows: [{
+                runtime_id: "runtime-1", desired_state: "ACTIVE", actual_state: "STOPPED",
+                data_connection_id: "conn-1", data_connection_settings_version: 3,
+                execution_connection_id: null, execution_settings_version: null,
+            }] });
+
+        await expect(connectorSettingsService.deleteConnection("conn-1", accId))
+            .rejects.toMatchObject({ code: "CONNECTION_HAS_DEPENDENT_RUNTIMES", runtimeIds: ["runtime-1"] });
+        expect(mockQuery).toHaveBeenCalledTimes(2);
+    });
+
+    test("deleteConnection blocks an in-flight runtime reservation for the selected connection", async () => {
+        const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
+        mockQuery
+            .mockResolvedValueOnce({ rows: [{
+                connection_id: "conn-1", account_id: accId, connector_type: "twelvedata",
+                credentials: { apiKey: "enc:secret" }, config_json: {}, status: "active", settings_version: 1,
+            }] })
+            .mockResolvedValueOnce({ rows: [] });
+        mockReservationsForConnection.mockReturnValue([{
+            runtimeId: "runtime-starting", desiredState: "ACTIVE", actualState: "STARTING",
+            dataConnectionId: "conn-1", dataConnectionSettingsVersion: 1,
+        }]);
+
+        await expect(connectorSettingsService.deleteConnection("conn-1", accId))
+            .rejects.toMatchObject({ code: "CONNECTION_HAS_DEPENDENT_RUNTIMES", runtimeIds: ["runtime-starting"] });
+        expect(mockQuery).toHaveBeenCalledTimes(2);
+    });
+
+    test("deleteConnection audits persisted stopped runtimes before revoking the connection", async () => {
+        const accId = "cx_pap_01HZX89K329RVTNABCDEF1234";
+        const auditCalls = [];
+        mockQuery.mockImplementation(async (sql, params) => {
+            if (sql.includes("FROM connections WHERE connection_id")) {
+                return { rows: [{
+                    connection_id: "conn-1", account_id: accId, connector_type: "twelvedata",
+                    credentials: { apiKey: "enc:secret" }, config_json: {}, status: "active", settings_version: 3,
+                }] };
+            }
+            if (sql.includes("FROM strategy_runtimes")) {
+                return { rows: [{
+                    runtime_id: "runtime-stopped", desired_state: "STOPPED", actual_state: "STOPPED",
+                    data_connection_id: "conn-1", data_connection_settings_version: 3,
+                    execution_connection_id: null, execution_settings_version: null,
+                }] };
+            }
+            if (sql.includes("INSERT INTO connection_deletion_runtime_audit")) {
+                auditCalls.push({ sql, params });
+                return { rows: [], rowCount: 1 };
+            }
+            if (sql.includes("UPDATE connections SET status = 'revoked'")) {
+                return { rows: [], rowCount: 1 };
+            }
+            return { rows: [] };
+        });
+
+        const result = await connectorSettingsService.deleteConnection("conn-1", accId);
+
+        expect(result).toMatchObject({ connectionId: "conn-1", deleted: true, status: "revoked" });
+        expect(auditCalls).toHaveLength(1);
+        expect(auditCalls[0].params).toEqual(["conn-1", accId, "twelvedata", "runtime-stopped", 3, "STOPPED"]);
+        expect(mockQuery).toHaveBeenCalledWith(
+            expect.stringContaining("UPDATE connections SET status = 'revoked'"),
+            ["conn-1", accId]
+        );
+        expect(mockClaimConnectionDeletion).toHaveBeenCalledWith("conn-1");
+        expect(mockReleaseConnectionDeletion).toHaveBeenCalledWith("conn-1", "deletion-token");
     });
 });

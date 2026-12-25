@@ -98,6 +98,10 @@ class RuntimeLifecycle {
             symbol,
             mode,
             owner:        "RuntimeLifecycle.boot",
+            dataConnectionId: profile.dataConnectionId || null,
+            dataConnectionSettingsVersion: profile.dataConnectionSettingsVersion ?? null,
+            executionConnectionId: profile.executionConnectionId || null,
+            executionSettingsVersion: profile.executionSettingsVersion ?? null,
         });
 
         let broker = null;

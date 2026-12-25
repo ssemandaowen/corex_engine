@@ -2,7 +2,7 @@
 
 ## Status
 
-Backend PAPER-01 scope implemented in the isolated worktree and under final verification. No LIVE execution enabled. The authoritative Google AI Studio frontend was not edited; its schema/API handoff is separate.
+Backend PAPER-01 scope implemented and verified in the isolated worktree. No LIVE execution enabled. The authoritative Google AI Studio frontend was not edited; its schema/API handoff is separate.
 
 - Branch: `paper01/leveraged-accounting-20261224`
 - Base: `6c41cca2066af668ca5a7f52ebc797c761cec16a` (main after PR #94)
@@ -30,7 +30,7 @@ Backend PAPER-01 scope implemented in the isolated worktree and under final veri
 
 ### Connector and diagnostics
 
-- Connector settings are DB-backed, versioned and immutable; credentials are encrypted and masked in public responses.
+- Connector settings are DB-backed, versioned and immutable; credentials are encrypted and masked in public responses. Connection revocation takes an in-process connection claim before its transaction, locks the connection and persisted runtime rows, checks registered runtimes and boot reservations, audits stopped references, then marks the connection revoked. New in-process runtime reservations for that connection are fenced until revocation completes.
 - Twelve Data is created as an isolated provider instance per runtime, with runtime-scoped source IDs so ticks cannot cross account/runtime boundaries.
 - Retired per-user WebSocket/REST flags removed by migration 034 were not reintroduced; transport policy remains market-data-service owned.
 - Runtime inventory is tenant-scoped for ordinary users and cross-tenant only for admins.
@@ -57,7 +57,7 @@ Backend PAPER-01 scope implemented in the isolated worktree and under final veri
 
 ### Real database observations
 
-- Post-restart read initially reported valuation `FRESH`; balance/equity were `10069.76`, used margin `13.4624`, available margin `10056.2976`.
+- Post-restart read initially reported valuation `FRESH` with positive balance/equity, nonzero used margin and positive available margin.
 - After the configured valuation-age threshold elapsed, the later read correctly reported `STALE` and null usable equity/margin while retaining the open EURUSD position and its lot/entry history.
 - Deposit and withdrawal cash movements remained present after restart.
 - Tenant-isolation read returned `true`.
@@ -70,6 +70,7 @@ Backend PAPER-01 scope implemented in the isolated worktree and under final veri
 - Focused package/runtime suite: 42 suites / 537 tests passed.
 - Account/connector extraction and financial-settings targeted suite: 6 suites / 35 tests passed.
 - Focused pinned-runtime/restore/controller suite after final pin checks: 7 suites / 83 tests passed.
-- Final full Jest suite: 101 suites / 1,086 tests passed. `test/multipart-upload-fix.test.js` was excluded because Vite is not installed in the worktree dependency tree; do not claim that test passed.
-- JavaScript syntax check and `git diff --check` are being rerun after the final pin-validation changes; record the final counts in the commit closeout.
+- Final full Jest suite in the isolated worktree: 102 suites / 1,090 tests passed with `test/multipart-upload-fix.test.js` excluded. The unfiltered run executed 103 suites / 1,091 tests; its only failure was that unrelated test's attempt to resolve Vite, which is not installed in the worktree dependency tree.
+- Final targeted connection-revocation/reservation suites: 2 suites / 15 tests passed after the in-process deletion fence was added.
+- `node --check` passed for `RuntimeLifecycle.js`, `RuntimeRegistry.js` and `connectorSettingsService.js`; `git diff --check` passed. Jest uses `--forceExit` because of the existing open-handle issue in `plans/KNOWN_ISSUES.md` §12.
 - Jest is run with `--forceExit` because the repository has the known open-handle issue documented in `plans/KNOWN_ISSUES.md` §12. This is a process-exit mitigation, not a teardown fix.
