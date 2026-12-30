@@ -25,6 +25,25 @@ function makeConfig(extra = {}) {
 }
 
 describe("Strategy runtime contract (R2)", () => {
+    test("rejects a multi-symbol strategy at startup", () => {
+        class MultiSymbolStrategy extends Strategy {}
+        expect(() => new MultiSymbolStrategy(makeConfig({
+            symbols: ["EURUSD", "BTCUSD"]
+        }))).toThrow("MULTI_SYMBOL_RUNTIME_UNSUPPORTED");
+    });
+
+    test("startup parameter overrides are validated against the declared schema", () => {
+        class ValidatedStartupParams extends Strategy {
+            static params = {
+                n: { type: "integer", default: 14, min: 1, max: 100 }
+            };
+        }
+
+        expect(() => new ValidatedStartupParams(makeConfig({
+            params: { n: -9999 }
+        }))).toThrow(/Invalid startup strategy parameters.*n/);
+    });
+
     test("Promise-returning onBar is rejected with STRATEGY_ASYNC_HOOK", () => {
         class AsyncBar extends Strategy {
             onBar() { return Promise.resolve(null); }
@@ -72,6 +91,57 @@ describe("Strategy runtime contract (R2)", () => {
 
         expect(() => strategy.onFill({ symbol: "EURUSD", fill_price: 1.2 }))
             .toThrow(/STRATEGY_ASYNC_HOOK/);
+    });
+
+    test("does not dispatch onBar for the first partial live candle when warmup did not seed it", () => {
+        const calls = [];
+        class DiscardPartialLiveBar extends Strategy {
+            onTick() { calls.push("tick"); return null; }
+            onBar() { calls.push("bar"); return null; }
+        }
+        const strategy = new DiscardPartialLiveBar(makeConfig());
+        strategy.dataManager.setDiscardNextActiveCandle(true);
+
+        strategy.onTick({ symbol: "EURUSD", time: 1_000, price: 1.1, volume: 1 });
+        strategy.onTick({ symbol: "EURUSD", time: 61_000, price: 1.2, volume: 1 });
+
+        expect(calls).toEqual(["tick", "tick"]);
+        expect(strategy.dataManager.getLookbackWindow("EURUSD")).toHaveLength(0);
+        strategy.destroy();
+    });
+
+    test("duplicate bars replace history without double-advancing indicators and older bars are rejected", () => {
+        let barCalls = 0;
+        class DuplicateBarStrategy extends Strategy {
+            static indicators = { ema: { type: "EMA", period: 2 } };
+            onBar() {
+                barCalls++;
+                return null;
+            }
+        }
+        const strategy = new DuplicateBarStrategy(makeConfig());
+        strategy._ensureInitialized();
+        const ema = strategy._indicatorManager.getIndicatorValue("ema");
+        const update = jest.spyOn(ema, "update");
+
+        strategy.onBar({ ...BAR, time: 60_000 });
+        strategy.onBar({ ...BAR, time: 120_000, close: 1.12 });
+        strategy.onBar({ ...BAR, time: 120_000, high: 1.15, close: 1.14 });
+
+        expect(strategy.dataManager.getLookbackWindow("EURUSD")).toHaveLength(2);
+        expect(strategy.dataManager.getLatest("EURUSD")).toMatchObject({
+            time: 120_000, high: 1.15, close: 1.14
+        });
+        expect(ema.count).toBe(2);
+        expect(update).toHaveBeenCalledTimes(4); // two original updates plus a two-bar reseed
+        expect(barCalls).toBe(3);
+
+        expect(strategy.onBar({ ...BAR, time: 60_000, close: 9.99 })).toBeNull();
+        expect(strategy.dataManager.getLookbackWindow("EURUSD")).toHaveLength(2);
+        expect(ema.count).toBe(2);
+        expect(update).toHaveBeenCalledTimes(4);
+        expect(barCalls).toBe(3);
+        strategy.destroy();
     });
 
     test("a bar packet advances indicators exactly once for a tick-only strategy", () => {

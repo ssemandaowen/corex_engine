@@ -47,6 +47,7 @@ class MarketFeed {
         this._failedRuntimeTicks = 0;
         this._runtimeStats = new Map();
         this._runtimeCandleTimes = new Map();
+        this._runtimeCandleTimers = new Map();
         this._dispatchQueues = new Map();
         this._dispatchDepths = new Map();
         this._dispatchedFills = new Map();
@@ -82,6 +83,8 @@ class MarketFeed {
         if (!this._started) return;
         bus.off(EVENTS.MARKET.TICK, this._tickHandler);
         bus.off(EVENTS.ORDER.FILLED, this._fillHandler);
+        for (const scheduled of this._runtimeCandleTimers.values()) clearTimeout(scheduled.timer);
+        this._runtimeCandleTimers.clear();
         this._started = false;
         this._startedAt = null;
     }
@@ -143,6 +146,9 @@ class MarketFeed {
         }
         this._runtimeStats.delete(runtimeId);
         this._runtimeCandleTimes.delete(runtimeId);
+        const scheduledCandleClose = this._runtimeCandleTimers.get(runtimeId);
+        if (scheduledCandleClose) clearTimeout(scheduledCandleClose.timer);
+        this._runtimeCandleTimers.delete(runtimeId);
         this._dispatchedFills.delete(runtimeId);
 
         const runtimeProvider = this._runtimeProviders.get(runtimeId) ||
@@ -213,6 +219,61 @@ class MarketFeed {
         stat.count += 1;
         stat.lastAt = this._lastTickAt;
         this._symbolStats.set(symbol, stat);
+    }
+
+    _scheduleCandleClose(entry, tick) {
+        const instance = entry?.instance;
+        const runtimeId = entry?.runtimeId;
+        const symbol = String(tick?.symbol || entry?.symbol || "").trim().toUpperCase();
+        const tfMs = Number(instance?.tfMs);
+        if (!runtimeId || !symbol || !Number.isFinite(tfMs) || tfMs <= 0 ||
+            typeof instance?.getActiveCandle !== "function") return;
+
+        if (instance.dataManager?.discardNextActiveCandle === true) return;
+        const active = instance.getActiveCandle(symbol);
+        if (!active || !Number.isFinite(Number(active.time))) return;
+
+        const now = Date.now();
+        const tickTime = Number(tick?.time);
+        // Historical replay timestamps must not create immediate wall-clock timers.
+        if (Number.isFinite(tickTime)) {
+            const tickAge = now - tickTime;
+            if (tickAge < -tfMs || tickAge > tfMs * 2) return;
+        }
+
+        const existing = this._runtimeCandleTimers.get(runtimeId);
+        if (existing?.candleTime === Number(active.time) && existing.symbol === symbol) return;
+        if (existing) clearTimeout(existing.timer);
+
+        const dueAt = Number(active.time) + tfMs + MarketFeed.BAR_CLOSE_GRACE_MS;
+        const delay = Math.max(0, dueAt - now);
+        const timer = setTimeout(async () => {
+            const scheduled = this._runtimeCandleTimers.get(runtimeId);
+            if (!scheduled || scheduled.timer !== timer) return;
+            this._runtimeCandleTimers.delete(runtimeId);
+
+            const latest = instance.getActiveCandle(symbol);
+            if (!latest || Number(latest.time) !== Number(active.time) ||
+                entry.actualState !== "ACTIVE") return;
+            try {
+                await this.feedBar(runtimeId, { ...latest, symbol });
+            } catch (error) {
+                log.error(`[CANDLE:${runtimeId}] timed close failed: ${error?.message || error}`);
+            }
+        }, delay);
+        timer.unref?.();
+        this._runtimeCandleTimers.set(runtimeId, {
+            timer,
+            candleTime: Number(active.time),
+            symbol
+        });
+    }
+
+    scheduleCandleClose(runtimeId) {
+        const entry = this._resolveDeps().registry?.get?.(runtimeId) || null;
+        if (!entry) return false;
+        this._scheduleCandleClose(entry, { symbol: entry.symbol });
+        return this._runtimeCandleTimers.has(runtimeId);
     }
 
     getProviderStatuses({ userId } = {}) {
@@ -297,7 +358,15 @@ class MarketFeed {
             close: bar.close,
             volume: bar.volume
         }, { source: "bar" });
-        if (processed !== false) this._publishClosedRuntimeCandle(entry, bar);
+        if (processed !== false) {
+            this._publishClosedRuntimeCandle(entry, bar);
+            const tfMs = Number(entry.instance?.tfMs);
+            if (Number.isFinite(tfMs) && tfMs > 0) {
+                this._runtimeCandleTimes.set(runtimeId, Number(bar.time) + tfMs);
+            } else {
+                this._runtimeCandleTimes.delete(runtimeId);
+            }
+        }
     }
 
     _publishClosedRuntimeCandle(entry, bar) {
@@ -507,6 +576,7 @@ class MarketFeed {
             } catch (candleError) {
                 log.warn(`[CANDLE:${entry.runtimeId}] publish failed: ${candleError.message}`);
             }
+            if (context?.source !== "bar") this._scheduleCandleClose(entry, packet);
         } catch (e) {
             log.error(`[STRATEGY:${entry.runtimeId}] onMarketData threw: ${e.message}`);
             try {
@@ -679,6 +749,7 @@ class MarketFeed {
 
 MarketFeed.MAX_DISPATCH_DEPTH = 100;
 MarketFeed.MAX_TRACKED_FILLS = 1000;
+MarketFeed.BAR_CLOSE_GRACE_MS = 250;
 
 const marketFeed = new MarketFeed();
 marketFeed.MarketFeed = MarketFeed;

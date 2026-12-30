@@ -155,6 +155,12 @@ class Strategy {
         this.__corexStandardized = true;
 
         this.symbols = Array.isArray(config.symbols) ? [...config.symbols] : [];
+        const declaredSymbols = Array.from(new Set(this.symbols
+            .map((value) => String(value || "").trim().toUpperCase())
+            .filter(Boolean)));
+        if (declaredSymbols.length > 1) {
+            throw new Error("MULTI_SYMBOL_RUNTIME_UNSUPPORTED: one symbol is allowed per strategy runtime");
+        }
         // An empty universe is allowed for dynamic symbol registration:
         // strategies that declare no symbols are bound at start time via
         // the global symbol registry instead of the script-declared list.
@@ -207,10 +213,18 @@ class Strategy {
         this.schema = ParamSchema.toSchema(staticParams);
         this.params = {};
         this._applyDefaults();
-        if (config.params) {
-            for (const [key, val] of Object.entries(config.params)) {
-                this.params[key] = val;
+        if (config.params != null) {
+            const startupParams = ParamSchema.applyPatch(this.params, config.params, this.schema);
+            if (!startupParams.valid) {
+                const details = Object.entries(startupParams.errors || {})
+                    .map(([key, message]) => `${key}: ${message}`)
+                    .join("; ");
+                const error = new Error(`Invalid startup strategy parameters: ${details || "invalid parameter patch"}`);
+                error.code = "INVALID_STRATEGY_PARAMS";
+                error.errors = startupParams.errors || {};
+                throw error;
             }
+            Object.assign(this.params, startupParams.applied);
         }
 
         this.dataManager = new StrategyDataManager({
@@ -473,9 +487,15 @@ class Strategy {
         let indicatorFrame = null;
 
         if (isBar) {
-            this.currentBar = this.dataManager.ingestBar(frame);
-            completedBar = this.currentBar;
-            indicatorFrame = frame;
+            const ingested = this.dataManager.ingestBar(frame);
+            if (!ingested) return null;
+            this.currentBar = ingested;
+            completedBar = ingested;
+            if (this.dataManager.lastIngestResult?.replaced) {
+                this._indicatorManager.reseedIndicators();
+            } else {
+                indicatorFrame = frame;
+            }
         } else {
             this.lastTick = normalizedPacket;
             const result = this.dataManager.updateTick(frame, this.tfMs);

@@ -79,6 +79,15 @@ class RuntimeLifecycle {
         if (!strategyInstance) throw new Error("[RuntimeLifecycle] strategyInstance is required");
         if (!profile)          throw new Error("[RuntimeLifecycle] profile is required");
 
+        const declaredSymbols = Array.isArray(strategyInstance.symbols)
+            ? Array.from(new Set(strategyInstance.symbols
+                .map((value) => String(value || "").trim().toUpperCase())
+                .filter(Boolean)))
+            : [];
+        if (declaredSymbols.length > 1) {
+            throw new Error("MULTI_SYMBOL_RUNTIME_UNSUPPORTED: one symbol is allowed per strategy runtime");
+        }
+
         const mode = String(profile.mode || "PAPER").toUpperCase();
         const accountId = String(profile.accountId || "").trim() || null;
         if ((mode === "PAPER" || mode === "LIVE") && !accountId) {
@@ -290,6 +299,7 @@ class RuntimeLifecycle {
                     provider: dataProvider,
                     sourceId: runtimeId
                 });
+                marketFeed.scheduleCandleClose?.(runtimeId);
             }
 
             // ── Ownership re-check before activation ───────────────────────────
@@ -643,32 +653,42 @@ class RuntimeLifecycle {
      */
     async _warmup(strategyInstance, profile, dataProvider = null, signal = null, dataConnectionSnapshot = null) {
         const symbol = profile.symbol;
+        strategyInstance._ensureInitialized?.();
+        strategyInstance.dataManager?.setDiscardNextActiveCandle?.(true);
         if (!dataProvider) {
             log.error(`[BOOT:${profile.runtimeId}] No account-owned data provider bound; refusing global-provider warmup fallback.`);
             return false;
         }
         const timeframe = strategyInstance.timeframe || "1m";
         const lookback = Math.max(1, Number(strategyInstance.lookback || 100));
+        const tfMs = Number(strategyInstance.tfMs);
+        let currentCandleStart = null;
 
         try {
             const historyRequest = dataProvider.fetchHistory({
                 symbol,
                 interval: timeframe,
-                outputsize: lookback,
+                outputsize: lookback + 1,
                 signal: signal || undefined
             });
             const bars = await awaitWithAbort(historyRequest, signal);
 
             if (signal?.aborted) return false;
             if (!Array.isArray(bars) || bars.length === 0) return false;
+            if (Number.isFinite(tfMs) && tfMs > 0) {
+                currentCandleStart = Math.floor(Date.now() / tfMs) * tfMs;
+            }
 
-            // The completed-bar path initializes the indicator manager and then
-            // advances indicators once per ingested bar, so indicators whose
-            // required history is available are ready before onStart.
-            strategyInstance._ensureInitialized?.();
-
+            // Initialise indicators before replaying completed history. A provider's
+            // current forming candle is seeded separately and is not counted or
+            // applied to indicators until it closes, preserving the warmup/live seam.
             let ingestedBars = 0;
-            for (const bar of bars) {
+            let formingCandleSeeded = false;
+            const orderedBars = bars
+                .filter((bar) => bar && Number.isFinite(Number(bar.time)))
+                .slice()
+                .sort((a, b) => Number(a.time) - Number(b.time));
+            for (const bar of orderedBars) {
                 if (signal?.aborted) return false;
                 if (!bar || !Number.isFinite(Number(bar.time))) continue;
                 const frame = new Frame();
@@ -682,14 +702,28 @@ class RuntimeLifecycle {
                     volume: Number(bar.volume || 0)
                 })) continue;
                 if (typeof strategyInstance.dataManager?.ingestBar !== "function") continue;
-                strategyInstance.dataManager.ingestBar(frame);
-                strategyInstance._indicatorManager?.updateIndicators?.(frame);
+
+                if (currentCandleStart !== null && frame.t >= currentCandleStart) {
+                    if (frame.t === currentCandleStart) {
+                        formingCandleSeeded = strategyInstance.dataManager.seedActiveCandle?.(frame) === true;
+                    }
+                    continue;
+                }
+
+                const ingested = strategyInstance.dataManager.ingestBar(frame);
+                if (!ingested) continue;
+                if (strategyInstance.dataManager.lastIngestResult?.replaced) {
+                    strategyInstance._indicatorManager?.reseedIndicators?.();
+                } else {
+                    strategyInstance._indicatorManager?.updateIndicators?.(frame);
+                    ingestedBars++;
+                }
                 if (typeof strategyInstance._evaluatePlotHistorical === "function") {
                     strategyInstance._evaluatePlotHistorical([frame]);
                 }
-                ingestedBars++;
             }
 
+            strategyInstance.dataManager.setDiscardNextActiveCandle?.(!formingCandleSeeded);
             if (ingestedBars < lookback) return false;
 
             const indicatorNames = strategyInstance._indicatorManager?.indicatorNames || [];
@@ -700,6 +734,9 @@ class RuntimeLifecycle {
 
             return true;
         } catch (e) {
+            if (e?.code === "INDICATOR_INITIALIZATION_FAILED" || e?.constructor?.name === "ConfigError") {
+                throw e;
+            }
             if (!signal?.aborted) {
                 const failure = classifyWarmupFailure(e);
                 const provider = dataConnectionSnapshot?.connectorType ||

@@ -11,6 +11,7 @@ jest.mock("@data", () => ({
 
 const RuntimeLifecycle = require("../core/runtime/RuntimeLifecycle");
 const { Strategy } = require("corex-strategy-engine");
+const StrategyDataManager = require("corex-strategy-engine/src/StrategyDataManager");
 
 const BARS = [
     { time: 60_000, open: 1.1, high: 1.12, low: 1.09, close: 1.11, volume: 1 },
@@ -21,12 +22,13 @@ const BARS = [
 function makeStrategy() {
     return {
         timeframe: "1m",
+        tfMs: 60_000,
         lookback: 3,
         onStart: jest.fn(),
         onBar: jest.fn(),
         onTick: jest.fn(),
         _ensureInitialized: jest.fn(),
-        dataManager: { ingestBar: jest.fn() },
+        dataManager: { ingestBar: jest.fn(() => ({})) },
         _indicatorManager: { updateIndicators: jest.fn() }
     };
 }
@@ -54,6 +56,70 @@ describe("RuntimeLifecycle warmup pre-roll (R2)", () => {
         expect(strategy.onStart).not.toHaveBeenCalled();
         expect(strategy.onBar).not.toHaveBeenCalled();
         expect(strategy.onTick).not.toHaveBeenCalled();
+    });
+
+    test("moves the forming historical candle into the live active candle without counting it as warmup", async () => {
+        const now = 240_500;
+        const dateNow = jest.spyOn(Date, "now").mockReturnValue(now);
+        try {
+            const strategy = makeStrategy();
+            strategy.tfMs = 60_000;
+            strategy.dataManager = new StrategyDataManager({ symbols: ["EURUSD"], maxHistory: 10 });
+            const ingestSpy = jest.spyOn(strategy.dataManager, "ingestBar");
+            const seedSpy = jest.spyOn(strategy.dataManager, "seedActiveCandle");
+            const bars = [
+                ...BARS,
+                { time: 240_000, open: 1.13, high: 1.15, low: 1.12, close: 1.14, volume: 2 }
+            ];
+            const provider = { fetchHistory: jest.fn(async () => bars) };
+            const lifecycle = makeLifecycle();
+
+            const ok = await lifecycle._warmup(strategy, PROFILE, provider, null, null);
+
+            expect(ok).toBe(true);
+            expect(provider.fetchHistory).toHaveBeenCalledWith(expect.objectContaining({ outputsize: 4 }));
+            expect(ingestSpy).toHaveBeenCalledTimes(3);
+            expect(seedSpy).toHaveBeenCalledTimes(1);
+            expect(strategy.dataManager.getLookbackWindow("EURUSD")).toHaveLength(3);
+            expect(strategy.dataManager.getActiveCandle("EURUSD")).toEqual({
+                time: 240_000, open: 1.13, high: 1.15, low: 1.12, close: 1.14, volume: 2
+            });
+            expect(strategy.dataManager.discardNextActiveCandle).toBe(false);
+            expect(strategy._indicatorManager.updateIndicators).toHaveBeenCalledTimes(3);
+        } finally {
+            dateNow.mockRestore();
+        }
+    });
+
+    test("marks the first live-built candle for discard when history has no forming candle", async () => {
+        const dateNow = jest.spyOn(Date, "now").mockReturnValue(240_500);
+        try {
+            const strategy = makeStrategy();
+            strategy.dataManager = new StrategyDataManager({ symbols: ["EURUSD"], maxHistory: 10 });
+            const provider = { fetchHistory: jest.fn(async () => BARS) };
+            const lifecycle = makeLifecycle();
+
+            await expect(lifecycle._warmup(strategy, PROFILE, provider, null, null)).resolves.toBe(true);
+
+            expect(strategy.dataManager.getActiveCandle("EURUSD")).toBeNull();
+            expect(strategy.dataManager.discardNextActiveCandle).toBe(true);
+        } finally {
+            dateNow.mockRestore();
+        }
+    });
+
+    test("indicator initialization errors fail warmup instead of cold-starting the runtime", async () => {
+        const strategy = makeStrategy();
+        strategy._ensureInitialized = jest.fn(() => {
+            const error = new Error("Indicator 'macd' failed to initialize: invalid MACD period");
+            error.code = "INDICATOR_INITIALIZATION_FAILED";
+            throw error;
+        });
+        const provider = { fetchHistory: jest.fn(async () => BARS) };
+        const lifecycle = makeLifecycle();
+
+        await expect(lifecycle._warmup(strategy, PROFILE, provider, null, null))
+            .rejects.toThrow(/Indicator 'macd' failed to initialize/);
     });
 
     test("a provider failure cold-starts with a typed diagnostic and no ReferenceError", async () => {
@@ -128,6 +194,24 @@ describe("RuntimeLifecycle warmup pre-roll (R2)", () => {
             lifecycle._warmup(strategy, { ...PROFILE, symbol: "EURUSD" }, provider, null, null)
         ).resolves.toBe(false);
         expect(strategy.dataManager.ingestBar).toHaveBeenCalledTimes(BARS.length);
+    });
+
+    test("rejects a multi-symbol strategy before reserving or booting a runtime", async () => {
+        const strategy = { symbols: ["EURUSD", "BTCUSD"] };
+        const lifecycle = makeLifecycle();
+
+        await expect(lifecycle.boot({
+            runtimeId: "multi-symbol-runtime",
+            strategyInstance: strategy,
+            profile: {
+                ...PROFILE,
+                runtimeId: "multi-symbol-runtime",
+                mode: "PAPER",
+                accountId: "account-a",
+                userId: "user-a",
+                riskSettingsSnapshot: { maxDrawdownPct: 10 }
+            }
+        })).rejects.toThrow("MULTI_SYMBOL_RUNTIME_UNSUPPORTED");
     });
 
     test("honors abort without ingesting bars", async () => {

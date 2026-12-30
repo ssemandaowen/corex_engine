@@ -31,6 +31,23 @@ describe("kernel/CandleStore", () => {
         expect(store.get(3)).toBeNull();
     });
 
+    test("replaces the latest candle in every field without increasing store size", () => {
+        const store = new CandleStore(3);
+        const frame = new Frame();
+        push(store, frame, 1, 10);
+        push(store, frame, 2, 20);
+        expect(frame.load({
+            time: 2, open: 21, high: 25, low: 19, close: 24, volume: 200
+        })).toBe(true);
+
+        store.replaceLast(frame);
+
+        expect(store.size).toBe(2);
+        expect(store.get(1)).toEqual({
+            time: 2, open: 21, high: 25, low: 19, close: 24, volume: 200
+        });
+    });
+
     test("requires a Frame for the single pushFrame ingestion API", () => {
         const store = new CandleStore(2);
         expect(() => store.pushFrame({ time: 1 })).toThrow(/Frame/);
