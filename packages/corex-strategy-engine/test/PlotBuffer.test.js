@@ -35,6 +35,24 @@ describe("PlotBuffer & Charting Primitives", () => {
         expect(delta.marks).toHaveLength(1);
     });
 
+    test("same-series writes at one timestamp replace the point, including after a delta read", () => {
+        const buffer = new PlotBuffer({ maxSeriesCount: 2, maxPointsPerSeries: 10 });
+        buffer.plot("ema", 1, 1000);
+        buffer.plot("ema", 2, 1000);
+
+        expect(buffer.getPlotSnapshot().series.ema).toEqual([
+            { time: 1000, value: 2 }
+        ]);
+        expect(buffer.getPlotDelta().series.ema).toEqual([
+            { time: 1000, value: 2 }
+        ]);
+
+        buffer.plot("ema", 3, 1000);
+        expect(buffer.getPlotDelta().series.ema).toEqual([
+            { time: 1000, value: 3 }
+        ]);
+    });
+
     test("maxSeriesCount enforcement throws when exceeded", () => {
         const buffer = new PlotBuffer({ maxSeriesCount: 2, maxPointsPerSeries: 10 });
         buffer.plot("s1", 1);

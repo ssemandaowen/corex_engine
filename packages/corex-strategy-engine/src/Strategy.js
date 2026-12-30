@@ -308,13 +308,9 @@ class Strategy {
         for (const hook of hooks) {
             const fn = this[hook];
             if (typeof fn === "function" && fn !== Strategy.prototype[hook]) {
-                // onPlot is deliberately not bound to the Strategy instance.
-                // It is invoked with an undefined receiver so it cannot reach
-                // trading methods or private runtime state through `this`.
-                this._userHooks[hook] = hook === "onPlot" ? fn : fn.bind(this);
+                this._userHooks[hook] = fn.bind(this);
                 if (hook === "onPlot") {
-                    // Plot-only hook is never dispatched from _processData.
-                    // It is invoked explicitly by historical/live plot evaluators.
+                    // Plot-only hook is invoked explicitly by historical/live evaluators.
                 } else if (hook === "onBar") {
                     this.onBar = (packet) => this._processData(packet, { source: "bar" });
                 } else if (hook === "onTick") {
@@ -367,13 +363,17 @@ class Strategy {
         let pointsBefore = this.plotBuffer ? this.plotBuffer.snapshotPointCount() : 0;
         for (const frame of frames) {
             if (!frame || typeof frame !== "object") continue;
-            const packet = frame.toPacket ? frame.toPacket() : frame;
-            // Indicators have already advanced once for this frame in the
-            // market-data/warmup pipeline. Plot-context construction is read-only.
-            const ctx = this._ctxBuilder.buildPlotContext(packet, true);
-            const result = Reflect.apply(this._userHooks.onPlot, undefined, [ctx, packet]);
-            if (result && typeof result.then === "function") {
-                this.log?.warn?.(`[${this.id}] onPlot returned Promise; plotting hooks must be synchronous`);
+            try {
+                const packet = frame.toPacket ? frame.toPacket() : frame;
+                // Indicators have already advanced once for this frame in the
+                // market-data/warmup pipeline. Plot-context construction is read-only.
+                const ctx = this._ctxBuilder.buildPlotContext(packet, true);
+                const result = Reflect.apply(this._userHooks.onPlot, this, [ctx, packet]);
+                if (result && typeof result.then === "function") {
+                    this.log?.warn?.(`[${this.id}] onPlot returned Promise; plotting hooks must be synchronous`);
+                }
+            } catch (error) {
+                this.log?.error?.(`[${this.id}] historical onPlot failed: ${error?.message || error}`);
             }
         }
         const pointsAfter = this.plotBuffer ? this.plotBuffer.snapshotPointCount() : 0;
@@ -385,7 +385,7 @@ class Strategy {
         if (typeof this._userHooks.onPlot !== "function") return false;
         const normalized = packet instanceof Frame ? packet.toPacket() : packet;
         const ctx = this._ctxBuilder.buildPlotContext(normalized, isBar);
-        const result = Reflect.apply(this._userHooks.onPlot, undefined, [ctx, normalized]);
+        const result = Reflect.apply(this._userHooks.onPlot, this, [ctx, normalized]);
         if (result && typeof result.then === "function") {
             this.log?.warn?.(`[${this.id}] onPlot returned Promise; plotting hooks must be synchronous`);
         }
@@ -524,16 +524,16 @@ class Strategy {
                 // after onTick while retaining the already-advanced indicators.
                 barContext = this._ctxBuilder.buildContext(barPacket, true, null);
             }
+            if (typeof this._userHooks.onBar === "function") {
+                const barSignal = assertSyncHook("onBar", this._userHooks.onBar(barContext, barPacket));
+                if (!signal && barSignal) signal = barSignal;
+            }
             if (typeof this._evaluatePlotLive === "function") {
                 try {
                     this._evaluatePlotLive(barPacket, true, indicatorFrame);
                 } catch (error) {
                     this.log?.error?.(`[${this.id}] onPlot failed: ${error?.message || error}`);
                 }
-            }
-            if (typeof this._userHooks.onBar === "function") {
-                const barSignal = assertSyncHook("onBar", this._userHooks.onBar(barContext, barPacket));
-                if (!signal && barSignal) signal = barSignal;
             }
         }
 

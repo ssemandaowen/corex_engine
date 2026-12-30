@@ -79,6 +79,31 @@ describe("Strategy live tick-to-bar dispatch", () => {
         strategy.destroy();
     });
 
+    test("live plot runs after onStart and onBar and can read strategy params", () => {
+        const order = [];
+        class PlotOrderStrategy extends Strategy {
+            static symbols = ["EURUSD"];
+            static timeframe = "1m";
+            static params = { marker: { type: "number", default: 7 } };
+            onStart() { order.push("start"); }
+            onTick() { order.push("tick"); }
+            onBar() { order.push("bar"); }
+            onPlot(ctx) {
+                expect(this.params.marker).toBe(7);
+                order.push("plot");
+                ctx.plot("marker", this.params.marker);
+            }
+        }
+
+        const strategy = new PlotOrderStrategy({ symbols: ["EURUSD"], timeframe: "1m" });
+        strategy.onTick({ symbol: "EURUSD", time: 1_000, price: 1.1 });
+        strategy.onTick({ symbol: "EURUSD", time: 61_000, price: 1.2 });
+
+        expect(order).toEqual(["start", "tick", "tick", "bar", "plot"]);
+        expect(strategy.plotBuffer.getPlotSnapshot().series.marker).toHaveLength(1);
+        strategy.destroy();
+    });
+
     test("a tick signal takes priority over a bar signal on the closing tick", () => {
         class CompetingSignalsStrategy extends Strategy {
             static symbols = ["EURUSD"];

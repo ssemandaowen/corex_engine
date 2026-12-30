@@ -31,6 +31,7 @@ class PlotBuffer {
             series = {
                 time: new Float64Array(this.maxPointsPerSeries),
                 value: new Float64Array(this.maxPointsPerSeries),
+                version: new Float64Array(this.maxPointsPerSeries),
                 size: 0,
                 writeIndex: 0,
                 totalWritten: 0,
@@ -59,15 +60,27 @@ class PlotBuffer {
         } else if (!series.metadata) {
             series.metadata = this._normalizeMetadata(null);
         }
-        const idx = series.writeIndex;
-        series.time[idx] = timestamp;
-        series.value[idx] = val;
-
-        series.writeIndex = (series.writeIndex + 1) % this.maxPointsPerSeries;
-        if (series.size < this.maxPointsPerSeries) {
-            series.size++;
+        let existingIndex = -1;
+        for (let i = 0; i < series.size; i++) {
+            const idx = (series.writeIndex - series.size + i + this.maxPointsPerSeries) % this.maxPointsPerSeries;
+            if (series.time[idx] === timestamp) {
+                existingIndex = idx;
+                break;
+            }
         }
+
         series.totalWritten++;
+        if (existingIndex >= 0) {
+            series.value[existingIndex] = val;
+            series.version[existingIndex] = series.totalWritten;
+        } else {
+            const idx = series.writeIndex;
+            series.time[idx] = timestamp;
+            series.value[idx] = val;
+            series.version[idx] = series.totalWritten;
+            series.writeIndex = (series.writeIndex + 1) % this.maxPointsPerSeries;
+            if (series.size < this.maxPointsPerSeries) series.size++;
+        }
         this._notifyChange();
     }
 
@@ -149,24 +162,19 @@ class PlotBuffer {
         const seriesDelta = {};
 
         for (const [name, series] of this.seriesMap) {
-            const unreadCount = series.totalWritten - series.lastReadTotal;
-            if (unreadCount <= 0) continue;
+            if (series.totalWritten <= series.lastReadTotal) continue;
 
-            const count = Math.min(this.maxPointsPerSeries, unreadCount);
-            const points = new Array(count);
+            const points = [];
             const capacity = this.maxPointsPerSeries;
-            const writeIdx = series.writeIndex;
-
-            for (let i = 0; i < count; i++) {
-                const idx = (writeIdx - count + i + capacity) % capacity;
-                points[i] = {
-                    time: series.time[idx],
-                    value: series.value[idx]
-                };
+            for (let i = 0; i < series.size; i++) {
+                const idx = (series.writeIndex - series.size + i + capacity) % capacity;
+                if (series.version[idx] > series.lastReadTotal) {
+                    points.push({ time: series.time[idx], value: series.value[idx] });
+                }
             }
 
             series.lastReadTotal = series.totalWritten;
-            seriesDelta[name] = points;
+            if (points.length > 0) seriesDelta[name] = points;
         }
 
         const marksUnread = this.marksTotalWritten - this.marksLastReadTotal;
