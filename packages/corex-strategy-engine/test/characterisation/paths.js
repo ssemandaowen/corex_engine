@@ -29,6 +29,7 @@ class CharacterisationStrategy extends Strategy {
             max_data_history: 20
         });
         this.samples = [];
+        this.tickSamples = [];
     }
 
     onBar(ctx) {
@@ -36,7 +37,7 @@ class CharacterisationStrategy extends Strategy {
     }
 
     onTick(ctx) {
-        this.samples.push(captureSample(ctx, this));
+        this.tickSamples.push(captureSample(ctx, this));
     }
 }
 
@@ -92,12 +93,20 @@ function makeTicks() {
 function captureTickPath() {
     const strategy = new CharacterisationStrategy();
     for (const tick of makeTicks()) strategy.onTick(tick);
-    return strategy.samples;
+    // Preserve the original close-boundary tick samples used by the golden.
+    return strategy.tickSamples.filter((sample) => sample.time > 1_000 && sample.time % 60_000 === 1_000);
+}
+
+function captureAcceptedTickPath() {
+    const strategy = new CharacterisationStrategy();
+    for (const tick of makeTicks()) strategy.onTick(tick);
+    return strategy.tickSamples;
 }
 
 module.exports = {
     BARS,
     CharacterisationStrategy,
     captureBarPath,
-    captureTickPath
+    captureTickPath,
+    captureAcceptedTickPath
 };

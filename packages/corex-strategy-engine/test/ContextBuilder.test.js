@@ -88,6 +88,46 @@ describe("ContextBuilder", () => {
         expect(ctx.close).toBe(1.1050);
     });
 
+    test("ctx.position is derived from the broker snapshot, not optimistic strategy positions", () => {
+        const strategy = new MinimalStrategy();
+        strategy.positions = {
+            get: () => ({ side: "long", entryPrice: 1.25, quantity: 4, unrealizedPnL: 12 })
+        };
+        strategy._posSnapshot = {
+            positions: {},
+            openCount: 0,
+            totalUnrealized: 0
+        };
+        const builder = new ContextBuilder(strategy, null);
+        const ctx = builder.buildContext({
+            symbol: "EURUSD", time: 1000, price: 1.25, close: 1.25
+        }, false);
+
+        expect(ctx.position).toMatchObject({
+            side: "FLAT",
+            entryPrice: 0,
+            size: 0,
+            unrealizedPnL: 0
+        });
+
+        strategy._posSnapshot = {
+            positions: {
+                EURUSD: { side: "long", entryPrice: 1.2, quantity: 3, unrealizedPnl: 15 }
+            },
+            openCount: 1,
+            totalUnrealized: 15
+        };
+        builder.updateForPacket({
+            symbol: "EURUSD", time: 2000, price: 1.25, close: 1.25
+        }, false);
+        expect(ctx.position).toMatchObject({
+            side: "long",
+            entryPrice: 1.2,
+            size: 3,
+            unrealizedPnL: 15
+        });
+    });
+
     test("ctx.go.* command methods delegate to strategy", () => {
         const strategy = new MinimalStrategy();
         const builder = new ContextBuilder(strategy, null);

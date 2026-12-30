@@ -1,6 +1,7 @@
 "use strict";
 
 const MarketFeed = require("../src/MarketFeed").MarketFeed;
+const { bus, EVENTS } = require("@events/bus");
 
 function makeEntry(overrides = {}) {
     const instance = {
@@ -74,6 +75,53 @@ describe("MarketFeed runtime dispatch (R2)", () => {
         expect(fill.filled_at).toBe(1_700_000_000_000);
         expect(fill.executionId).toBe("exec-1");
         expect(fill.intent).toBe("ENTER");
+    });
+
+    test("dispatches broker-originated fills to the matching runtime exactly once", async () => {
+        const syncPositionSnapshot = jest.fn();
+        const entry = makeEntry({
+            instance: { _syncPositionSnapshot: syncPositionSnapshot }
+        });
+        const feed = new MarketFeed();
+        feed.setDeps({
+            registry: { forSymbol: () => [], get: (runtimeId) => runtimeId === entry.runtimeId ? entry : null },
+            onStrategyCrash: jest.fn()
+        });
+
+        feed.start();
+        const fill = {
+            runtimeId: entry.runtimeId,
+            symbol: "EURUSD",
+            side: "SELL",
+            quantity: 2,
+            price: 1.0985,
+            status: "FILLED",
+            executionId: "broker-stop-exec-1",
+            orderId: "broker-stop-order-1",
+            timestamp: 1_700_000_000_123
+        };
+        bus.emit(EVENTS.ORDER.FILLED, fill);
+        bus.emit(EVENTS.ORDER.FILLED, fill);
+        await feed._dispatchFill(entry, {
+            symbol: "EURUSD", side: "SELL", price: 1.0985, intent: "EXIT"
+        }, {
+            status: "FILLED", filled: 2, avgFillPrice: 1.0985,
+            executionId: "broker-stop-exec-1", orderId: "broker-stop-order-1"
+        });
+        feed.stop();
+
+        expect(entry.instance.onFill).toHaveBeenCalledTimes(1);
+        expect(syncPositionSnapshot).toHaveBeenCalledWith(entry.broker.getPositionSnapshot());
+        expect(syncPositionSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+            entry.instance.onFill.mock.invocationCallOrder[0]
+        );
+        expect(entry.instance.onFill).toHaveBeenCalledWith(expect.objectContaining({
+            symbol: "EURUSD",
+            side: "SELL",
+            quantity: 2,
+            fill_price: 1.0985,
+            executionId: "broker-stop-exec-1"
+        }));
     });
 
     test("does not dispatch onFill for rejected or unfilled orders", async () => {

@@ -135,12 +135,17 @@ class ContextBuilder {
     }
 
     _updatePosition(symbol) {
-        const pos = this.strategy.positions && this.strategy.positions.get ? this.strategy.positions.get(symbol) : null;
+        // Broker snapshot is authoritative. StrategyPositionManager is only a
+        // local signal-side helper and may contain pending or rejected intents.
+        const snapshot = this.strategy._posSnapshot;
+        const pos = snapshot && snapshot.positions && snapshot.positions[symbol]
+            ? snapshot.positions[symbol]
+            : null;
         const p = this._ctx.position;
         p.side = (pos && pos.side) || "FLAT";
-        p.entryPrice = (pos && (pos.entryPrice || pos.avgEntryPrice)) || 0;
-        p.size = (pos && (pos.quantity || pos.size)) || 0;
-        p.unrealizedPnL = (pos && pos.unrealizedPnL) || 0;
+        p.entryPrice = Number(pos && (pos.avgEntryPrice ?? pos.entryPrice)) || 0;
+        p.size = Number(pos && (pos.quantity ?? pos.size)) || 0;
+        p.unrealizedPnL = Number(pos && (pos.unrealizedPnL ?? pos.unrealizedPnl)) || 0;
     }
 
     _updateEngine() {
@@ -205,7 +210,7 @@ class ContextBuilder {
         };
         ctx.plot = (name, value, options = null) => {
             if (s.plotBuffer && typeof s.plotBuffer.plot === "function") {
-                s.plotBuffer.plot(name, value, ctx.time || Date.now(), options);
+                s.plotBuffer.plot(name, value, ctx.time, options);
             }
         };
         return Object.freeze(ctx);

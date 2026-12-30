@@ -39,6 +39,7 @@
       "^@utils/(.*)$": "<rootDir>/../../utils/$1",
       "^@data/(.*)$": "<rootDir>/src/$1",
       "^corex-broker-contract$": "<rootDir>/../corex-broker-contract/index.js",
+      "^corex-strategy-engine$": "<rootDir>/../corex-strategy-engine/index.js",
       "^@events/(.*)$": "<rootDir>/../../events/$1",
       "^@config/(.*)$": "<rootDir>/../../config/$1"
     }
