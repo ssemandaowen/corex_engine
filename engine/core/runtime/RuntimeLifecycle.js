@@ -712,7 +712,7 @@ class RuntimeLifecycle {
 
                 const ingested = strategyInstance.dataManager.ingestBar(frame);
                 if (!ingested) continue;
-                if (strategyInstance.dataManager.lastIngestResult?.replaced) {
+                if (strategyInstance.dataManager.lastIngestWasReplacement === true) {
                     strategyInstance._indicatorManager?.reseedIndicators?.();
                 } else {
                     strategyInstance._indicatorManager?.updateIndicators?.(frame);
