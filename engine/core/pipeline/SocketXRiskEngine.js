@@ -3,11 +3,11 @@
 const SignalProcessingEngine = require("./SignalProcessingEngine");
 
 const SocketXRiskEngine = {
-    check(broker, intent) {
+    check(broker, intent, context = {}) {
         const result = SignalProcessingEngine.validateForCommand({
             broker,
             intent,
-            runtimeId: "socket_x",
+            runtimeId: context.runtimeId || "socket_x",
         });
         if (!result?.accepted) {
             return {

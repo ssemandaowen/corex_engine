@@ -224,20 +224,33 @@ class SignalGenerationEngine {
             return null;
         }
 
-        // 4. Risk Guardrails: minBalance and maxDrawdownPct enforcement
+        // 4. Risk Guardrails: minBalance and maxDrawdownPct enforcement.
+        // Missing/stale accounting valuation is not zero equity: block new
+        // entries without fabricating a 100% drawdown.
         const broker = entry.broker;
         if (broker && typeof broker.getEquity === "function") {
-            const equity = broker.getEquity();
-            const initialCash = broker.initialCash || 0;
-            
+            const rawEquity = broker.getEquity();
+            const equity = rawEquity == null || rawEquity === "" ? NaN : Number(rawEquity);
+            const initialCash = Number(entry.riskInitialAllocation ?? broker.initialCash);
+            if (!Number.isFinite(equity) || !Number.isFinite(initialCash) || initialCash <= 0) {
+                bus.emit(EVENTS.SYSTEM.LOG, {
+                    message: `[RISK] ${runtimeId}: entry blocked because account valuation is unavailable.`,
+                    level: "warn",
+                    meta: { source: "POST_PROCESS_RISK", reason: "VALUATION_UNAVAILABLE" }
+                }, { userId: entry.userId });
+                return null;
+            }
+
             const minBalance = Number(entry.instance.params?.minBalance || 0);
             const maxDrawdownPct = Number(entry.instance.params?.maxDrawdownPct || 100);
-            const currentDrawdownPct = initialCash > 0 ? ((initialCash - equity) / initialCash) * 100 : 0;
+            const currentDrawdownPct = ((initialCash - equity) / initialCash) * 100;
 
             if (equity < minBalance || currentDrawdownPct >= maxDrawdownPct) {
-                this.logGuard("POST_PROCESS_RISK", false, { 
-                    equity, minBalance, currentDrawdownPct, maxDrawdownPct 
-                });
+                bus.emit(EVENTS.SYSTEM.LOG, {
+                    message: `[RISK] ${runtimeId}: entry blocked by configured balance/drawdown limits.`,
+                    level: "warn",
+                    meta: { source: "POST_PROCESS_RISK", equity, minBalance, currentDrawdownPct, maxDrawdownPct }
+                }, { userId: entry.userId });
                 return null;
             }
         }

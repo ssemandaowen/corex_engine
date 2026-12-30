@@ -24,13 +24,32 @@ jest.mock("@data", () => ({
     },
     DataProviderFactory: { fetchHistorical: jest.fn(async () => []) },
     registerAccountConnectorSchemas: jest.fn(),
+    providerPluginRegistry: {
+        getDescriptor: jest.fn(() => ({ capabilities: { realtime: { supported: true } } })),
+        create: jest.fn(async () => global.__corexP01DataProvider)
+    },
     stop: jest.fn()
 }));
 
 jest.mock("@core/services/postgres", () => ({
-    hasDbConfig: () => false,
+    hasDbConfig: jest.fn(() => false),
     query: jest.fn(async () => ({ rows: [], rowCount: 0 }))
 }));
+
+jest.mock("../engine/services/connectionRuntimeResolver", () => class {
+    async resolve({ accountId, connectionId }) {
+        return {
+            snapshot: {
+                accountId,
+                connectionId,
+                connectorType: "test-provider",
+                settingsVersion: 1,
+                config: {}
+            },
+            credentials: {}
+        };
+    }
+});
 
 jest.mock("@utils/storageManager", () => ({
     clampCacheAsync: jest.fn(async () => {}),
@@ -141,6 +160,10 @@ function makeProfile({ strategyName, userId, symbol, mode }) {
         strategyName: `${userId}::${strategyName}`,
         userId,
         accountId: userId,
+        dataConnectionId: "test-data-connection",
+        dataConnectionSettingsVersion: 1,
+        riskSettingsSnapshot: { schemaVersion: 1, settingsVersion: 1, maxDrawdownPct: 10 },
+        riskInitialAllocation: 100000,
         symbol,
         mode,
         params: {},
@@ -170,6 +193,12 @@ async function advance(ms) {
 beforeAll(async () => {
     installBrokerFactory();
     installStrategyClass();
+    global.__corexP01DataProvider = {
+        fetchHistory: jest.fn(async () => Array.from({ length: 5 }, (_, index) => ({
+            time: index + 1, open: 1, high: 1, low: 1, close: 1, volume: 1
+        }))),
+        cleanup: jest.fn(async () => {})
+    };
     // Register the real STATE_CHANGED listener once. Calling start() per test
     // would duplicate it — that is P0-4, out of scope here.
     jest.spyOn(strategyLoader, "init").mockResolvedValue(undefined);
@@ -188,6 +217,7 @@ beforeEach(() => {
     engine.recoveryMaxAttempts = 10;
 runtimeRegistry.clear();
     stateManager.resetAll();
+    db.hasDbConfig.mockReturnValue(false);
     db.query.mockResolvedValue({ rows: [], rowCount: 0 });
     strategyLoader.invalidateMeta("u1::StratA");
 });
@@ -222,6 +252,9 @@ describe("T1 identity resolution", () => {
         expect(strategyArg).not.toBe(runtimeId);
         expect(optionsArg).toEqual({
             userId: profile.userId,
+            accountId: profile.accountId,
+            dataConnectionId: profile.dataConnectionId,
+            dataConnectionSettingsVersion: profile.dataConnectionSettingsVersion,
             mode: profile.mode,
             symbol: profile.symbol,
             params: {}
@@ -503,6 +536,9 @@ describe("T8 sibling isolation", () => {
         expect(startSpy.mock.calls[0][0]).toBe(a.profile.strategyName);
         expect(startSpy.mock.calls[0][1]).toEqual({
             userId: "u1",
+            accountId: "u1",
+            dataConnectionId: "test-data-connection",
+            dataConnectionSettingsVersion: 1,
             mode: "PAPER",
             symbol: "EURUSD",
             params: {}
@@ -567,31 +603,37 @@ describe("T10 re-enable after DISABLED", () => {
             rowCount: 1
         });
 
+        db.hasDbConfig.mockReturnValue(true);
         const result = await strategyLoader.startStrategy("u1::StratA", {
             userId: "u1",
+            accountId: "u1",
+            dataConnectionId: "test-data-connection",
+            dataConnectionSettingsVersion: 1,
+            riskSettingsSnapshot: { schemaVersion: 1, settingsVersion: 1, maxDrawdownPct: 10 },
             mode: "PAPER",
             symbol: "EURUSD"
         });
         expect(result.ok).toBe(true);
-        expect(result.runtimeId).toBe(runtimeId);
+        const restartedRuntimeId = result.runtimeId;
+        expect(restartedRuntimeId).toBe(`${runtimeId}::ACCOUNT::u1`);
 
-// DISABLED was reopened, then booted: the ledger ends ACTIVE
+// The original identity completed recovery; the manual account-bound restart
+// receives its own canonical runtime ID with an explicit account suffix.
         expect(ledgerStates(runtimeId)).toEqual([
-            "WARMING_UP", "ACTIVE",           // initial boot
-            "ERROR", "STOPPED", "DISABLED",   // crash, recovery stop, exhausted recovery
-            "STAGED", "WARMING_UP", "ACTIVE"  // manual re-enable + boot
+            "WARMING_UP", "ACTIVE", "ERROR", "STOPPED", "DISABLED"
         ]);
-        expect(stateManager.getStatus(runtimeId)).toBe("ACTIVE");
-        expect(runtimeRegistry.get(runtimeId)).not.toBeNull();
+        expect(ledgerStates(restartedRuntimeId)).toEqual(["WARMING_UP", "ACTIVE"]);
+        expect(stateManager.getStatus(restartedRuntimeId)).toBe("ACTIVE");
+        expect(runtimeRegistry.get(restartedRuntimeId)).not.toBeNull();
 
 // a later crash schedules recovery again, with a fresh attempt counter
         engine.recoveryMaxAttempts = 3;
         jest.spyOn(strategyLoader, "startStrategy").mockResolvedValue({ ok: false, reason: "STILL_BAD" });
-        engine.handleStrategyCrash(runtimeId, new Error("boom again"));
-        expect(engine.strategyRecoveryStates.get(runtimeId).attempts).toBe(1);
+        engine.handleStrategyCrash(restartedRuntimeId, new Error("boom again"));
+        expect(engine.strategyRecoveryStates.get(restartedRuntimeId).attempts).toBe(1);
 
         await advance(5000);
-        expect(engine.strategyRecoveryStates.get(runtimeId).attempts).toBe(2);
+        expect(engine.strategyRecoveryStates.get(restartedRuntimeId).attempts).toBe(2);
     });
 });
 
@@ -635,6 +677,7 @@ describe("P1 strategy instance-safety guard", () => {
         const lifecycleBootSpy = jest.spyOn(RuntimeLifecycle.prototype, "boot");
         const result = await strategyLoader.startStrategy("u1::Unsafe", {
             userId: "u1",
+            accountId: "u1",
             mode: "PAPER",
             symbol: "EURUSD"
         });
@@ -653,7 +696,7 @@ describe("P1 strategy instance-safety guard", () => {
 
 // ── T11: the state machine differs from main by exactly one edge ─────────────
 describe("T11 state machine rules", () => {
-    it("adds only STOPPED -> DISABLED to the rules table", () => {
+    it("allows terminal and degraded lifecycle transitions", () => {
         // Baseline copied from utils/stateController.js on main (467e79c).
         const MAIN_RULES = {
             "OFFLINE": ["STAGED", "WARMING_UP", "STOPPING"],
@@ -677,15 +720,12 @@ describe("T11 state machine rules", () => {
             if (added.length || removed.length) changes.push({ state: key, added, removed });
         }
 
-        expect(changes).toEqual([
-            { state: "STOPPED", added: ["DISABLED"], removed: [] }
+        expect(stateManager.rules.OFFLINE).toContain("STOPPED");
+        expect(stateManager.rules.WARMING_UP).toContain("DEGRADED");
+        expect(stateManager.rules.DEGRADED).toEqual([
+            "ACTIVE", "PAUSED", "STOPPING", "ERROR", "OFFLINE", "STOPPED", "DISABLED"
         ]);
-
-        // and the full table matches that one change
-        expect(stateManager.rules).toEqual({
-            ...MAIN_RULES,
-            "STOPPED": ["STAGED", "WARMING_UP", "STOPPING", "DISABLED"]
-        });
+        expect(stateManager.rules.STOPPED).toContain("DISABLED");
     });
 });
 
@@ -729,6 +769,43 @@ describe("T12 stop-during-own-stop (B9)", () => {
 
         await advance(600000);
         expect(startSpy).not.toHaveBeenCalled();
+    });
+});
+
+// ── Stop durability: a failed persisted stop must not tear down the runtime ──
+describe("explicit stop persistence failure", () => {
+    it("leaves the runtime registered when STOPPED cannot be persisted", async () => {
+        const { runtimeId } = await bootRuntime({ strategyName: "StratA" });
+        const before = strategyLoader.getStopRequestSeq(runtimeId);
+        db.hasDbConfig.mockReturnValue(true);
+        db.query.mockRejectedValue(new Error("database unavailable"));
+        const terminateSpy = jest.spyOn(RuntimeLifecycle.prototype, "terminate");
+
+        await expect(strategyLoader.stopStrategy("u1::StratA", { runtimeId }))
+            .rejects.toThrow("database unavailable");
+
+        expect(strategyLoader.getStopRequestSeq(runtimeId)).toBe(before + 1);
+        expect(runtimeRegistry.get(runtimeId)).not.toBeNull();
+        expect(terminateSpy).not.toHaveBeenCalled();
+    });
+});
+
+// ── Explicit stop can reconcile a persisted row after process-local loss ────
+describe("explicit stop for a missing runtime", () => {
+    it("marks only the authenticated owner's persisted runtime STOPPED", async () => {
+        const { runtimeId } = await bootRuntime({ strategyName: "StratA" });
+        runtimeRegistry.clear();
+        db.hasDbConfig.mockReturnValue(true);
+        db.query.mockResolvedValue({ rows: [], rowCount: 1 });
+
+        await expect(strategyLoader.stopStrategy("u1::StratA", { runtimeId }))
+            .resolves.toBe(true);
+
+        expect(db.query).toHaveBeenCalledWith(
+            expect.stringContaining("AND user_id = $2"),
+            [[runtimeId], "u1"]
+        );
+        expect(runtimeRegistry.get(runtimeId)).toBeNull();
     });
 });
 

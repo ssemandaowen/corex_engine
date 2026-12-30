@@ -1,7 +1,7 @@
 # Accounts workspace closeout
 
 **Date:** 2026-11-26
-**Status:** Account identity and provider-connection management implemented; end-to-end provider runtime use and journal-backed Funds & Risk remain open.
+**Status:** Account identity and provider-connection management implemented; ledger-backed Funds & Risk UI now consumes the account snapshot route, while browser visual acceptance, disposable-DB provider/runtime binding and real provider verification remain open.
 
 ## Implemented in this pass
 
@@ -39,6 +39,16 @@
 - Added SweetAlert-style confirmation dialog treatment for account archive and connector revoke. Errors from archive/restore/revoke now surface in a shared dismissible action-error panel. Archive remains the safe user-facing lifecycle action; permanent deletion is intentionally not exposed because account references are retained by trading history and runtimes.
 - Verification after this update: frontend TypeScript check PASS; frontend tests **17/17 PASS**; `corex-accounts` package tests **8/8 PASS**; `settingsController.test.js` **12/12 PASS**; `TradingAccountRepository.test.js` **5/5 PASS**; connector service and shim syntax checks PASS.
 - **Not yet closed:** the engine process has not been restarted, so backend registry changes are source-level until restart. Provider-to-runtime connection pinning and per-runtime provider instance isolation remain open. Funds & Risk remains unimplemented beyond the truthful ledger boundary: the approved architecture requires A1 domain decisions and the `corex-accounting` package before any financial values or funding/risk write controls can be exposed. No migration or account/credential mutation was performed.
+
+## Update — 2026-12-14
+
+- Added `accountsApi.accounting(accountId)` for `GET /api/accounts/:accountId/accounting`.
+- Added typed Zod validation for the journal-derived account snapshot, positions and exact-decimal string fields.
+- Replaced the Funds & Risk placeholder with server snapshot loading, unavailable, equity/margin/position and valuation-status UI.
+- Frontend typecheck: PASS.
+- Frontend tests: 56/56 PASS.
+- High-memory Vite build with 4096 MB heap: PASS; 3209 modules transformed and dist/ produced in 10m33s. Chunk-size warnings remain for Monaco and main bundles.
+- No browser screenshot or authenticated interaction was produced. Ports 3000, 5173 and 5174 were offline, and no runtime restart was performed.
 
 ## Safety
 

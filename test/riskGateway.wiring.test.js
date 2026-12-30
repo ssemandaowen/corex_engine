@@ -3,24 +3,16 @@
 const { RiskGateway } = require("../packages/corex-gateway/src/socketx/RiskGateway");
 const { SocketXRiskEngine } = require("../engine/core/pipeline/SocketXRiskEngine");
 
-describe("RiskGateway risk engine injection", () => {
+describe("RiskGateway risk engine behavior", () => {
     beforeEach(() => {
-        RiskGateway.setRiskEngine(null);
-        RiskGateway._engineInjected = false;
-    });
-
-    test("setRiskEngine marks engine as injected", () => {
-        expect(RiskGateway._engineInjected).toBe(false);
-        RiskGateway.setRiskEngine(SocketXRiskEngine);
-        expect(RiskGateway._engineInjected).toBe(true);
-        expect(RiskGateway._riskEngine).toBe(SocketXRiskEngine);
+        RiskGateway.setExecutionAuthority(null);
     });
 
     test("SocketXRiskEngine.check rejects drawdown breach", () => {
         const mockBroker = {
             getEquity: () => 800,
             initialCash: 1000,
-            getPositionSnapshot: () => ({ side: "FLAT" }),
+            getPositionSnapshot: () => ({ positions: {} }),
         };
         const intent = { intent: "ENTER", side: "long", symbol: "EURUSD" };
 
@@ -33,19 +25,18 @@ describe("RiskGateway risk engine injection", () => {
         const mockBroker = {
             getEquity: () => 950,
             initialCash: 1000,
-            getPositionSnapshot: () => ({ side: "FLAT" }),
+            getPositionSnapshot: () => ({ positions: {} }),
         };
         const intent = { intent: "ENTER", side: "long", symbol: "EURUSD" };
 
-        const result = SocketXRiskEngine.check(mockBroker, intent);
-        expect(result).toBeNull();
+        expect(SocketXRiskEngine.check(mockBroker, intent)).toBeNull();
     });
 
     test("SocketXRiskEngine.check blocks ENTER when already in position", () => {
         const mockBroker = {
             getEquity: () => 1000,
             initialCash: 1000,
-            getPositionSnapshot: () => ({ side: "long" }),
+            getPositionSnapshot: () => ({ positions: { EURUSD: { side: "long" } } }),
         };
         const intent = { intent: "ENTER", side: "long", symbol: "EURUSD" };
 
@@ -58,121 +49,106 @@ describe("RiskGateway risk engine injection", () => {
         const mockBroker = {
             getEquity: () => 1000,
             initialCash: 1000,
-            getPositionSnapshot: () => ({ side: "long" }),
+            getPositionSnapshot: () => ({ positions: { EURUSD: { side: "long" } } }),
         };
         const intent = { intent: "ENTER", side: "long", symbol: "EURUSD", allowScaling: true };
 
-        const result = SocketXRiskEngine.check(mockBroker, intent);
-        expect(result).toBeNull();
-    });
-
-    test("submit uses injected engine when set", async () => {
-        RiskGateway.setRiskEngine(SocketXRiskEngine);
-
-        const accountId = "cx_pap_01HZX89K329RVTNABCDEF1234";
-        const mockBroker = {
-            handle: jest.fn().mockResolvedValue({ status: "FILLED", orderId: "o1", avgFillPrice: 1.1 }),
-            initialize: jest.fn().mockResolvedValue(),
-            getEquity: () => 800,
-            initialCash: 1000,
-            getPositionSnapshot: () => ({ side: "FLAT" }),
-        };
-        RiskGateway.registerBroker(accountId, mockBroker);
-
-        const command = {
-            runtimeId: accountId,
-            mode: "paper",
-            payload: { action: "BUY", symbol: "EURUSD", quantity: 1 },
-        };
-
-        const result = await RiskGateway.submit({ connection: {}, command });
-        expect(result.status).toBe("REJECTED");
-        expect(result.reasonCode).toBe("RISK_LIMIT_EXCEEDED");
-    });
-
-    test("submit throws in production when no engine injected", async () => {
-        const originalEnv = process.env.NODE_ENV;
-        process.env.NODE_ENV = "production";
-        delete process.env.JEST_WORKER_ID;
-
-        const accountId = "cx_pap_01HZX89K329RVTNABCDEF1234";
-        const mockBroker = {
-            handle: jest.fn().mockResolvedValue({ status: "FILLED", orderId: "o1", avgFillPrice: 1.1 }),
-            initialize: jest.fn().mockResolvedValue(),
-            getEquity: () => 950,
-            initialCash: 1000,
-            getPositionSnapshot: () => ({ side: "FLAT" }),
-        };
-        RiskGateway.registerBroker(accountId, mockBroker);
-
-        const command = {
-            runtimeId: accountId,
-            mode: "paper",
-            payload: { action: "BUY", symbol: "EURUSD", quantity: 1 },
-        };
-
-        await expect(RiskGateway.submit({ connection: {}, command }))
-            .rejects
-            .toThrow("RiskGateway: no risk engine injected");
-
-        process.env.NODE_ENV = originalEnv;
-    });
-
-    test("submit warns in test when no engine injected", async () => {
-        const originalEnv = process.env.NODE_ENV;
-        process.env.NODE_ENV = "test";
-
-        const accountId = "cx_pap_01HZX89K329RVTNABCDEF1234";
-        const mockBroker = {
-            handle: jest.fn().mockResolvedValue({ status: "FILLED", orderId: "o1", avgFillPrice: 1.1 }),
-            initialize: jest.fn().mockResolvedValue(),
-            getEquity: () => 950,
-            initialCash: 1000,
-            getPositionSnapshot: () => ({ side: "FLAT" }),
-        };
-        RiskGateway.registerBroker(accountId, mockBroker);
-
-        const command = {
-            runtimeId: accountId,
-            mode: "paper",
-            payload: { action: "BUY", symbol: "EURUSD", quantity: 1 },
-        };
-
-        const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
-
-        const result = await RiskGateway.submit({ connection: {}, command });
-        expect(result.status).toBe("FILLED");
-        expect(warnSpy).toHaveBeenCalledWith(
-            expect.stringContaining("No risk engine injected")
-        );
-
-        warnSpy.mockRestore();
-        process.env.NODE_ENV = originalEnv;
+        expect(SocketXRiskEngine.check(mockBroker, intent)).toBeNull();
     });
 });
 
-describe("Engine startup wiring", () => {
-    test("_wireSocketX injects SocketXRiskEngine into RiskGateway", () => {
+describe("RiskGateway ExecutionAuthority routing", () => {
+    beforeEach(() => {
+        RiskGateway.setExecutionAuthority(null);
+    });
+
+    afterEach(() => {
+        RiskGateway.setExecutionAuthority(null);
+    });
+
+    test("delegates Socket_X commands with separate account and runtime identities", async () => {
+        const authority = { submit: jest.fn().mockResolvedValue({ status: "FILLED", orderId: "o1" }) };
+        RiskGateway.setExecutionAuthority(authority);
+
+        const connection = {
+            accountId: "cx_pap_account-1",
+            runtimeId: "u1::Alpha::EURUSD::PAPER",
+        };
+        const command = {
+            messageId: "message-1",
+            runtimeId: connection.runtimeId,
+            payload: {
+                action: "BUY",
+                symbol: "EURUSD",
+                quantity: 1,
+                orderType: "MARKET",
+                stopLoss: 1.09,
+                takeProfit: 1.12,
+                limitPrice: 1.1,
+                targetPositionId: "position-1",
+                targetOrderId: "order-1",
+            },
+        };
+
+        await expect(RiskGateway.submit({ connection, command })).resolves.toMatchObject({ status: "FILLED" });
+        expect(authority.submit).toHaveBeenCalledWith({
+            runtimeId: connection.runtimeId,
+            accountId: connection.accountId,
+            source: "socketx",
+            idempotencyKey: command.messageId,
+            intent: {
+                action: "BUY",
+                symbol: "EURUSD",
+                quantity: 1,
+                orderType: "MARKET",
+                stopLoss: 1.09,
+                takeProfit: 1.12,
+                limitPrice: 1.1,
+                targetPositionId: "position-1",
+                targetOrderId: "order-1",
+            },
+        });
+    });
+
+    test("fails closed when ExecutionAuthority is missing without broker fallback", async () => {
+        const result = await RiskGateway.submit({
+            connection: { accountId: "cx_pap_account-1", runtimeId: "u1::Alpha::EURUSD::PAPER" },
+            command: {
+                messageId: "message-1",
+                payload: { action: "BUY", symbol: "EURUSD", quantity: 1 },
+            },
+        });
+
+        expect(result).toMatchObject({
+            status: "REJECTED",
+            reasonCode: "BROKER_ERROR",
+        });
+        expect(RiskGateway.registerBroker).toBeUndefined();
+    });
+
+    test("maps authority errors to rejection results", async () => {
+        const authority = {
+            submit: jest.fn().mockRejectedValue(Object.assign(new Error("runtime missing"), {
+                reasonCode: "RUNTIME_NOT_FOUND",
+            })),
+        };
+        RiskGateway.setExecutionAuthority(authority);
+
+        const result = await RiskGateway.submit({
+            connection: { accountId: "cx_pap_account-1", runtimeId: "u1::Alpha::EURUSD::PAPER" },
+            command: { messageId: "message-1", payload: { action: "BUY", symbol: "EURUSD", quantity: 1 } },
+        });
+
+        expect(result).toMatchObject({ status: "REJECTED", reasonCode: "NOT_FOUND" });
+    });
+
+    test("engine startup injects the ExecutionAuthority instance", () => {
         const fs = require("fs");
         const path = require("path");
         const enginePath = path.join(__dirname, "../engine/core/engine.js");
         const engineSource = fs.readFileSync(enginePath, "utf8");
 
-        expect(engineSource).toContain("RiskGateway.setRiskEngine(SocketXRiskEngine)");
-        expect(engineSource).toContain("_wireSocketX()");
-        expect(engineSource).toContain("SocketXRiskEngine");
-    });
-
-    test("RiskGateway.setRiskEngine accepts SocketXRiskEngine and marks injection", () => {
-        const originalInjected = RiskGateway._engineInjected;
-        const originalEngine = RiskGateway._riskEngine;
-
-        RiskGateway.setRiskEngine(SocketXRiskEngine);
-
-        expect(RiskGateway._engineInjected).toBe(true);
-        expect(RiskGateway._riskEngine).toBe(SocketXRiskEngine);
-
-        RiskGateway._engineInjected = originalInjected;
-        RiskGateway._riskEngine = originalEngine;
+        expect(engineSource).toContain("ExecutionAuthority.instance = new ExecutionAuthority(");
+        expect(engineSource).toContain("RiskGateway.setExecutionAuthority(ExecutionAuthority.instance)");
     });
 });

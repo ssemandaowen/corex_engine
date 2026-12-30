@@ -123,6 +123,10 @@ function normalizeLine(line, index) {
     const unitPrice = line.unitPrice === undefined || line.unitPrice === null
         ? null
         : assertPositiveDecimal(line.unitPrice, { field: `journalLine[${index}].unitPrice`, scale: 18 });
+    const lotId = assertOptionalString(line.lotId, `journalLine[${index}].lotId`, { maxLength: 128 });
+    if (lotId !== null && /\s/.test(lotId)) {
+        fail(ERROR_CODES.LOT_INVALID, `journalLine[${index}].lotId must not contain whitespace.`, { index, lotId });
+    }
 
     return {
         journalLineId: assertOptionalString(line.journalLineId, `journalLine[${index}].journalLineId`, { maxLength: 128 }),
@@ -134,6 +138,7 @@ function normalizeLine(line, index) {
         denominationKey: denomination.key,
         quantity,
         unitPrice,
+        lotId,
         feeCategory: assertOptionalString(line.feeCategory, `journalLine[${index}].feeCategory`, { maxLength: 64 }),
         taxCategory: assertOptionalString(line.taxCategory, `journalLine[${index}].taxCategory`, { maxLength: 64 }),
         description: assertOptionalString(line.description, `journalLine[${index}].description`, { maxLength: 200 }),

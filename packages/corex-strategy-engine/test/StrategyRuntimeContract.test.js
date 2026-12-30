@@ -97,6 +97,40 @@ describe("Strategy runtime contract (R2)", () => {
         expect(strategy.onBar(BAR)).toBeNull();
     });
 
+    test("strategy account snapshot is immutable and contains no broker capability or secrets", () => {
+        const strategy = new Strategy(makeConfig());
+        strategy._attachRuntime({
+            accountSnapshot: {
+                balance: "1000",
+                equity: "1100",
+                currency: "USD",
+                accountId: "private-account",
+                apiKey: "must-not-cross",
+                config: { token: "must-not-cross" }
+            },
+            positionSnapshot: { positions: {}, openCount: 0, totalUnrealized: 0 },
+            mode: "PAPER",
+            runtimeId: "runtime-contract",
+            symbol: "EURUSD"
+        });
+
+        const snapshot = strategy.getAccountSnapshot();
+        expect(snapshot).toEqual({ balance: 1000, equity: 1100 });
+        expect(Object.isFrozen(snapshot)).toBe(true);
+        expect(strategy).not.toHaveProperty("_brokerRef");
+        expect(snapshot).not.toHaveProperty("apiKey");
+        expect(snapshot).not.toHaveProperty("config");
+    });
+
+    test("reuses a trusted frozen account snapshot without hot-path cloning", () => {
+        const strategy = new Strategy(makeConfig());
+        const snapshot = Object.freeze({ balance: 1000, equity: 1100 });
+
+        strategy._syncAccountSnapshot(snapshot);
+
+        expect(strategy.getAccountSnapshot()).toBe(snapshot);
+    });
+
     test("destroy is idempotent, runs onStop without onStart, and returns one promise", () => {
         const calls = [];
         class StopOnce extends Strategy {

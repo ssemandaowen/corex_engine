@@ -10,6 +10,7 @@ const MetaApiConnector = require("../src/connectors/MetaApiConnector");
 describe("RuntimeBrokerFactory", () => {
     beforeEach(() => {
         factory.destroyAll();
+        factory.setAccountingStateProvider(null);
     });
 
     test("is a singleton instance", () => {
@@ -36,6 +37,24 @@ describe("RuntimeBrokerFactory", () => {
         expect(broker).toBeInstanceOf(CoreXPaperDriver);
         expect(broker.mode).toBe("PAPER");
         expect(broker.initialCash).toBe(PAPER_BROKER_DEFAULTS.INITIAL_CASH);
+    });
+
+    test("injects the shared accounting state provider into every PAPER driver", () => {
+        const accountingStateProvider = {
+            ensurePaperAccount: jest.fn(),
+            getAccountSnapshot: jest.fn(),
+            evaluateOrderMargin: jest.fn(),
+            updatePriceObservation: jest.fn(),
+        };
+        factory.setAccountingStateProvider(accountingStateProvider);
+        const broker = factory.createBroker(MODES.PAPER, {
+            runtimeId: "u1::strat::EURUSD::PAPER",
+            symbol: "EURUSD",
+            userId: "u1",
+            accountId: "cx_pap_provider",
+        });
+
+        expect(broker.accountingStateProvider).toBe(accountingStateProvider);
     });
 
     test("isolates paper broker identity by trading account", () => {

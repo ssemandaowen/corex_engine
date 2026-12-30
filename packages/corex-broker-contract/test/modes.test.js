@@ -5,6 +5,121 @@ const CoreXPaperDriver = require("../src/drivers/CoreXPaperDriver");
 const MetaApiDriver = require("../src/drivers/MetaApiDriver");
 const { bus, EVENTS } = require("@events/bus");
 
+function createPaperAccountingHarness(initialCash = 10000, fillStatus = "POSTED") {
+    let snapshot = {
+        accountId: "account-a",
+        bookId: "book-paper-a",
+        mode: "PAPER",
+        currency: "USD",
+        balance: String(initialCash),
+        cashByCurrency: { USD: String(initialCash) },
+        equity: String(initialCash),
+        usedMargin: "0",
+        availableMargin: String(initialCash),
+        positions: {},
+        openCount: 0,
+        totalUnrealized: null,
+        valuationStatus: "FRESH",
+    };
+
+    const provider = {
+        ensurePaperAccount: jest.fn(async () => snapshot),
+        getAccountSnapshot: jest.fn(async () => snapshot),
+        evaluateOrderMargin: jest.fn(async ({ quantity, price, leverage = "1" }) => {
+            if (snapshot.equity == null || snapshot.usedMargin == null) {
+                return { allowed: false, reason: "ACCOUNTING_VALUATION_UNAVAILABLE" };
+            }
+            const additionalMargin = Math.abs(Number(quantity)) * Number(price) / Number(leverage || 1);
+            return {
+                allowed: Number(snapshot.usedMargin) + additionalMargin <= Number(snapshot.equity),
+                reason: Number(snapshot.usedMargin) + additionalMargin <= Number(snapshot.equity) ? null : "INSUFFICIENT_MARGIN",
+            };
+        }),
+        updatePriceObservation: jest.fn(async ({ instrumentId, price, leverage = "1" }) => {
+            const symbol = String(instrumentId).replace(/^[^:]+:/, "");
+            const existing = snapshot.positions[symbol];
+            if (!existing) return snapshot;
+            const signedQuantity = Number(existing.signedQuantity);
+            const marketValue = signedQuantity * Number(price);
+            const equity = Number(snapshot.balance) + marketValue;
+            const usedMargin = Math.abs(marketValue) / Number(leverage || 1);
+            snapshot = {
+                ...snapshot,
+                equity: String(equity),
+                usedMargin: String(usedMargin),
+                availableMargin: String(equity - usedMargin),
+                positions: {
+                    ...snapshot.positions,
+                    [symbol]: { ...existing, markPrice: String(price), marketValue: String(marketValue) },
+                },
+            };
+            return snapshot;
+        }),
+    };
+
+    const onExecutionFill = jest.fn(async (event) => {
+        if (fillStatus !== "POSTED") return { accepted: true, status: fillStatus, inboxId: "inbox-pending" };
+        const symbol = event.symbol;
+        const current = snapshot.positions[symbol];
+        const signedBefore = Number(current?.signedQuantity || 0);
+        const signedDelta = event.side === "BUY" ? Number(event.quantity) : -Number(event.quantity);
+        const signedQuantity = signedBefore + signedDelta;
+        const balanceDelta = event.side === "BUY"
+            ? -(Number(event.quantity) * Number(event.price) + Number(event.commission || 0))
+            : (Number(event.quantity) * Number(event.price) - Number(event.commission || 0));
+        const balance = Number(snapshot.balance) + balanceDelta;
+        const positions = { ...snapshot.positions };
+        if (signedQuantity === 0) {
+            delete positions[symbol];
+        } else {
+            positions[symbol] = {
+                symbol,
+                instrumentId: event.instrument?.instrumentId || "fx:" + symbol,
+                side: signedQuantity < 0 ? "short" : "long",
+                quantity: String(Math.abs(signedQuantity)),
+                signedQuantity: String(signedQuantity),
+                entryPrice: null,
+                markPrice: String(event.price),
+                marketValue: String(signedQuantity * Number(event.price)),
+                unrealizedPnl: null,
+            };
+        }
+        const marketValue = Object.values(positions).reduce((total, position) => total + Number(position.marketValue || 0), 0);
+        const equity = balance + marketValue;
+        snapshot = {
+            ...snapshot,
+            balance: String(balance),
+            cashByCurrency: { USD: String(balance) },
+            equity: String(equity),
+            usedMargin: String(Object.values(positions).reduce((total, position) => total + Math.abs(Number(position.marketValue || 0)), 0)),
+            availableMargin: String(equity - Object.values(positions).reduce((total, position) => total + Math.abs(Number(position.marketValue || 0)), 0)),
+            positions,
+            openCount: Object.keys(positions).length,
+        };
+        return { accepted: true, status: "POSTED", journalId: "journal-paper-fill" };
+    });
+
+    return { provider, onExecutionFill, getSnapshot: () => snapshot };
+}
+
+function createPaperDriver(options = {}) {
+    const harness = options.harness || createPaperAccountingHarness(options.initialCash ?? 10000, options.fillStatus || "POSTED");
+    const driver = new CoreXPaperDriver({
+        runtimeId: options.runtimeId || "user-a::strategy::EURUSD::PAPER",
+        userId: options.userId || "user-a",
+        accountId: options.accountId || "account-a",
+        symbol: options.symbol || "EURUSD",
+        initialCash: options.initialCash ?? 10000,
+        accountingStateProvider: harness.provider,
+        onExecutionFill: harness.onExecutionFill,
+        brokerConfig: options.brokerConfig || {},
+    });
+    driver._accountingSnapshot = harness.getSnapshot();
+    driver._ready = true;
+    driver._lastPrice = options.price || 1.1;
+    return { driver, harness };
+}
+
 describe("BacktestDriver", () => {
     test("extends BaseBroker and has capability flags", () => {
         const driver = new BacktestDriver({ runtimeId: "u1::strat::EURUSD::BACKTEST", symbol: "eur/usd", initialCash: 10000 });
@@ -105,119 +220,141 @@ describe("BacktestDriver", () => {
 });
 
 describe("CoreXPaperDriver", () => {
-    test("extends BaseBroker with correct capability flags", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD", initialCash: 10000 });
+    test("extends BaseBroker and keeps financial state outside the driver", () => {
+        const { driver } = createPaperDriver();
         expect(driver.supports_trading).toBe(true);
         expect(driver.supports_streaming_data).toBe(true);
         expect(driver.mode).toBe("PAPER");
+        expect(driver.balance).toBeUndefined();
+        expect(driver.positions).toBeUndefined();
+        expect(driver.trades).toBeUndefined();
     });
 
-    test("submit fills market order successfully", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD", initialCash: 10000 });
-        driver._ready = true;
-        driver._lastPrice = 1.1000;
-        const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY", StopLoss: 1.0900, TakeProfit: 1.1100 });
+    test("submit reports a fill only after CoreX Accounting posts it", async () => {
+        const { driver, harness } = createPaperDriver();
+        const result = await driver.submit({
+            Symbol: "EURUSD",
+            Volume: 1,
+            OrderType: "MARKET",
+            Side: "BUY",
+            StopLoss: 1.09,
+            TakeProfit: 1.11,
+        });
+
         expect(result.status).toBe("FILLED");
         expect(result.symbol).toBe("EURUSD");
         expect(result.filled).toBe(1);
-    });
-
-    test("paper fill awaits durable accounting acknowledgement before mutating local state", async () => {
-        const onExecutionFill = jest.fn(async () => ({ accepted: true, status: "PENDING" }));
-        const driver = new CoreXPaperDriver({
-            runtimeId: "user-a::strategy::EURUSD::PAPER",
-            userId: "user-a",
-            accountId: "account-a",
-            symbol: "EURUSD",
-            initialCash: 10000,
-            onExecutionFill,
-        });
-        driver._ready = true;
-        driver._lastPrice = 1.1;
-        const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY" });
-        expect(result.status).toBe("FILLED");
-        expect(result.executionId).toBe(result.orderId + ":fill:1");
-        expect(onExecutionFill).toHaveBeenCalledWith(expect.objectContaining({
+        expect(result.accountingJournalId).toBe("journal-paper-fill");
+        expect(harness.onExecutionFill).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-a",
             mode: "PAPER",
             executionId: result.executionId,
             quantity: "1",
             price: "1.1",
         }));
-        expect(driver.positions.size).toBe(1);
+        expect(driver.getPositionSnapshot().positions.EURUSD).toMatchObject({
+            side: "long",
+            quantity: "1",
+        });
+        expect(driver.getEquity()).toBe("10000");
     });
 
-    test("paper fill does not mutate local state when durable inbox acknowledgement fails", async () => {
-        const onExecutionFill = jest.fn(async () => { throw new Error("POSTGRES_UNAVAILABLE"); });
-        const driver = new CoreXPaperDriver({
-            runtimeId: "user-a::strategy::EURUSD::PAPER",
-            userId: "user-a",
-            accountId: "account-a",
-            symbol: "EURUSD",
-            initialCash: 10000,
-            onExecutionFill,
+    test("does not report a completed fill while the durable accounting inbox is pending", async () => {
+        const { driver, harness } = createPaperDriver({ fillStatus: "PENDING" });
+        const result = await driver.submit({
+            Symbol: "EURUSD",
+            Volume: 1,
+            OrderType: "MARKET",
+            Side: "BUY",
         });
-        driver._ready = true;
-        driver._lastPrice = 1.1;
-        await expect(driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY" }))
-            .rejects.toThrow("POSTGRES_UNAVAILABLE");
-        expect(driver.positions.size).toBe(0);
-        expect(driver.balance).toBe(10000);
+
+        expect(result.status).toBe("PENDING");
+        expect(result.reason).toBe("ACCOUNTING_POST_PENDING");
+        expect(harness.getSnapshot().openCount).toBe(0);
+        expect(driver.getPositionSnapshot().openCount).toBe(0);
+        expect(driver.getEquity()).toBe("10000");
+    });
+
+    test("does not create local financial state when accounting ingestion fails", async () => {
+        const { driver, harness } = createPaperDriver();
+        harness.onExecutionFill.mockRejectedValueOnce(new Error("POSTGRES_UNAVAILABLE"));
+
+        await expect(driver.submit({
+            Symbol: "EURUSD",
+            Volume: 1,
+            OrderType: "MARKET",
+            Side: "BUY",
+        })).rejects.toThrow("POSTGRES_UNAVAILABLE");
+
+        expect(driver.balance).toBeUndefined();
+        expect(driver.positions).toBeUndefined();
+        expect(driver.getPositionSnapshot().openCount).toBe(0);
+        expect(driver.getEquity()).toBe("10000");
     });
 
     test("submit with next_bar fillPolicy returns PENDING", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD", initialCash: 10000, brokerConfig: { fillPolicy: "next_bar" } });
-        driver._ready = true;
-        driver._lastPrice = 1.1000;
-        const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY" });
+        const { driver } = createPaperDriver({ brokerConfig: { fillPolicy: "next_bar" } });
+        const result = await driver.submit({
+            Symbol: "EURUSD",
+            Volume: 1,
+            OrderType: "MARKET",
+            Side: "BUY",
+        });
         expect(result.status).toBe("PENDING");
+        expect(driver.getPositionSnapshot().openCount).toBe(0);
     });
 
     test("submit returns REJECTED when no market data", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD", initialCash: 10000 });
-        driver._ready = true;
-        const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY" });
+        const { driver } = createPaperDriver();
+        driver._lastPrice = 0;
+        const result = await driver.submit({
+            Symbol: "EURUSD",
+            Volume: 1,
+            OrderType: "MARKET",
+            Side: "BUY",
+        });
         expect(result.status).toBe("REJECTED");
+        expect(result.reason).toMatch(/No market data/);
     });
 
     test("fill-simulation rejection is returned without emitting a false fill", async () => {
         const emit = jest.spyOn(bus, "emit");
-        const driver = new CoreXPaperDriver({
-            runtimeId: "user-a::strategy::EURUSD::PAPER",
-            userId: "user-a",
-            accountId: "account-a",
-            symbol: "EURUSD",
-            initialCash: 10000,
-        });
-        driver._ready = true;
-        driver._lastPrice = 1.1;
+        const { driver } = createPaperDriver();
         jest.spyOn(driver._fillSim, "execute").mockReturnValue({
             status: "REJECTED",
             reason: "SIMULATION_BLOCKED",
             orderId: "rejected-sim-1",
         });
 
-        const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY" });
+        const result = await driver.submit({
+            Symbol: "EURUSD",
+            Volume: 1,
+            OrderType: "MARKET",
+            Side: "BUY",
+        });
 
         expect(result.status).toBe("REJECTED");
-        expect(driver.positions.size).toBe(0);
-        expect(emit).toHaveBeenCalledWith(EVENTS.ORDER.REJECTED, expect.objectContaining({ orderId: "rejected-sim-1", reason: "SIMULATION_BLOCKED" }), expect.any(Object));
+        expect(driver.getPositionSnapshot().openCount).toBe(0);
+        expect(emit).toHaveBeenCalledWith(
+            EVENTS.ORDER.REJECTED,
+            expect.objectContaining({ orderId: "rejected-sim-1", reason: "SIMULATION_BLOCKED" }),
+            expect.any(Object)
+        );
         expect(emit).not.toHaveBeenCalledWith(EVENTS.ORDER.FILLED, expect.anything(), expect.anything());
         emit.mockRestore();
     });
 
     test("submit rejection emits a user/account/runtime-scoped order rejection event", async () => {
         const emit = jest.spyOn(bus, "emit");
-        const driver = new CoreXPaperDriver({
-            runtimeId: "user-a::strategy::EURUSD::PAPER",
-            userId: "user-a",
-            accountId: "account-a",
-            symbol: "EURUSD",
-            initialCash: 10000,
-        });
-        driver._ready = true;
+        const { driver } = createPaperDriver();
+        driver._lastPrice = 0;
 
-        const result = await driver.submit({ Symbol: "EURUSD", Volume: 1, OrderType: "MARKET", Side: "BUY" });
+        const result = await driver.submit({
+            Symbol: "EURUSD",
+            Volume: 1,
+            OrderType: "MARKET",
+            Side: "BUY",
+        });
 
         expect(result.status).toBe("REJECTED");
         expect(emit).toHaveBeenCalledWith(EVENTS.ORDER.REJECTED, expect.objectContaining({
@@ -226,80 +363,106 @@ describe("CoreXPaperDriver", () => {
             runtimeId: "user-a::strategy::EURUSD::PAPER",
             status: "REJECTED",
             reason: "NO_MARKET_PRICE",
-        }), expect.objectContaining({ userId: "user-a", accountId: "account-a", runtimeId: "user-a::strategy::EURUSD::PAPER" }));
+        }), expect.objectContaining({
+            userId: "user-a",
+            accountId: "account-a",
+            runtimeId: "user-a::strategy::EURUSD::PAPER",
+        }));
         emit.mockRestore();
     });
 
     test("execute insufficient-margin rejection emits an operational event", async () => {
         const emit = jest.spyOn(bus, "emit");
-        const driver = new CoreXPaperDriver({
-            runtimeId: "user-a::strategy::EURUSD::PAPER",
-            userId: "user-a",
-            accountId: "account-a",
-            symbol: "EURUSD",
-            initialCash: 10,
-        });
-        driver._ready = true;
+        const { driver } = createPaperDriver({ initialCash: 10 });
         driver._lastPrice = 100;
 
-        const result = await driver.execute({ intent: "ENTER", symbol: "EURUSD", side: "long", quantity: 10 }, { close: 100, time: Date.now() });
+        const result = await driver.execute({
+            intent: "ENTER",
+            symbol: "EURUSD",
+            side: "long",
+            quantity: 10,
+        }, { close: 100, time: Date.now() });
 
         expect(result).toEqual({ status: "REJECTED", reason: "INSUFFICIENT_MARGIN" });
         expect(emit).toHaveBeenCalledWith(EVENTS.ORDER.REJECTED, expect.objectContaining({
-            accountId: "account-a", userId: "user-a", reason: "INSUFFICIENT_MARGIN", status: "REJECTED",
+            accountId: "account-a",
+            userId: "user-a",
+            reason: "INSUFFICIENT_MARGIN",
+            status: "REJECTED",
         }), expect.objectContaining({ userId: "user-a", accountId: "account-a" }));
         emit.mockRestore();
     });
 
     test("modify throws UnsupportedOperationError", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
-        await expect(driver.modify("order1", {})).rejects.toBeInstanceOf(require("../src/base/UnsupportedOperationError"));
+        const { driver } = createPaperDriver();
+        await expect(driver.modify("order1", {}))
+            .rejects.toBeInstanceOf(require("../src/base/UnsupportedOperationError"));
     });
 
-    test("cancel throws UnsupportedOperationError when no pending orders", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
-        driver._ready = true;
+    test("cancel rejects when there are no pending orders", async () => {
+        const { driver } = createPaperDriver();
         await expect(driver.cancel("order1")).rejects.toThrow(/only cancel pending orders/);
     });
 
-    test("getPosition returns null when no position", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
+    test("getPosition returns null when the accounting projection has no position", () => {
+        const { driver } = createPaperDriver();
         expect(driver.getPosition("EURUSD")).toBeNull();
     });
 
-    test("equity includes reserved position value and unrealized PnL", async () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
-        driver._ready = true;
-        driver._lastPrice = 1000;
-
-        const result = await driver.submit({ Symbol: "EURUSD", Volume: 2, OrderType: "MARKET", Side: "BUY" });
+    test("equity and positions follow the accounting projection and fresh market observations", async () => {
+        const { driver } = createPaperDriver();
+        const result = await driver.submit({
+            Symbol: "EURUSD",
+            Volume: 2,
+            OrderType: "MARKET",
+            Side: "BUY",
+        });
 
         expect(result.status).toBe("FILLED");
-        expect(driver.balance).toBe(8000);
-        expect(driver.getEquity()).toBe(10000);
+        expect(driver.getAccount().balance).toBe("9997.8");
+        expect(driver.getEquity()).toBe("10000");
 
-        driver._lastPrice = 900;
-        expect(driver.getEquity()).toBe(9800);
+        await driver.onTick({ price: 1.0, time: Date.now(), source: "test-feed" });
+        expect(driver.getEquity()).toBe("9999.8");
+        expect(driver.getPositionSnapshot().positions.EURUSD.markPrice).toBe("1");
     });
 
-    test("resetState resets balance and clears positions", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
+    test("resetState clears execution metadata without resetting accounting", async () => {
+        const { driver } = createPaperDriver();
+        await driver.submit({
+            Symbol: "EURUSD",
+            Volume: 1,
+            OrderType: "MARKET",
+            Side: "BUY",
+            StopLoss: 1.0,
+        });
+        const equityBefore = driver.getEquity();
+        const positionsBefore = driver.getPositionSnapshot();
+
         driver.resetState();
-        expect(driver.balance).toBe(10000);
-        expect(driver.positions.size).toBe(0);
+
+        expect(driver.getEquity()).toBe(equityBefore);
+        expect(driver.getPositionSnapshot()).toEqual(positionsBefore);
+        expect(driver._protectionOrders.size).toBe(0);
+        expect(driver.balance).toBeUndefined();
+        expect(driver.positions).toBeUndefined();
     });
 
-    test("resetAccount resets to new balance", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000 });
-        driver.resetAccount(50000);
-        expect(driver.balance).toBe(50000);
-        expect(driver.initialCash).toBe(50000);
-        expect(driver._metrics.getSnapshot().netProfit).toBe(0);
-        expect(driver._metrics.getSnapshot().totalTrades).toBe(0);
+    test("direct cash and account reset mutations are disabled", () => {
+        const { driver } = createPaperDriver();
+        expect(driver.setCash(5000)).toBe(false);
+        expect(driver.setInitialCash(5000)).toBe(false);
+        expect(driver.resetAccount(50000)).toBe(false);
+        expect(driver.getEquity()).toBe("10000");
     });
 
     test("dataSource is stored for paper mode flexibility", () => {
-        const driver = new CoreXPaperDriver({ runtimeId: "r1", symbol: "EURUSD", initialCash: 10000, dataSource: "twelvedata_stream" });
+        const driver = new CoreXPaperDriver({
+            runtimeId: "r1",
+            symbol: "EURUSD",
+            initialCash: 10000,
+            dataSource: "twelvedata_stream",
+        });
         expect(driver.dataSource).toBe("twelvedata_stream");
     });
 });

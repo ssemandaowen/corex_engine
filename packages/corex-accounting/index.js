@@ -30,7 +30,11 @@ const ledgerAccount = require("./src/ledgerAccount");
 const posting = require("./src/posting");
 const projection = require("./src/projection");
 const lots = require("./src/lots");
+const settlement = require("./src/settlement");
 const valuation = require("./src/valuation");
+const accountSnapshot = require("./src/accountSnapshot");
+const exposure = require("./src/exposure");
+const margin = require("./src/margin");
 
 module.exports = {
     ...errors,
@@ -46,7 +50,11 @@ module.exports = {
     ...posting,
     ...projection,
     ...lots,
+    ...settlement,
     ...valuation,
+    ...accountSnapshot,
+    ...exposure,
+    ...margin,
     // Value-object helpers are exposed under a namespace to keep the public
     // surface explicit and to avoid name collisions with domain functions.
     validate,

@@ -220,3 +220,17 @@ These are engineering discoveries, not permission to invent assumptions:
 - Exact SQL table names, partitioning, locking/serialization strategy and outbox topology.
 
 Record new decisions in plans/decisions.md and update this contract rather than silently changing the architecture.
+
+## 15. Plugin, connection and bridge boundary (owner-approved 2026-12-13)
+
+CoreX uses a centralized integration model. Installing an integration and configuring a connection are different responsibilities:
+
+- **Plugin Manager:** install/uninstall, version, compatibility, capability manifest and plugin health lifecycle. A plugin describes which contracts it implements; it does not own user financial data.
+- **Connection Manager:** create/edit/enable/disable/delete connection instances; securely store credentials and API keys; configure REST/WebSocket/local-bridge URLs; map an external broker account to a CoreX trading account; retain configuration versions and connection health.
+- **Runtime binding:** a runtime pins the exact account, connection instance, plugin version and settings version it is using. It must not resolve credentials or a globally active provider at order time.
+- **Integration contract:** plugins and local bridges receive a narrow, versioned set of CoreX capabilities (for example order submission, execution-report ingestion, account/position observations, connection health and supported commands). Input and output schemas are explicit, validated and capability-gated.
+- **Accounting boundary:** plugins, drivers and bridges submit normalized economic events to the central accounting ingestion service. They may return raw broker observations for reconciliation, but cannot post journals, mutate projections or become an alternative source of CoreX balances.
+- **Socket_X:** provides command/session transport and identity routing. It calls the central execution authority; execution results return through the same normalized fill ingestion contract.
+- **Local terminal bridge:** an MT5/MQL script configured with a CoreX URL is an adapter instance of the same integration model, not a special MT5 accounting implementation. The same principle applies to OANDA REST/streaming adapters and other broker/provider integrations.
+
+This keeps plugin discovery, connection configuration, execution authority and accounting authority separate but composable. A new broker should require a plugin/connection adapter implementing the existing contracts, not a new financial ledger or mode-specific accounting branch.

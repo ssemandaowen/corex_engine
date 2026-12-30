@@ -72,6 +72,43 @@ class JobQueue {
         return normalizeJobRow(rows[0]);
     }
 
+    async enqueueIdempotent({ type, userId, payload = {}, maxAttempts = 3, idempotencyKey } = {}) {
+        if (!db.hasDbConfig()) throw new Error("DB_NOT_CONFIGURED");
+        const jobType = String(type || "").trim();
+        if (!jobType) throw new Error("JOB_TYPE_REQUIRED");
+        const uid = sanitizeUserId(userId);
+        if (!uid) throw new Error("USER_ID_REQUIRED");
+        const key = String(idempotencyKey || "").trim();
+        if (!key) throw new Error("IDEMPOTENCY_KEY_REQUIRED");
+        const payloadSafe = payload && typeof payload === "object" ? sanitizeForDb(payload) : {};
+        const runAtIso = null;
+        const lookupPath = "'inbox', 'idempotencyKey'";
+        const lockKey = `corex_jobs:${jobType}:${uid}:${key}`;
+
+        return db.withTransaction(async (tx) => {
+            await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [lockKey]);
+            const existing = await tx.query(
+                `SELECT * FROM corex_jobs
+                  WHERE type = $1 AND user_id = $2
+                    AND payload #>> ARRAY[${lookupPath}] = $3
+                  ORDER BY created_at DESC
+                  LIMIT 1`,
+                [jobType, uid, key]
+            );
+            if (existing.rows?.[0]) {
+                return { job: normalizeJobRow(existing.rows[0]), duplicate: true };
+            }
+
+            const inserted = await tx.query(
+                `INSERT INTO corex_jobs (id, type, status, user_id, payload, progress, result, error, attempts, max_attempts, run_at, created_at, updated_at)
+                 VALUES ($1, $2, 'queued', $3, $4::jsonb, '{}'::jsonb, NULL, NULL, 0, $5, COALESCE($6::timestamptz, NOW()), NOW(), NOW())
+                 RETURNING *`,
+                [newId(), jobType, uid, JSON.stringify(payloadSafe), Math.max(1, Number(maxAttempts || 3)), runAtIso]
+            );
+            return { job: normalizeJobRow(inserted.rows[0]), duplicate: false };
+        });
+    }
+
     async getJob({ id, userId = null } = {}) {
         if (!db.hasDbConfig()) throw new Error("DB_NOT_CONFIGURED");
         const jid = String(id || "").trim();
@@ -90,6 +127,32 @@ class JobQueue {
             legacyClientJobId
                 ? (uid ? [legacyClientJobId, uid] : [legacyClientJobId])
                 : (uid ? [jid, uid] : [jid])
+        );
+        return normalizeJobRow(rows[0]);
+    }
+
+    async findByPayloadKey({ type, userId = null, key, value } = {}) {
+        if (!db.hasDbConfig()) throw new Error("DB_NOT_CONFIGURED");
+        const jobType = String(type || "").trim();
+        if (!jobType) throw new Error("JOB_TYPE_REQUIRED");
+        const payloadKey = String(key || "").trim();
+        if (!payloadKey) throw new Error("PAYLOAD_KEY_REQUIRED");
+        const payloadValue = String(value || "").trim();
+        if (!payloadValue) throw new Error("PAYLOAD_VALUE_REQUIRED");
+        const uid = userId != null ? sanitizeUserId(userId) : null;
+        const parts = payloadKey.split(".").filter(Boolean);
+        if (!parts.length) throw new Error("PAYLOAD_KEY_REQUIRED");
+        const safeParts = parts.map((part) => String(part).replace(/'/g, "''"));
+        const jsonTextPath = safeParts.map((part) => `'${part}'`).join(", ");
+        const { rows } = await db.query(
+            `SELECT *
+               FROM corex_jobs
+              WHERE type = $1
+                ${uid ? "AND user_id = $2" : ""}
+                AND payload #>> ARRAY[${jsonTextPath}] = $${uid ? "3" : "2"}
+              ORDER BY created_at DESC
+              LIMIT 1`,
+            uid ? [jobType, uid, payloadValue] : [jobType, payloadValue]
         );
         return normalizeJobRow(rows[0]);
     }
@@ -306,18 +369,53 @@ class JobQueue {
            LIMIT $2
          )
          UPDATE corex_jobs j
-         SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
-             run_at = CASE WHEN attempts >= max_attempts THEN run_at ELSE NOW() + (2000 * INTERVAL '1 millisecond') END,
+         SET status = CASE
+               WHEN j.type = 'socketx.command' OR j.attempts >= j.max_attempts THEN 'failed'
+               ELSE 'queued'
+             END,
+             run_at = CASE
+               WHEN j.type = 'socketx.command' OR j.attempts >= j.max_attempts THEN j.run_at
+               ELSE NOW() + (2000 * INTERVAL '1 millisecond')
+             END,
              locked_at = NULL,
              locked_by = NULL,
+             result = CASE
+               WHEN j.type = 'socketx.command' THEN jsonb_build_object(
+                 'operationStatus', 'RECONCILIATION_REQUIRED',
+                 'operationId', j.id,
+                 'accountId', j.payload #>> '{inbox,accountId}',
+                 'userId', j.payload #>> '{inbox,userId}',
+                 'runtimeId', j.payload #>> '{inbox,runtimeId}',
+                 'messageId', j.payload #>> '{inbox,messageId}',
+                 'idempotencyKey', j.payload #>> '{inbox,idempotencyKey}',
+                 'reasonCode', 'SOCKETX_EXECUTION_OUTCOME_UNKNOWN'
+               )
+               ELSE j.result
+             END,
+             progress = CASE
+               WHEN j.type = 'socketx.command' THEN jsonb_build_object(
+                 'stage', 'RECONCILIATION_REQUIRED',
+                 'message', 'Worker ended while command outcome was unknown; manual reconciliation is required',
+                 'pct', 100,
+                 'ts', EXTRACT(EPOCH FROM NOW()) * 1000
+               )
+               WHEN j.attempts >= j.max_attempts THEN jsonb_build_object(
+                 'stage', 'FAILED',
+                 'message', 'Failed: worker lock expired',
+                 'pct', 100,
+                 'ts', EXTRACT(EPOCH FROM NOW()) * 1000
+               )
+               ELSE j.progress
+             END,
              error = CASE
-               WHEN attempts >= max_attempts THEN COALESCE(j.error, 'WORKER_STALE')
+               WHEN j.type = 'socketx.command' THEN 'SOCKETX_EXECUTION_OUTCOME_UNKNOWN'
+               WHEN j.attempts >= j.max_attempts THEN COALESCE(j.error, 'WORKER_STALE')
                ELSE j.error
              END,
              updated_at = NOW()
          FROM cte
          WHERE j.id = cte.id
-         RETURNING j.id, j.status`,
+         RETURNING j.id, j.status, j.type, j.result, j.payload`,
                 [Math.floor(ms), n]
             );
             return rows || [];
@@ -325,16 +423,32 @@ class JobQueue {
 
         let requeued = 0;
         let failed = 0;
+        const reconciliationRequired = [];
         const nowTs = Date.now();
         for (const r of rows) {
             if (r.status === "queued") requeued += 1;
             if (r.status === "failed") failed += 1;
+            if (r.type === "socketx.command" && r.status === "failed") {
+                const inbox = r.payload?.inbox || {};
+                reconciliationRequired.push({
+                    operationStatus: "RECONCILIATION_REQUIRED",
+                    operationId: r.id,
+                    accountId: inbox.accountId || null,
+                    userId: inbox.userId || null,
+                    runtimeId: inbox.runtimeId || null,
+                    messageId: inbox.messageId || null,
+                    idempotencyKey: inbox.idempotencyKey || null,
+                    result: r.result || null,
+                    reasonCode: "SOCKETX_EXECUTION_OUTCOME_UNKNOWN"
+                });
+            }
         }
 
-        // Best-effort UX: update progress to reflect why the job moved.
+        // Best-effort UX for ordinary jobs. Socket_X reconciliation progress is
+        // written atomically with the terminal status above and must not be overwritten.
         for (const r of rows) {
             const jid = String(r?.id || "").trim();
-            if (!jid) continue;
+            if (!jid || r.type === "socketx.command") continue;
             if (r.status === "queued") {
                 this.updateProgress({
                     id: jid,
@@ -348,7 +462,7 @@ class JobQueue {
             }
         }
 
-        return { requeued, failed };
+        return { requeued, failed, reconciliationRequired };
     }
 }
 

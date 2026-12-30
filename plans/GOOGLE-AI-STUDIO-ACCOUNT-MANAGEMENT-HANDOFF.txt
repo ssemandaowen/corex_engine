@@ -1,0 +1,901 @@
+COREX — GOOGLE AI STUDIO FRONTEND IMPLEMENTATION HANDOFF
+ACCOUNT MANAGEMENT, ANALYSIS CHART, STRATEGY BUILDER AND WORKSPACE CLOSEOUT
+Date: 2026-12-15
+Target: Existing Google AI Studio frontend project
+Backend repository: Desktop/corex
+Status: This is the consolidated frontend handoff. Account API details below were reviewed on 2026-12-14 and remain subject to current live-engine verification. On 2026-12-15, historical plotting double-advancement and the onPlot trust boundary were corrected locally; the plotting contract manifest was regenerated; 3 focused suites / 156 tests passed. No Google AI Studio source was changed. Do not claim live account POST or chart-source parity until separately verified.
+
+======================================================================
+1. DELIVERY PURPOSE
+======================================================================
+
+Build the account-management experience in the EXISTING Google AI Studio project. Do not implement this in front_end_next/. The local frontend is reference material only and is not the implementation target.
+
+The current Funds & Risk screen is insufficient if it only shows an accounting snapshot. The account workspace must let the user select an account and manage its supported account-level settings, PAPER ledger cash movements, connections, and diagnostics from one coherent place.
+
+This is a frontend integration handoff, not permission to redesign unrelated parts of CoreX.
+
+INTEGRATION ORIGIN AND LIVE VERIFICATION — OWNER ACTION REQUIRED
+----------------------------------------------------------------
+
+- The API/ngrok hostname and Google AI Studio application origin observed on 2026-12-14 are stale. Ask the owner for the current API base URL and current frontend origin before testing. Never reuse an old temporary tunnel hostname.
+- Configure CORS with exact current origins only; do not use a wildcard for authenticated APIs.
+- Migrations 040_connection_permanent_deletion and 041_trading_account_settings were recorded as applied in the running database on 2026-12-14. Reconfirm the target database state before relying on them.
+- Account/settings/diagnostics/funds-history read routes were previously observed through the owner's tunnel. A patched deposit POST and a post-restart withdrawal/deposit smoke test were still pending in that observation window.
+- The deposit journal-line ID and functional account-cash ledger-selection fixes had unit/rollback-only coverage, but a rollback-only probe is not proof of a successful live POST.
+- Preserve server-provided null/unavailable accounting values. Do not infer unrealized PnL from market value.
+- Do not place actual balances, credentials, API origins or tunnel details into frontend source, browser storage, screenshots or assistant conversation history.
+
+======================================================================
+2. NON-NEGOTIABLE AUTHORITY RULES
+======================================================================
+
+- Every account operation is scoped by the selected accountId.
+- Backend ownership checks are authoritative. Never trust a client-side account selector as an authorization check.
+- CoreX Accounting owns balance, cash, equity, positions, margin and journal projections. The UI must not calculate or overwrite these values.
+- Account risk settings are separate from user-wide preferences.
+- A risk setting is only editable when the backend actually enforces it.
+- Risk edits apply to the NEXT runtime. Existing runtimes keep their pinned risk threshold, schema/settings version and initial allocation.
+- PAPER deposits and withdrawals are manual CoreX ledger movements only. They do not send money through a bank, mobile-money provider or payment gateway.
+- LIVE funding operations are unavailable.
+- Connector credentials are write-only. Never display or log plaintext secrets.
+- Saving a connector configuration is not proof that the provider is connected or healthy.
+- Permanent connection deletion must not be presented as revoke/archive.
+- Do not enable LIVE trading or imply that LIVE execution is ready.
+- Never replace unavailable/null accounting values with zero.
+
+======================================================================
+3. REQUIRED WORKSPACE STRUCTURE
+======================================================================
+
+Keep the selected account identity visible while navigating between sections. The account selector is the single context for all account-specific data and mutations.
+
+Recommended sections:
+
+A. OVERVIEW
+- Account label, account ID, type, status and default marker.
+- Balance, equity, cash by currency, used margin, available margin and margin level from the accounting snapshot.
+- Valuation status/freshness and open positions.
+- Effective risk threshold and whether it differs from the currently running runtime's pinned value.
+- Connection readiness summary, without inventing a connected state.
+
+B. FUNDS
+- Read-only accounting summary and cash-by-currency.
+- Journal-backed PAPER deposit and withdrawal forms.
+- Deposit/withdrawal history with amount, currency, reason, reference, timestamp and journal identity when returned by the API.
+- Clearly label these actions: "Manual PAPER ledger adjustment — no external payment is initiated."
+- Do not show deposit/withdrawal actions for LIVE accounts.
+- Require confirmation before posting a cash movement. Prevent duplicate submission while a request is in flight.
+
+C. RISK CONTROLS
+- Render controls from the returned schema descriptor, not hardcoded generic JSON.
+- V1 has one editable setting: Maximum drawdown (%).
+- Show configured value, effective value, provenance, schema version, settings version and apply policy.
+- State clearly that changes apply to new runtimes only.
+- Show runtime-pinned values separately from current account settings when they differ.
+- Do not expose daily-loss or max-position-percentage controls: they are not currently enforced by the universal risk gate.
+
+D. ACCOUNT CONFIGURATION
+- Show supported account identity/configuration fields only.
+- Treat account type, broker-owned fields, creation-only fields and unsupported fields as read-only.
+- Do not reuse the old global user settings JSON editor as account settings.
+
+E. CONNECTIONS
+- List connections owned by this selected account.
+- Show provider/connector type, axis, public configuration, settings version, credential-presence indicator, and only real validation/health state supplied by the backend.
+- Add/edit using schema-supported fields.
+- Secrets are write-only: allow entering/replacing a secret, but never prefill or reveal it.
+- Delete is permanent. Show a destructive confirmation that explains credentials and all encrypted settings revisions will be erased.
+- If deletion returns dependent runtime IDs, explain that those runtimes must be stopped first. Do not stop them automatically.
+
+F. DIAGNOSTICS
+- Account identity, current settings schema/version, saved settings and provenance.
+- Public connection summaries.
+- Runtime pins, risk settings snapshot, initial allocation and whether a runtime differs from current account settings.
+- Accounting availability and valuation status.
+- Redact credentials and all secret material.
+
+Use a clean, dense, operator-oriented workspace. Avoid a dashboard made of many oversized cards. Make the accounting values and management actions easy to find.
+
+CHART / INSPECTOR PLACEMENT — MANDATORY FRONTEND REQUIREMENT
+------------------------------------------------------------
+
+- Strategy-generated plots and indicator/strategy plot series must render directly on the main Analysis chart surface, aligned to the chart's time axis and selected runtime/symbol/timeframe.
+- Use the chart's main price pane or a chart-owned pane when a series requires a different scale. It must still belong to the chart workspace.
+- Do NOT render plot graphs, plot canvases, or plot series inside the Inspector panel.
+- The Inspector is for strategy/runtime metadata, parameter controls, selected-series values/metadata, diagnostics and visibility/style controls. The plotted data itself remains on the chart.
+- Do not duplicate one plot in both the chart and inspector, and do not substitute isolated mini-chart cards for chart overlays/panes.
+
+======================================================================
+4. API CONTRACTS
+======================================================================
+
+All routes below are mounted under /api/accounts and require an authenticated session. Use the existing API client's auth handling and the actual backend base URL configured for the Google AI Studio project. The owner supplies the current ngrok/API origin; do not invent one.
+
+Standard response envelope:
+- Success: { success: true, payload: ... }
+- Failure: { success: false, error: "..." } with some routes adding safe conflict details.
+
+4.1 Account list and accounting snapshot
+
+GET /api/accounts
+- Load the user's account list.
+- Use returned accountId as the identifier for all following routes.
+
+GET /api/accounts/:accountId/accounting
+- Account-owned, server-derived Accounting snapshot.
+- Known fields include: accountId, bookId, mode, currency, balance, cashByCurrency, equity, usedMargin, availableMargin, marginLevel, positions, openCount, totalUnrealized, valuationStatus, projectionVersion, journalCount and lineCount.
+- Position details can include instrumentId, side, quantity, signedQuantity, entryPrice, markPrice, markCurrency, marketValue, functionalMarketValue, unrealizedPnl and valuationStatus.
+- Values can be unavailable/null. Preserve that state. Do not infer missing values or calculate PnL/margin in the browser.
+- `balance` is the net balance across all CASH ledger accounts in the functional currency (`cashByCurrency` is likewise aggregated by currency). It can be negative when instrument settlement cash is negative even though the account-cash funding ledger and marked inventory remain positive.
+- `equity` is the net cash total plus marked inventory value converted to functional currency. `usedMargin` is derived from marked inventory value divided by the account leverage. `availableMargin` is equity minus used margin. `marginLevel` is equity / used margin x 100. Render the server values as provided; do not recompute them in the UI.
+- Do not label `balance` as withdrawable cash. The backend separately checks the functional account-cash ledger and the post-withdrawal margin floor.
+- `totalUnrealized` and per-position `unrealizedPnl` can remain null when persisted open-lot/cost-basis inputs are unavailable, even while equity and margin are valued from a fresh market mark. Render this as "Unavailable"; do not derive PnL from market value.
+
+4.2 Account risk settings
+
+GET /api/accounts/:accountId/settings
+
+Payload shape:
+- schemaVersion
+- settingsVersion
+- values.maxDrawdownPct
+- effective.maxDrawdownPct
+- effective.applyPolicy ("NEXT_RUNTIME")
+- provenance.maxDrawdownPct ("ACCOUNT_SETTING" or "ENGINE_DEFAULT")
+- updatedAt
+- schema: descriptor array
+
+V1 schema descriptor for maxDrawdownPct:
+- scope: account
+- section: risk
+- group: capital-protection
+- type: number
+- unit: percent
+- min: 0.1
+- max: 100
+- step: 0.1
+- default: 10
+- mutability: editable
+- applyPolicy: next-runtime
+- authority: trading_account_settings.max_drawdown_pct
+
+PATCH /api/accounts/:accountId/settings
+
+Request body:
+{
+  "expectedSettingsVersion": 0,
+  "settings": {
+    "maxDrawdownPct": 5
+  }
+}
+
+- Always send the settingsVersion returned by the most recent GET.
+- On HTTP 409 ACCOUNT_SETTINGS_VERSION_CONFLICT, reload settings and ask the user to review before retrying. Never silently overwrite.
+- On success, replace local state with the returned payload.
+- Invalid values/unknown fields return HTTP 400.
+- Archived/inactive accounts cannot be changed.
+
+4.3 PAPER funds movements
+
+GET /api/accounts/:accountId/funds/movements?limit=50
+- PAPER only.
+- limit must be an integer from 1 to 100; default 50.
+- Payload: { movements, limit }.
+
+POST /api/accounts/:accountId/funds/deposit
+POST /api/accounts/:accountId/funds/withdrawal
+
+Request body:
+{
+  "amount": 100,
+  "currency": "USD",
+  "reason": "Manual account funding",
+  "reference": "optional-reference",
+  "idempotencyKey": "unique-client-generated-request-key"
+}
+
+- amount must be positive and currency must match the account's functional currency.
+- idempotencyKey is required. Reuse the same key for retries of the same user action; do not generate a new key on each network retry.
+- A successful response contains payload.movement, payload.accounting and payload.refreshPending.
+- If refreshPending is true, the journal movement was posted but the snapshot refresh did not complete. Do not show the operation as failed or submit it again automatically; refresh the snapshot/history.
+- Withdrawals are checked against the specific functional account-cash ledger that the withdrawal journals against, not the aggregate `cashByCurrency` net across instrument settlement cash accounts. They are also rejected when post-withdrawal equity would fall below used margin. A negative net `balance` does not by itself block a withdrawal when the functional account-cash ledger and margin floor both permit it.
+- LIVE returns HTTP 409 LIVE_FUNDS_OPERATIONS_NOT_READY.
+- These endpoints do not initiate external payments.
+
+4.4 Account diagnostics
+
+GET /api/accounts/:accountId/diagnostics
+
+Payload contains:
+- generatedAt
+- account: accountId, type, label, status, isDefault
+- settings: schemaVersion, settingsVersion, values, effective, provenance, updatedAt
+- connections: sanitized public connection projections
+- runtimes: runtimeId, strategyName, symbol, mode, actualState, startedAt, risk snapshot and data connection pin
+- accounting: status (AVAILABLE, UNAVAILABLE or ERROR), valuationStatus, currency, bookId and asOf where available
+
+The runtime risk snapshot may contain schemaVersion, settingsVersion, maxDrawdownPct, initialAllocation, provenance and differsFromCurrent.
+Use this endpoint for diagnostics, not as a replacement for the accounting snapshot or connection list.
+
+4.5 Account connections
+
+GET /api/accounts/:accountId/connections
+POST /api/accounts/:accountId/connections
+GET /api/accounts/:accountId/connections/:connectionId
+PUT /api/accounts/:accountId/connections/:connectionId
+DELETE /api/accounts/:accountId/connections/:connectionId
+
+- Use the returned connectionId. Multiple instances of the same provider are supported.
+- Use the connector schema catalogue rather than hardcoded provider forms.
+- Credentials are never returned in full.
+- Public connection projections must be rendered without secrets.
+- Do not interpret a successful save as a successful provider health check.
+- DELETE permanently removes the connection and its encrypted settings revisions.
+- A connection referenced by a runtime that is not STOPPED returns HTTP 409:
+  { success: false, error: "CONNECTION_HAS_DEPENDENT_RUNTIMES", runtimeIds: [...] }
+- Do not stop dependent runtimes automatically.
+- After successful deletion, remove the connection from the list and refresh diagnostics.
+- Unknown/foreign account connections return 404.
+
+======================================================================
+5. REQUIRED USER INTERACTIONS
+======================================================================
+
+- Switching account: clear account-specific stale data, load the new account snapshot/settings/connections/history/diagnostics, and prevent responses from the previous account from overwriting the new selection.
+- Loading: show section-specific loading states.
+- Empty: distinguish no positions, no cash movements, no connections and unavailable data.
+- Error: show the backend error in user-safe language with retry where appropriate.
+- Settings save: disable duplicate submission, send expectedSettingsVersion, refresh from returned payload.
+- Cash movement: validate before submit, confirm, preserve idempotency key across retries, refresh snapshot and history after success.
+- Connection deletion: require explicit confirmation, explain permanence, handle active runtime conflict with the returned runtime IDs.
+- Sign-out/account change: clear sensitive form inputs and transient account data. Never persist secrets in browser storage.
+
+======================================================================
+6. BACKEND IMPLEMENTATION STATUS / VERIFICATION
+======================================================================
+
+Implemented in the local CoreX working tree:
+- Account-scoped settings GET/PATCH with a versioned schema and optimistic concurrency.
+- V1 maximum drawdown setting persisted per account.
+- Runtime boot pins the risk settings snapshot.
+- PAPER runtime start captures current authoritative account equity as initial risk allocation.
+- Runtime restore preserves the pinned risk settings and initial allocation.
+- Universal risk gate consumes the runtime-pinned drawdown threshold and blocks new entries after breach; exits remain permitted.
+- Journal-backed PAPER deposits and withdrawals with idempotency, cash checks and margin checks.
+- PAPER cash movement history endpoint.
+- Account diagnostics endpoint with explicit public-field whitelisting.
+- Permanent connection deletion with a transactional audit of stopped runtime pins; non-stopped runtime dependencies block deletion.
+- User-wide engine settings schema endpoint; user-wide settings remain distinct from account settings.
+
+Focused verification executed on 2026-12-14:
+- 9 test suites passed.
+- 87 tests passed after the deposit and withdrawal guard fixes.
+- Covered account cash movements, settings controller, runtime desired-state persistence, account risk enforcement, account settings service, user engine settings service, cash movement history, connector deletion and account-management migration definitions.
+- JavaScript syntax checks passed for engine/server.js and the modified accounting adapter.
+- A runtime persistence upsert defect was fixed: risk_initial_allocation is updated on conflict for pinned and legacy runtime rows.
+- A deposit regression was fixed: deterministic journalLineId values are now assigned to both journal lines.
+- Cash movement now prefers the functional account cash ledger when multiple cash ledgers share the functional currency.
+- A database-backed rollback-only probe replayed the failed $100 deposit command after the fix. All journal insert/projection steps completed and the transaction was explicitly rolled back; no funds were posted by this probe.
+- The owner-provided ngrok session confirmed account/settings/diagnostics/history read paths were reaching the live engine. The deposit 500 and withdrawal 409 were captured and diagnosed.
+
+Migration and live environment state:
+- The engine startup log records migration 040_connection_permanent_deletion as applied at 2026-12-14 12:31:25.
+- The same startup log records migration 041_trading_account_settings as applied at 2026-12-14 12:31:25.
+- The 040/041 migration-application blocker is therefore cleared for the currently running database.
+- The earlier withdrawal 409 was caused by testing the net `cashByCurrency` balance instead of the functional account-cash sub-ledger. The corrected adapter now checks the cash sub-ledger actually debited and also enforces `equity after withdrawal >= used margin`.
+- Prior account snapshot observations showed that net book Balance, Equity, Used Margin and Available Margin are distinct server-derived values. The frontend must render the returned fields independently and explain their meanings; never calculate them in the browser.
+- Position valuation can be FRESH while entry price and unrealized PnL remain unavailable if persisted open-lot/cost-basis data is missing. Preserve null values as Unavailable.
+- The margin-safe withdrawal logic has unit and rollback-only database coverage. A rollback-only probe does not prove a successful live POST; re-test after confirming the currently running engine has loaded the latest working-tree code.
+- The account summary UI must show Balance as net book cash, Equity as marked net liquidation value, and Used/Available Margin as separate server-provided metrics. Explain the difference in a tooltip/helper label.
+- Chart placement rule: all strategy plots belong on the main Analysis chart (overlay or chart-owned pane), not inside Inspector. Inspector may contain series metadata/values and controls only.
+- The live engine was not restarted after the earlier journal-line/CORS fixes in the 2026-12-14 observation window. Live deposit POST verification remains unconfirmed.
+
+Still pending:
+- Ask the owner for current API and Google AI Studio origins, configure exact CORS allowlist, and confirm engine restart state.
+- Verify one authenticated PAPER deposit and withdrawal through the current engine; confirm each journal movement exactly once and refresh movement history.
+- No Google AI Studio source was changed or visually verified in this session.
+- No commit or push was made.
+
+Do not mark the frontend work visually verified until it has been implemented and tested in the actual Google AI Studio project against a running backend with migrations applied.
+
+======================================================================
+7. IMPLEMENTATION ORDER FOR GOOGLE AI STUDIO
+======================================================================
+
+1. Inspect the existing Google AI Studio project and identify its current account selector, Funds & Risk page, API client, authentication flow and global Settings page. Preserve its design system and working navigation.
+2. Ask the owner for the current API base URL and Google AI Studio origin. Configure the existing API client from runtime/project configuration; never hardcode a temporary ngrok hostname in source.
+3. Implement the selected-account workspace sections: Overview, Funds, Risk Controls, Account Configuration, Connections and Diagnostics.
+4. Wire all routes exactly as specified above. Do not create mock endpoints or duplicate backend calculations.
+5. Replace the snapshot-only Funds & Risk screen with actual PAPER cash movement and account risk management controls.
+6. Remove any editable raw JSON settings UI that suggests arbitrary account configuration. Render supported schema descriptors as typed controls.
+7. Implement permanent connection deletion UX and dependent-runtime conflict handling.
+8. Implement account-switch race protection, loading/empty/error states and secret-input clearing.
+9. Verify the actual UI at desktop and mobile sizes. Capture screenshots and record interaction evidence for each completed section.
+10. Report any missing backend contract or migration dependency instead of fabricating a UI state.
+
+Acceptance:
+- A user can select an account and inspect its actual accounting snapshot.
+- PAPER user can post and view a manual deposit/withdrawal through the journal-backed API.
+- LIVE user sees that funding operations are unavailable.
+- User can read and update the account's supported drawdown setting with optimistic concurrency.
+- User can see current risk settings versus runtime-pinned settings.
+- User can manage account-owned connections and permanently delete eligible ones.
+- Active runtime dependencies prevent deletion with a clear explanation.
+- Diagnostics are useful but contain no secrets.
+- No financial totals are calculated or edited in the browser.
+- No fake provider-connected status or LIVE readiness is shown.
+- Actual Google AI Studio UI screenshots and interaction evidence are recorded.
+
+======================================================================
+8. HANDOFF BOUNDARIES
+======================================================================
+
+Frontend agent:
+- Implement only in the existing Google AI Studio project.
+- Use this document and plans/tasks/ACCOUNT-MANAGEMENT-WORKSPACE.md as the backend contract.
+- Do not edit front_end_next/.
+- Do not alter backend contracts without reporting the required change.
+- Do not expose secrets or enable LIVE trading.
+- Do not claim completion without live UI interaction evidence.
+
+Backend owner/operator:
+- Confirm whether migrations 040 and 041 are already applied in the target database before planning any migration action; do not blindly rerun them.
+- Run authenticated API smoke tests for account settings, cash movements, diagnostics and connection deletion after confirming the live engine is running the intended code.
+- Coordinate backend availability and the current API/ngrok origin with the Google AI Studio frontend agent.
+
+
+
+======================================================================
+9. ANALYSIS CHART — DATA CORRECTNESS, PLOTTING AND LIVE STREAM
+======================================================================
+
+The supplied comparison screenshots show:
+- TradingView: BTC/USD on the Bitstamp venue, 1-minute candles; displayed EMA 9 is about 44,781 and EMA 21 about 44,800.
+- CoreX: BTCUSD, 1-minute chart; displayed EMA 9 is about 44,834.14 and EMA 21 about 44,828.86. The latest displayed CoreX price is about 44,838.53.
+
+These values are not yet a valid EMA formula comparison. TradingView explicitly identifies Bitstamp; the CoreX screenshot does not identify the provider/exchange venue. Different venues or aggregators can produce different BTC candles and therefore different EMA values. Do not alter the EMA formula to force two different feeds to match. First compare the exact OHLC candles, timestamps and source.
+
+9.1 Backend plotting corrections made locally on 2026-12-15
+
+- Historical warmup already advances IndicatorManager once per historical candle. ContextBuilder.buildPlotContext no longer advances it a second time. Historical onPlot now reads the indicator state after exactly one update for that candle.
+- onPlot is captured without binding it to the Strategy instance and is invoked with an undefined receiver. Strategy internals and trading methods are not exposed through this hook's this value.
+- The plotting context exposes frozen parameter snapshots and frozen indicator output snapshots; internal indicator instances/cores and their mutating methods are not exposed.
+- Strategy.prototype now declares the optional no-op onPlot hook so the contract registry and runtime introspection agree.
+- Contract docs anchors were corrected and generated/strategy-api-manifest.json was regenerated.
+- The regression test checks one indicator update per historical candle, the expected EMA result for a known five-bar fixture, and the restricted onPlot context.
+- Focused verification on 2026-12-15: OnPlotHistorical.test.js, contract-conformance.test.js and runtimeWarmupPreRoll.test.js all passed — 3 suites, 156 tests.
+- These are local working-tree changes only. No live runtime restart, live provider parity test, full repository test run, commit or push was performed.
+
+9.2 Correct RAPID strategy structure — avoid duplicate live points
+
+CoreX invokes onPlot after indicator advancement for each completed live candle, and then invokes onBar for trading. Therefore do NOT call ctx.plot for the same series in both hooks; doing so appends two points at the same candle timestamp.
+
+Use this structure. onPlot owns plotting; onBar owns trading. Both use the same read-only calculation helper:
+
+```javascript
+"use strict";
+
+const { Strategy } = require("corex-strategy-engine");
+
+function readEmaValues(ctx) {
+    const fast = ctx.indicators.fastEma;
+    const slow = ctx.indicators.slowEma;
+
+    if (!fast?.ready || !slow?.ready) return null;
+    return { fast, slow };
+}
+
+class RAPID extends Strategy {
+    static timeframe = "1m";
+    static lookback = 100;
+
+    static params = {
+        fastPeriod: { type: "integer", default: 9, min: 2, max: 100 },
+        slowPeriod: { type: "integer", default: 21, min: 3, max: 200 },
+        quantity: { type: "number", default: 1, min: 0.000001 }
+    };
+
+    static indicators = {
+        fastEma: { type: "EMA", periodKey: "fastPeriod", source: "close" },
+        slowEma: { type: "EMA", periodKey: "slowPeriod", source: "close" }
+    };
+
+    // Historical and live chart publication. No orders, marks or state changes.
+    onPlot(ctx, bar) {
+        const values = readEmaValues(ctx);
+        if (!values) return;
+
+        ctx.plot("fastEma", values.fast.value, {
+            placement: "overlay",
+            type: "line",
+            color: "#3B82F6",
+            style: { thickness: 2 }
+        });
+
+        ctx.plot("slowEma", values.slow.value, {
+            placement: "overlay",
+            type: "line",
+            color: "#F59E0B",
+            style: { thickness: 2 }
+        });
+    }
+
+    onStart(ctx) {
+        ctx.state.set("startedAt", ctx.time);
+        ctx.mark("strategy", "Strategy started");
+    }
+
+    // Trading only. Do not plot these same series again here.
+    onBar(ctx, bar) {
+        if (!ctx.requireBars(this.params.slowPeriod, "slowEma")) return null;
+
+        const values = readEmaValues(ctx);
+        if (!values) return null;
+
+        const { fast, slow } = values;
+
+        if (ctx.ta.crossover(fast, slow)) {
+            ctx.mark("entry", "Fast EMA crossed above slow EMA");
+            return ctx.go.long(this.params.quantity, bar.close);
+        }
+
+        if (ctx.ta.crossunder(fast, slow)) {
+            ctx.mark("exit", "Fast EMA crossed below slow EMA");
+            return ctx.flat(this.params.quantity, bar.close);
+        }
+
+        return null;
+    }
+
+    onTick(ctx, tick) {
+        return null;
+    }
+
+    onFill(ctx, fill) {
+        ctx.state.set("lastFill", {
+            symbol: fill.symbol,
+            side: fill.side,
+            price: fill.fill_price,
+            time: fill.filled_at || ctx.time
+        });
+    }
+
+    onStop(ctx) {
+        ctx.mark("strategy", "Strategy stopped");
+    }
+}
+
+module.exports = RAPID;
+```
+
+Important:
+- This is the corrected plotting sample. Do not keep the previous version's ctx.plot calls inside onBar as well as onPlot.
+- Historical plotting must never replay onStart, onBar, onTick, onFill or onStop.
+- The five trading lifecycle hooks remain unchanged. onPlot is an optional plotting-only surface.
+- A series begins at its first valid/ready output. Do not fabricate values for the warmup gap.
+- For custom mathematics, calculate any finite numeric output in a shared pure helper and pass that value to ctx.plot. It does not need to be a registered built-in indicator.
+
+9.3 Canonical plot metadata and chart rendering
+
+The current PlotBuffer metadata contract is:
+- placement: "overlay" | "pane"
+- pane: string identifier/name for the chart-owned pane; default "Overlay" or "Pane"
+- type: "line" | "histogram" | "area"
+- group: optional string for related series
+- min / max: optional numeric scale bounds
+- style: object; color is normalized into style.color; thickness may be supplied in style
+
+Frontend rules:
+- "overlay" means render over the selected runtime's candle chart, on the price scale when appropriate.
+- "pane" means render in a dedicated chart-owned pane below/alongside price, sharing the same time axis. The pane string identifies the pane; it is NOT an enum such as "oscillator" or "histogram".
+- Render line, histogram and area according to type. Related MACD line/signal/histogram series can share a pane using group and pane metadata.
+- All plots remain on the main Analysis chart surface. The Inspector contains values, metadata, diagnostics, visibility and style controls only; never put plot canvases/mini-charts inside the Inspector.
+- Merge by runtimeId + series name + timestamp and deduplicate repeated timestamps. Preserve ordering and null/gap semantics.
+- Do not invent values between timestamps or stretch a short series across all candles.
+
+9.4 Correct runtime telemetry API and streaming sequence
+
+The execution router is mounted at /api/run and defines GET /telemetry/:id. The actual authenticated route is:
+
+GET /api/run/telemetry/:id?bars=600&symbol=BTCUSD
+
+Use this runtime-scoped endpoint for the selected runtime's initial chart snapshot. Do not use the incorrect path /api/run/:id/telemetry.
+
+The payload includes:
+- candles: normalized OHLCV candles from that runtime's StrategyDataManager
+- candleSource: "instance" or "cache"
+- marketDataSource: safe provider/connection metadata (connectionId, connectorType, settingsVersion, sourceId, symbol, timeframe, timestampUnit="epoch-ms", timezone="UTC")
+- plotSnapshot: { series, seriesMetadata, marks }
+- activeCandle, lastTick, position, unrealizedPnl, lastPrice and runtime status fields
+
+The candles and plotSnapshot come from the SAME runtime instance. Use these candles as the x-axis source for that runtime's plot points; do not fetch a second unrelated chart feed and overlay strategy indicators from the first feed.
+
+Live plot updates are sent as STRATEGY_PLOT_UPDATE. The event carries runtimeId, series deltas, seriesMetadata, marks and ts. This event is non-replayable. Therefore:
+1. Select a runtime and fetch the telemetry snapshot.
+2. Render snapshot candles and plotSnapshot.
+3. Subscribe to authenticated WebSocket strategy events for that runtime.
+4. Merge STRATEGY_PLOT_UPDATE deltas by runtimeId/series/timestamp.
+5. On reconnect, fetch a fresh telemetry snapshot first, then resume deltas.
+6. On account, strategy, symbol or runtime change, clear old runtime data before loading the new snapshot.
+
+PlotBuffer is bounded in-memory telemetry (default 20 series, 1,000 points per series, 200 marks). It is not permanent chart history. The backend snapshot is authoritative for the currently retained window.
+
+Important separate historical-data contract (DATA-01, 2026-12-20):
+The working-tree backend implementation now exposes GET /api/data/candles through an explicitly selected account-owned data connection. Query contract:
+- Required: accountId, connectionId, symbol, timeframe.
+- Optional: limit (default 500; hard maximum 5,000 and provider-specific maxBars), settingsVersion (positive integer to pin a connection settings revision).
+- startDate/endDate are NOT supported yet; the current provider contract exposes bounded outputsize only. The route returns DATE_RANGE_NOT_SUPPORTED rather than silently ignoring a range.
+- The backend verifies the account belongs to the authenticated user and is active, resolves the exact data connection with purpose=data, checks plugin installation/config/credentials, and creates an isolated ProviderPluginRegistry provider instance. It validates OHLCV bars, enforces a 20-second timeout/client abort, cleans up the provider and returns Cache-Control: no-store.
+- No process-global provider or HistoricalCache is used. HistoricalCache has no active get/save/invalidate call sites and remains a legacy retirement candidate; do not build around it.
+- DATA-01 focused route/provider tests pass, but real PostgreSQL ownership and credential-backed provider smoke tests have not been run. Treat this as an implementation contract, not proof that the deployed backend is already updated.
+
+Use /api/data/candles only for bounded historical provider bars. The live runtime chart must continue to use telemetry candles and plotSnapshot from the SAME runtime instance, then merge authenticated STRATEGY_PLOT_UPDATE deltas. Do not mix independent historical bars into live runtime telemetry without explicit symbol/provider/timeframe/timestamp reconciliation. Display the selected provider/connection.
+
+9.5 Source parity / indicator acceptance test
+
+To compare CoreX with TradingView:
+- Select the same instrument and exact venue/provider (the TradingView screenshot is Bitstamp; CoreX must expose the actual selected connector/provider and venue if known).
+- Use the same 1-minute interval and same UTC bar-open timestamps.
+- Compare a table of raw OHLC candles for at least the last 30 closed bars before comparing indicator outputs.
+- Verify candle ordering, duplicates, missing bars, timezone conversion, forming-vs-closed candle handling and close values.
+- Calculate EMA 9 and EMA 21 independently from the exact same close array, using the CoreX EMA's documented seed/update convention, then compare each timestamp.
+- Verify historical snapshot values and subsequent live values are each appended once per completed candle.
+- Verify no strategy orders or historical trading-hook side effects occur during warmup.
+- Display the selected provider/connection in the Analysis header or chart status. Do not label the CoreX feed "Bitstamp" unless the backend actually confirms that venue.
+
+A raw candle mismatch is a data-source/alignment issue, not an EMA rendering issue. Do not tune indicator math to compensate for different market feeds.
+
+======================================================================
+10. ACCOUNT WORKSPACE — MISSING EDIT AND RESET CAPABILITIES
+======================================================================
+
+The account APIs and current supported settings are specified in Sections 2–8 above. Additional explicit product gaps:
+- The reviewed backend does not expose a general account rename/update endpoint. Do not make account label editing appear to save until a validated account metadata endpoint exists.
+- The reviewed backend does not expose an Accounting-owned PAPER account reset endpoint. The legacy PAPER broker driver's resetAccount() is not an implementation of this feature.
+- Do not offer a LIVE account reset. A CoreX UI cannot reset an external broker's account balance/history.
+- The current account settings schema only exposes maxDrawdownPct. Do not invent leverage, daily-loss, max-position, stop-out, risk-per-trade or other settings without a schema and enforcement contract.
+- Existing account actions (create, default, archive, restore) must remain distinct from account metadata editing and financial reset.
+- If reset or rename is shown in the design, mark it clearly unavailable and explain the missing backend support. Do not create mock success states.
+
+If the owner later approves account reset, backend must first define a journaled and audited Accounting operation, open-position/runtime policy, typed confirmation requirements, idempotency, and before/after snapshot. Only then should the frontend expose it.
+
+======================================================================
+11. STRATEGY BUILDER — PERSISTENT CHAT, GENERATED METHODS AND HISTORY
+======================================================================
+
+No authenticated, durable strategy conversation/thread/message API was identified in the repository review. The active Google AI Studio project must not claim persistent history until a backend contract exists.
+
+Required Strategy Assistant / Build History UX:
+- Conversation history scoped to authenticated user + strategy/project, with stable conversation IDs.
+- Reopen a strategy and browse prior conversations; continue an existing conversation.
+- Store user prompts, assistant responses, timestamps, roles and message status.
+- Store generated code/methods, code artifacts, proposed diffs, validation results, test output, implementation summaries, tool/action calls and their actual results as distinct typed records.
+- Display tool/action lifecycle: queued, running, succeeded, failed, cancelled; include duration and expandable output.
+- Keep assistant explanation separate from generated code. Review code diffs before applying them to the editor.
+- Associate every applied/saved code revision with its source conversation/message and version/checkpoint.
+- Search/filter by strategy, conversation, date and output type.
+- Preserve the unsaved editor buffer when switching between chat, code, diagnostics and runtime panels.
+- Provide loading, empty, unavailable-service and persistence-error states.
+- Never persist connector credentials, tokens or secrets in conversation messages/tool logs.
+- Do not use localStorage or in-memory React state as a substitute for server persistence or imply cross-device durability.
+
+If the API is absent, show a clear "Conversation history service unavailable" state and report the missing backend contract. Proposed backend operations:
+- GET/POST /api/strategies/:strategyId/conversations — list/create, authenticated owner-scoped
+- GET /api/strategies/:strategyId/conversations/:conversationId — fetch paginated conversation
+- POST /api/strategies/:strategyId/conversations/:conversationId/messages — append user/assistant/tool/artifact message
+- PATCH /api/strategies/:strategyId/conversations/:conversationId — rename/archive
+- DELETE /api/strategies/:strategyId/conversations/:conversationId — delete under owner authorization
+- Persist artifact/code revision IDs and provenance; do not treat these proposed routes as existing backend APIs until implemented and confirmed.
+
+======================================================================
+12. ANALYSIS, RUNTIME, BACKTEST AND GLOBAL WORKSPACE UX
+======================================================================
+
+Preserve the existing CoreX design system and navigation in the active Google AI Studio project. Do not replace the project wholesale or implement the active UI in front_end_next/.
+
+Analysis:
+- Make the TradingView-style candle chart the dominant workspace surface.
+- Keep the selected symbol, timeframe, strategy, account, mode and runtime identity visible.
+- Keep Inspector compact and focused on runtime details, parameters, selected plot values, visibility/style controls and diagnostics.
+- Keep activity/marks and backtest reports in a collapsible bottom drawer that is not clipped by viewport height.
+- Show connection health with clear status indicators; do not display "connected" merely because configuration was saved.
+- Provide chart loading, no-history, stale-feed, disconnected, reconnecting and error states.
+- Avoid chart/inspector overlap, horizontal overflow and fixed-height clipping. Maintain small consistent margins and responsive sizing.
+
+Strategy workspace:
+- Keep strategy explorer, editor, parameters, properties, diagnostics and runtime status accessible.
+- Add Strategy Assistant / Build History as described in Section 11 without losing unsaved editor changes.
+- Show actual validation and runtime events, not fabricated AI tool completion.
+
+Backtest:
+- Keep historical run reports, equity curve, drawdown, full trade ledger and timestamps accessible.
+- Do not truncate the durable trade ledger to a small recent snapshot. Keep chart visualization and trade table independently scrollable/collapsible.
+- Clearly distinguish backtest results from live/PAPER runtime metrics.
+
+Global settings and notifications:
+- Separate user-wide preferences from account-level risk settings.
+- Render only settings supported by the backend schema.
+- Keep notifications and diagnostics actionable and concise; avoid flooding the main workspace with low-value raw logs.
+- Do not expose secrets in settings, notifications, diagnostics or browser storage.
+
+======================================================================
+13. FRONTEND IMPLEMENTATION ORDER AND ACCEPTANCE
+======================================================================
+
+Implementation order:
+1. Inspect the active Google AI Studio project, current routes, components, API client, authentication, theme and existing design system. Do not start by replacing the application shell.
+2. Ask the owner for the current API base URL and Google AI Studio origin; verify authenticated API connectivity and exact CORS allowlist.
+3. Implement Analysis runtime telemetry using GET /api/run/telemetry/:id and STRATEGY_PLOT_UPDATE. Confirm snapshot-first/reconnect behavior and source identity.
+4. Implement chart overlays, named panes, histogram/area types, series grouping, timestamp alignment and Inspector controls.
+5. Implement the account workspace from the API contracts in Sections 2–8. Clearly surface missing rename/reset APIs.
+6. Implement Strategy Assistant / Build History. If the conversation API is still absent, show the unavailable state and provide the API gap list rather than faking persistence.
+7. Complete responsive runtime, backtest, docs, notifications and global settings refinements while preserving navigation and unsaved editor state.
+8. Test real account switching, runtime switching, WebSocket disconnect/reconnect, strategy start/stop, plot visibility, PAPER cash operations and error states.
+9. Capture actual screenshots and interaction evidence from the Google AI Studio project at desktop and mobile sizes.
+10. Report completed, blocked and unverified items separately. Never mark a feature complete based only on static rendering.
+
+Final acceptance checklist:
+- [ ] Analysis chart candles and plotSnapshot use the same selected runtime/source.
+- [ ] CoreX market-data provider/connection is visible; no false Bitstamp label.
+- [ ] Historical EMA values match an independent calculation over the exact same raw candle series.
+- [ ] One indicator update and one plot point per completed candle; no duplicate live points.
+- [ ] Snapshot is loaded before non-replayable WebSocket deltas; reconnect rehydrates correctly.
+- [ ] Overlays, independent panes, histograms and area series render on the chart, not inside Inspector.
+- [ ] Account overview, funds, risk, connections and diagnostics use authenticated backend data.
+- [ ] Unsupported account rename/reset actions are not presented as working.
+- [ ] PAPER funds movements are idempotent and journal-backed; LIVE funds controls are unavailable.
+- [ ] Strategy conversations and generated methods/artifacts are durable and attributable, or the missing backend API is explicitly reported.
+- [ ] Backtest ledger and performance details remain accessible.
+- [ ] Responsive layout, bottom drawer, navigation and unsaved editor state work.
+- [ ] No mock financial data, fake provider status, fake chat history, secret leakage or fabricated success.
+- [ ] Actual Google AI Studio screenshots and interaction evidence are recorded.
+
+
+
+======================================================================
+14. OWNER-REPORTED FRONTEND GAPS — FULL ACCOUNT AND USER CONTROL
+======================================================================
+
+The owner clarified on 2026-12-15 that the frontend must expose the complete supported CoreX user/account lifecycle, not just a selected-account summary. The following requirements are mandatory for the active Google AI Studio frontend.
+
+14.1 Account selector and account list
+- Keep the account list visible in the account-management workspace as it was previously; do not replace it with a screen that only shows the currently selected account.
+- Add a compact account dropdown/select for choosing the active account in views that need one selected account (Funds & Risk, connections, diagnostics, Analysis runtime context).
+- Selection must be explicit and visible. Do not silently switch the account because a card was clicked.
+- Account cards/list entries should show label, type (PAPER/LIVE), status (active/archived), default indicator, and useful summary fields when available.
+- The account list and selected-account detail view are complementary; do not remove either.
+- Preserve selection when navigating between account tabs where possible. If the selected account is archived/deleted or unavailable, clear it and explain why.
+
+14.2 Password management — backend API GAP
+Repository review of engine/routes/authController.js found sign-up, sign-in, sign-out, WebSocket ticket, bootstrap and current-user profile routes. It did not find an authenticated change-password route or a forgot/reset-password recovery flow.
+Required backend work:
+- Authenticated password change: require current password and new password, verify current hash, validate policy, hash the new password, update atomically, revoke other sessions (and rotate/reissue current session safely).
+- Forgotten password: issue a cryptographically random, short-lived, single-use, hashed recovery token; deliver it through a verified email channel; never reveal whether an email exists; rate-limit requests and attempts.
+- Password reset: validate and consume token once, update password hash, revoke all existing sessions and notify the user.
+- Do not implement a frontend-only password reset, store reset tokens in localStorage, or expose password hashes.
+- Frontend should provide Change password under profile/security and Forgot password from sign-in. Until endpoints and delivery infrastructure exist, show a clear unavailable state rather than a fake success.
+- The user asked for password reset because the current UI does not provide it; this is a real backend capability gap, not merely a missing button.
+
+14.3 Account reset, runtime restart, settings reset and deletion are different operations
+Do not combine these actions into one ambiguous "Reset account" button.
+
+A. Restart strategy runtime:
+- Stop and boot the selected strategy runtime using the existing runtime lifecycle/orchestration API.
+- Re-run normal runtime initialization/startup conditions and rebuild fresh runtime-local indicator/warmup/plot state from the selected data history.
+- Keep account identity, Accounting journal, cash balance, realized P&L, funding history and account settings intact.
+- Show a confirmation explaining that execution may resume and new orders may be generated if strategy conditions are true.
+- Enforce existing LIVE/PAPER permissions and runtime ownership. Do not start a duplicate runtime.
+- Show queued/stopping/starting/running/failed states and the resulting runtime ID.
+
+B. Reset PAPER trading account:
+- This is a new Accounting-owned operation, not the legacy POST /account/:mode/reset broker reset.
+- Define whether reset means: close/settle open positions safely, cancel pending orders, reset the account cash/equity seed, clear or retain historical journal/trade records, reset risk counters and create a new accounting period.
+- Default safety recommendation: never delete the immutable audit/journal history. Create a new reset event/epoch and new opening balance; retain prior statements and closed trades as history. Any open positions/orders must be explicitly handled before reset.
+- Require typed account-label confirmation, explicit initial balance/currency, idempotency key, no concurrent runtime or a backend-controlled stop/settlement workflow, authorization, before/after snapshot and immutable audit record.
+- This operation must be implemented by Accounting and account services, not by directly mutating a broker cache or browser state.
+- Do not expose reset for LIVE accounts unless a specific broker connector offers a verified supported reset operation. Normally external broker financial accounts cannot be reset by CoreX.
+
+C. Reset account settings:
+- Restore account-level configurable settings to their declared defaults. Do not touch cash, positions, journal, connections, credentials, strategy definitions or historical records.
+- Require confirmation and return the new settings version. Respect version conflict handling.
+
+D. Permanently delete trading account:
+- Current reviewed account router supports list/create, default selection, archive, restore, settings, accounting, funds, diagnostics and connection management.
+- No account-level permanent DELETE endpoint or accountRepository.delete/permanent-delete implementation was found in the reviewed engine code. A migration named 040_connection_permanent_deletion concerns connection deletion; it is not evidence that trading-account deletion exists.
+- Implement owner-scoped DELETE /api/accounts/:accountId only after a dependency/retention policy is defined. Prevent deletion while active runtimes, open positions/orders, unresolved jobs or required accounting records exist.
+- For PAPER accounts with journal history, prefer archive/close or a tombstone while retaining accounting/audit records. If hard deletion is legally/operationally supported, it must be an explicit backend workflow with dependency checks and audit.
+- UI must distinguish Archive, Restore and Permanently delete. Do not map the delete button to archive and report it as deletion.
+
+E. Legacy broker reset:
+- The inspected systemController has POST /account/:mode/reset calling broker.resetAccount(initialCash), then persisting a broker snapshot.
+- It is mode-scoped and broker-state-oriented. It is not a tradingAccountId-scoped Accounting reset contract.
+- Do not wire the new account reset button to this legacy endpoint. Do not imply that it resets journal-backed Accounting or all account-owned records.
+
+14.4 Account overview, daily performance and "where did the money come from?"
+The account dashboard must expose a useful financial breakdown rather than a few unexplained headline cards.
+
+Show, when returned by the authoritative accounting/performance APIs:
+- Balance / net book cash
+- Equity / marked net liquidation value
+- Used margin, available margin, margin level
+- Unrealized P&L and realized P&L as separate metrics
+- Gross trading P&L, fees/commissions, swaps/funding, and net P&L
+- Deposits and withdrawals as cash movements, not trading revenue
+- Open exposure/position value and position-level contribution
+- Data freshness/as-of timestamp and valuation status
+
+Daily performance:
+- Provide period selectors including Today, 7 days, 30 days, custom range and all-time where supported.
+- Provide daily realized/unrealized/net P&L, daily return, drawdown, trade count, win/loss statistics and fees only when the backend supplies correctly scoped calculations.
+- Use account timezone/market calendar definitions from the backend; do not assume the browser timezone defines the trading day.
+- Daily figures must be computed from journaled trades, fills, marks and cash movements using a documented accounting/performance contract. Do not derive "revenue" by subtracting balance snapshots or count deposits as profit.
+- Show the source/definition for each financial metric via tooltip/detail. Keep null/unavailable values visibly unavailable; never show zero as a substitute for missing data.
+- Distinguish a realized gain, unrealized mark-to-market change, external cash deposit/withdrawal, fee, funding and commission. These are not interchangeable.
+
+14.5 Risk controls — account-wide, multi-control, with daily controls
+The existing account-level TradingAccountSettingsService schema currently exposes only maxDrawdownPct (account scope, applies to next runtime). Do not display this as if it were a complete risk suite.
+
+The user-wide UserEngineSettingsService schema contains legacy riskMaxDailyLossPct and riskMaxPositionPct fields, but they are explicitly DEPRECATED_NOT_ENFORCED and read-only. They are not consumed by the universal account risk gate. Do not surface them as active controls or write them from the UI.
+
+The frontend should present risk controls as a structured account-level section with multiple categories, not a single product/card. The intended complete risk suite needs backend-owned schema, persistence, validation and enforcement for controls such as:
+- Maximum drawdown (% and/or amount)
+- Maximum daily loss (% and/or amount), with a defined daily reset boundary/timezone
+- Maximum risk/exposure per position
+- Maximum aggregate open exposure
+- Maximum concurrent positions/orders
+- Maximum order size and leverage/margin constraints where applicable
+- Daily trade/order limits if supported
+- Trading halt/kill switch and explicit resume policy
+- Optional symbol/asset-class restrictions only where enforced
+
+For each control show: enabled state, configured threshold, unit, scope (user/account/strategy), enforcement behavior, effective value, source/provenance, apply policy (immediate/next runtime), updated time and whether it is actually enforced. Never present persisted-only/deprecated/unwired settings as active safety controls.
+
+Backend design requirement:
+- Consolidate all execution risk checks under the authoritative ExecutionAuthority/account risk gate. Avoid duplicate hardcoded thresholds in legacy pipeline/broker paths.
+- Daily loss must use the accounting day boundary and authoritative realized + unrealized policy. Specify whether the limit blocks new entries, closes positions, or halts the account; these are materially different behaviors.
+- A risk control is not complete until it has persistence, validation, versioning, runtime snapshot propagation, enforcement in the execution path, diagnostics, tests and audit events.
+
+14.6 Activity markers — typed, filterable event model
+Current ctx.mark(name, message) appends only {time, name, message}. It cannot express a rich, consistently filterable event taxonomy.
+
+Design a backward-compatible extended marker API with structured metadata, for example:
+- category/type: lifecycle, signal, order, fill, risk, warning, error, information, custom
+- eventCode: stable machine-readable identifier (e.g. STRATEGY_STARTED, EMA_CROSSOVER, RISK_LIMIT_BLOCKED)
+- severity: debug, info, notice, warning, error, critical
+- title/label and message/description
+- timestamp (epoch milliseconds, UTC) and optional bar/candle time
+- symbol, timeframe, strategyId, runtimeId, accountId where safe and available
+- direction/side, price, quantity, orderId/fillId where applicable
+- group/correlation ID and source hook
+- optional structured details object with strict size/depth limits and secret redaction
+
+Requirements:
+- Preserve the existing ctx.mark(name, message) signature as a compatibility shorthand.
+- Add a documented structured overload/options form without letting strategies forge protected runtime/account identity.
+- Keep chart markers visually distinct by event type/severity and provide filters in the activity drawer.
+- Support marker visibility, grouping, search, time range and event detail inspection.
+- Separate chart annotations from operational logs and security/audit records; they have different retention and access requirements.
+- Add mark metadata to snapshots and WebSocket deltas and ensure updates are deduplicated by stable event ID.
+- Historical onPlot must remain plotting-only and cannot emit marks.
+
+14.7 Strategy Builder Activity / Build History
+- The visible "Conversation history service unavailable" state is accurate based on the repository review: no durable authenticated strategy conversation API was found.
+- Do not simply remove this warning or replace it with browser storage.
+- The owner expects prompts, assistant replies, generated methods/artifacts, implementation actions, outputs, validation results and code changes to be visible and resumable.
+- Implement the authenticated backend conversation API and durable persistence, then connect the Strategy Builder. Each generated artifact and applied revision must link to the strategy, conversation, message, author, timestamp and code revision.
+- The frontend should show previous conversations in a history list, open/resume them, show generated methods/code artifacts, display tool/action status and outputs, compare diffs and explicitly apply changes.
+- The Strategy Builder should not bury all history in a generic download drawer. Keep a dedicated, discoverable Build History/Assistant area and a clear activity timeline.
+
+14.8 General "expose everything" rule
+- Expose every supported, user-authorized backend capability through a coherent UI. Do not expose internal implementation details, credentials, secrets, raw unrestricted admin operations or unsafe debugging controls to ordinary users.
+- Build screens from backend capability/schema metadata where possible, but also display operationalStatus and enforcement status so a stored setting is not mistaken for an active control.
+- Provide clear disabled/unavailable reasons for missing backend support, with API gap identifiers and status. Do not create dead buttons, fake dropdown options, dummy product controls or misleading one-item risk panels.
+- Keep the account list visible and use a dropdown only as an additional context selector.
+- Ensure account selection, daily period selection, strategy selection and runtime selection are explicit and consistently scoped.
+- Every action must show confirmation, pending state, success/failure result and a refresh of authoritative backend data.
+
+======================================================================
+15. NEW BACKEND WORKSTREAMS REQUIRED BEFORE FRONTEND CAN BE COMPLETE
+======================================================================
+
+Priority A — unblock basic account/user control:
+1. Password change + forgot/reset password, with secure recovery delivery and session revocation.
+2. Account deletion/closure policy and a true owner-scoped deletion or closure endpoint. Distinguish permanent delete from archive.
+3. Account-specific PAPER reset implemented by Accounting with immutable audit history; separate it from runtime restart and settings reset.
+4. Strategy runtime restart action with explicit stop/boot semantics and fresh startup evaluation.
+
+Priority B — complete account financial/risk workspace:
+5. Daily performance/statement query contract with daily realized, unrealized, gross/net P&L, fees, funding, deposits and withdrawals.
+6. Expand account risk schema to a complete set of controls, including daily loss; persist, version and enforce centrally.
+7. Diagnostics must show effective risk settings and enforcement state for each runtime.
+8. Replace legacy risk fields and hardcoded duplicate thresholds with one authoritative account risk policy.
+
+Priority C — operational visibility and strategy authoring:
+9. Structured activity marker contract, event taxonomy and filterable history.
+10. Persistent Strategy Assistant conversations, generated artifacts, tool results and code revision provenance.
+11. Frontend integration and tests for all the above.
+
+Do not tell the owner that a missing capability is fixed because its UI card was added. A feature is complete only when the backend endpoint, authorization, persistence, enforcement, tests and frontend interaction are all working.
+
+
+
+======================================================================
+16. OWNER-CONFIRMED RUNTIME RESTART POSITION POLICY
+======================================================================
+
+Confirmed by the owner on 2026-12-15:
+
+"Adopt existing positions. Reconcile them with the restarted strategy and avoid duplicate entries."
+
+This is the selected CoreX default restart policy. It is not optional UI copy; backend runtime orchestration and execution behavior must implement it.
+
+16.1 Required restart behavior
+- A normal strategy stop/restart does NOT close open positions, reset account balances, erase the Accounting journal, or silently cancel broker orders.
+- On restart, load the same user, trading account, connector/execution context, strategy identity, parameters and runtime ownership metadata.
+- Reconcile the authoritative account/broker position and pending-order snapshot before the strategy is permitted to submit new orders.
+- Adopt and restore the strategy's existing positions and outstanding orders where they are attributable to this strategy/runtime on this account.
+- Rehydrate strategy-visible position state so the strategy can inspect and manage the existing exposure after restart. Do not require a fresh entry signal to rediscover an already-open position.
+- Reconcile fills, cancellations and position changes that occurred while the strategy was offline. Accounting/broker state is authoritative; stale in-memory state is not.
+- Rebuild historical candles, indicators and plots through the restart boundary, then establish/confirm the live subscription. Deduplicate overlapping history/live candles by stable instrument + timeframe + candle timestamp.
+- Historical catch-up is plotting/indicator/state-reconstruction only. Never replay historical trading hooks or resubmit orders for missed candles.
+- Only after market data and account/order/position reconciliation are consistent may the runtime enter RUNNING and allow new execution.
+- Use idempotent reconciliation and order/client IDs so repeated boot attempts cannot duplicate entries, protective orders or exits.
+- Emit structured lifecycle/reconciliation events: RESTART_REQUESTED, MARKET_HISTORY_BACKFILLED, POSITION_RECONCILIATION_STARTED/COMPLETED, ORDER_RECONCILIATION_COMPLETED, LIVE_FEED_READY, RUNTIME_RESUMED or RESTART_FAILED. Include counts and discrepancy summaries, but never leak credentials.
+
+16.2 Strategy ownership and shared accounts
+- Reconcile the complete account snapshot, but do not blindly assign every account position to the restarting strategy. Accounts may be shared by multiple strategies or manual trading.
+- Adopt positions/orders carrying this strategy's stable ownership identity (strategyId/runtime lineage/client-order tag) and matching the same trading account.
+- Preserve other strategies' and manual positions without modifying them. Surface unowned/ambiguous positions as account-level exposure and report them for an explicit ownership/adoption policy; never close or duplicate them automatically.
+- Persist stable strategy/runtime ownership metadata with order and fill records so ownership survives process restarts and runtime ID changes.
+- If legacy positions lack ownership metadata, apply a documented conservative reconciliation policy. Do not guess ownership from symbol and side alone where more than one strategy could own the exposure.
+
+16.3 Stop policy and open orders
+- Default Stop is "stop strategy processing; preserve positions and pending orders." A pending broker order may still fill while the strategy is offline; restart reconciliation must discover and process that fill before new trading resumes.
+- Offer separate, explicit actions for Stop and cancel pending orders, and Stop and flatten. Flattening requires cancellation/close execution, confirmation, idempotency and verified fill/position reconciliation; it is never an implicit side effect of Restart.
+- If reconciliation fails or authoritative sources disagree, keep the runtime out of RUNNING / block new orders, expose a clear degraded/blocked status and diagnostics, and allow safe retry. Do not report a successful restart merely because the process was created.
+
+16.4 Acceptance tests
+- Stop RAPID with an open long; restart; verify the same position remains open, is visible to RAPID, and no duplicate long order is submitted.
+- Stop with an open short; restart; verify same behavior for short exposure.
+- Leave a pending limit/stop order while offline and cause it to fill; restart; verify fill and resulting position are reconciled exactly once.
+- Create a 30-minute gap on a 1m strategy; restart; verify missing candles are backfilled in chronological order, overlap is deduplicated, indicators/plots are continuous and live deltas start after the historical snapshot.
+- Verify no historical onBar/onTick trading replay and no historical orders/marks are produced.
+- Run two strategies and a manual position on one account; restart one strategy; verify only its attributable positions/orders are adopted or managed and all other exposure is untouched.
+- Simulate provider/accounting reconciliation failure; verify no new execution is allowed until consistency is restored.
+- Retry restart/reconciliation multiple times; verify no duplicate orders, fills or position records.
+
+17. Execution mode capability contract (CAP-01, 2026-12-20)
+
+Backend implementation now exposes PAPER as the only available execution mode. LIVE remains disabled at ExecutionAuthority and is no longer advertised by capability/settings endpoints.
+
+- GET /api/system/account/modes returns:
+  active: "paper"
+  available: ["paper"]
+  disabled: [{ mode: "live", reasonCode: "LIVE_EXECUTION_DISABLED" }]
+- GET /api/system/run/settings and GET /api/run/config return:
+  modes: ["PAPER"]
+  defaultMode: "PAPER"
+  disabledModes: [{ mode: "LIVE", reasonCode: "LIVE_EXECUTION_DISABLED" }]
+- PATCH /api/system/account/mode rejects mode=LIVE with HTTP 409 and error LIVE_EXECUTION_DISABLED. It does not persist the rejected selection.
+- PATCH /api/system/run/settings rejects LIVE in modes, defaultMode or legacy allowedModes with HTTP 409. Saving settings also removes the stale legacy allowedModes field and forces PAPER/PAPER as the available/default mode.
+- System account LIVE settings/reset and the legacy settings-controller LIVE reset are rejected with HTTP 409.
+- The backend still accepts PAPER. Do not create a LIVE toggle that appears selectable or send LIVE start commands. If the product design needs to show LIVE, present it as disabled with a concise reason, not as an available mode.
+- These are working-tree code/test results; no engine restart or deployment has occurred. The frontend must not assume the running backend already contains this change until the deployed version is confirmed.
+
+18. Local frontend contract regression verification (2026-12-20)
+
+The reference/testing frontend at front_end_next/ was verified without running a build:
+- `npm test` PASS: 56 tests, 0 failures.
+- `npm run typecheck` PASS (`tsc --noEmit`, exit 0).
+- Coverage includes account and connector contracts, journal-derived snapshots, masked credential metadata, account-scoped runtime telemetry, market candle normalization, identity cleanup, workspace navigation/editor state, Analysis websocket/REST reconciliation, sign-in/session response handling, heartbeat/provider metrics, strategy manifest/detail/editor contracts and settings validation.
+- This is local reference frontend evidence only. It does NOT prove the Google AI Studio application has consumed these contracts or that the current deployed backend/ngrok origin is compatible.
+- The 11-suite / 106-test focused backend verification and `git diff --check` also passed in the same session.
+
+Owner-dependent acceptance still required:
+- Open the actual Google AI Studio project and confirm its current API base URL and frontend origin.
+- Verify authenticated account selection, account settings, PAPER ledger movements, connections, diagnostics, Analysis market feed and strategy manifest against the current running backend.
+- Verify that LIVE remains visibly unavailable and cannot be selected or started.
+- Do not copy `front_end_next/` into the Google AI Studio project as an implementation shortcut; use it as contract/reference evidence only.
+
+END OF HANDOFF

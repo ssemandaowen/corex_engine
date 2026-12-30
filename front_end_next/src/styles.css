@@ -183,6 +183,33 @@ body { min-height: 0; }
 .account-ledger-placeholder>div:last-child { display:grid; gap:4px; margin-top:14px; padding-top:14px; border-top:1px solid var(--line); min-width:min(100%,320px); }
 .account-ledger-placeholder>div:last-child strong { font-size:11px; }
 .account-ledger-placeholder>div:last-child small { color:var(--muted); font-size:9px; }
+.account-funds-panel { display:grid; gap:16px; }
+.account-funds-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
+.account-funds-heading h3 { margin:4px 0 3px; }
+.account-funds-heading small { color:var(--muted); }
+.account-funds-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.account-funds-grid article { display:grid; gap:5px; min-height:88px; padding:13px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
+.account-funds-grid article span { color:var(--muted); font-size:10px; }
+.account-funds-grid article strong { font-size:16px; overflow-wrap:anywhere; }
+.account-funds-grid article small { color:var(--muted); }
+.account-positions h4 { margin:0 0 8px; }
+.account-position-list { display:grid; gap:7px; }
+.account-position-row { display:flex; justify-content:space-between; gap:12px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
+.account-position-row>div { display:grid; gap:3px; }
+.account-position-row>div span { color:var(--muted); font-size:10px; }
+.account-position-row dl { display:grid; grid-template-columns:repeat(4,minmax(72px,1fr)); gap:12px; margin:0; }
+.account-position-row dl div { display:grid; gap:3px; }
+.account-position-row dt { color:var(--muted); font-size:9px; }
+.account-position-row dd { margin:0; font-size:11px; overflow-wrap:anywhere; }
+@media (max-width: 900px) {
+  .account-funds-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .account-position-row { flex-direction:column; }
+  .account-position-row dl { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 520px) {
+  .account-funds-grid { grid-template-columns:minmax(0,1fr); }
+  .account-position-row dl { grid-template-columns:minmax(0,1fr); }
+}
 .account-empty-state.compact { min-height:280px; margin-top:14px; }
 .account-page-content>.connections-grid { grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:16px; }
 .account-page-content>.connections-grid .connection-card { border-radius:7px; }

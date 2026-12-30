@@ -16,26 +16,28 @@ Socket_X is the external client protocol boundary. It sits **above** BrokerContr
 ```
 External clients (AI agents, bots, apps)
         ↓ commands ↑ signals/fills
-    Socket_X broker (protocol, mode-agnostic)
-        ↓ validated commands ↑ signals, fills
-    Risk & portfolio gate (same rules, every mode)
-        ↓ execute
+    Socket_X protocol server (validation and identity)
+        ↓ validated commands
+    RiskGateway (thin protocol adapter)
+        ↓ account/runtime-scoped submission
+    ExecutionAuthority (server-owned risk and order entry)
+        ↓ RuntimeRegistry broker
     BrokerContract (adapter interface) — owned by corex-broker-contract
         ↓
     Paper adapter | Live adapter
 ```
 
-- Solid arrows = inbound command path (client → Socket_X → risk gate → BrokerContract → adapter).
-- Dashed arrows = outbound event path (adapter/risk gate → Socket_X → client), running in parallel alongside the solid path at each layer.
-- Every layer is one-directional in responsibility: a layer only talks to its immediate neighbor above or below, never skips a layer.
-- Risk & portfolio gate is the only layer with "same rules, every mode" — Paper and Live both pass through it identically before reaching BrokerContract.
-- BrokerContract is the single branch point: everything above it is one path; below it splits to exactly one of two adapters (Paper or Live) based on `mode` in the envelope.
+- Solid arrows = inbound command path (client → Socket_X → RiskGateway → ExecutionAuthority → RuntimeRegistry broker).
+- Dashed arrows = outbound event path (broker/risk result → Socket_X → client), running in parallel alongside the command path.
+- Socket_X owns protocol and connection policy; the engine-owned ExecutionAuthority owns risk enforcement and broker dispatch.
+- BrokerContract remains the driver abstraction below the authority; the client-supplied mode is not used to select a broker.
 
 ### Socket_X Components
 - `src/socketx/MessageEnvelope.js` — envelope schema, validation, factory methods (helloAck, reject, snapshot, ping, fill, positionUpdate, ack).
 - `src/socketx/SocketXConnection.js` — per-connection state (runtimeId claim, heartbeat, rate limiter).
-- `src/socketx/SocketXServer` — connection lifecycle, handshake (HELLO → HELLO_ACK + SNAPSHOT), command routing, **idempotency cache keyed by runtimeId** (persists across reconnects), **observer role support**, **injected auth verifier**.
-- `src/socketx/RiskGateway` — routes validated commands through `broker.handle()` which enforces risk floor + margin guardrails before execution.
+- `src/socketx/SocketXServer` — connection lifecycle, handshake (HELLO → HELLO_ACK + SNAPSHOT), command routing, idempotency cache keyed by runtime identity, observer role support, and injected identity resolution.
+- `src/socketx/RiskGateway` — maps validated protocol commands to `ExecutionAuthority`; it does not construct, cache, or call brokers directly.
+- `engine/core/execution/ExecutionAuthority` — the engine-owned order-entry path; validates account/runtime binding, applies the injected risk engine, and dispatches through the broker held by `RuntimeRegistry`.
 
 ### Account Model
 - `src/account/Account.js` — Account model with validation (type, brokerBinding, status).
@@ -49,27 +51,26 @@ External clients (AI agents, bots, apps)
 ### Dependency Injection Pattern
 Socket_X uses dependency injection for external dependencies to avoid duplicating logic owned by other packages:
 
-**Risk Engine** — `RiskGateway.setRiskEngine(engine)`:
-- The engine (e.g., `SocketXRiskEngine`) is injected at startup by the engine core.
-- If no engine is injected: test environment logs a warning and uses a default fallback; production throws immediately.
-- This prevents a missing integration from failing silently.
+**Execution Authority** — `RiskGateway.setExecutionAuthority(authority)`:
+- The engine core injects its `ExecutionAuthority` at startup; that authority owns risk checking and dispatch through `RuntimeRegistry`.
+- If no authority is configured, `RiskGateway` rejects the command. There is no broker factory, cached-broker, or risk fallback path.
 
-**Auth Verifier** — `SocketXServer.setAuthVerifier(fn)`:
-- The verifier function is injected at startup by the engine core (wired to `corex-auth`).
-- If no verifier is injected: test environment logs a warning and uses a default fallback (which delegates to `corex-auth`); production throws immediately.
-- This eliminates the duplicate auth path risk — corex-gateway contains zero standalone JWT verification logic.
+**Identity Resolution** — `SocketXServer` receives the engine-owned `SocketXIdentityResolver`:
+- The resolver validates the authenticated principal, account ownership/status, and the selected runtime's user/account/mode binding.
+- HELLO_ACK and connection state use the resolved account and runtime identities; the client cannot substitute either identity after the handshake.
+- `SocketXServer.setAuthVerifier(fn)` remains a compatibility/test path when no identity resolver is configured; production integration must inject the resolver.
 
 ## Boundaries (do not violate without asking Owen)
-- `runtimeId` is now `accountId` in the Socket_X protocol — mode is resolved server-side from the account record, never client-asserted.
+- Socket_X account IDs and strategy runtime IDs are distinct. HELLO resolves their binding server-side; mode comes from the owned account/runtime records, never client assertion.
 - Socket_X policy rules (non-negotiable):
   1. **Idempotency** — duplicate `messageId` rejected with `DUPLICATE_COMMAND` (persists across reconnects).
   2. **Exclusivity** — one controller per `accountId`; second gets `SESSION_CONFLICT`.
   3. **Rate limiting** — token-bucket per connection; over-limit commands get `RATE_LIMITED`.
   4. **Mode-agnostic** — Paper and Live share identical protocol behavior; mode resolved server-side from account.
-  5. **Risk gate enforcement** — every command passes through `RiskGateway` → `broker.handle()`.
+  5. **Risk gate enforcement** — every trading command passes through `RiskGateway` → `ExecutionAuthority` → the broker registered in `RuntimeRegistry`.
 - **Connection roles:** controller (exclusive, can trade) and observer (read-only, max 5 per account).
 - **Account model:** Account ID format `cx_pap_<ulid>` / `cx_liv_<ulid>`; mode resolved server-side.
-- **Namespace separation:** Socket_X `accountId` is NOT the same as strategy runtimeId (`userId::strategyName::symbol::mode`). They are distinct namespaces — Socket_X is a direct trade-command channel that routes through `RiskGateway` → `broker.handle()`, separate from the strategy pipeline. Do not conflate them; do not pass a strategy runtimeId where a Socket_X accountId is expected or vice versa.
+- **Namespace separation:** Socket_X `accountId` is NOT the strategy `runtimeId` (canonical runtime identity is owned by the engine). The identity resolver binds them to an authenticated user and runtime entry; `RiskGateway` passes both separately to `ExecutionAuthority`. Never use the account ID as a substitute for the runtime ID or trust a client-provided binding.
 - **Broker credential failures:** `BROKER_UNAUTHORIZED` keeps connection open; `ACCOUNT_DEGRADED` reserved.
 
 ## Related Packages

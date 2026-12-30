@@ -93,6 +93,51 @@ class PgStore {
         return rows[0] || null;
     }
 
+    async createFirstAdmin(payload = {}) {
+        const now = new Date().toISOString();
+        const id = payload.id || newId();
+        const email = String(payload.email || "").trim().toLowerCase();
+        const name = String(payload.name || "").trim();
+        const passwordHash = String(payload.passwordHash || "");
+
+        if (!email) throw new Error("EMAIL_REQUIRED");
+        if (!name) throw new Error("NAME_REQUIRED");
+        if (!passwordHash) throw new Error("PASSWORD_REQUIRED");
+
+        const created = await db.withTransaction(async (tx) => {
+            // Serialize all first-admin attempts across processes and DB clients.
+            await tx.query(
+                "SELECT pg_advisory_xact_lock(hashtext($1))",
+                ["corex:first-admin-bootstrap"]
+            );
+
+            const existingAdmin = await tx.query(
+                "SELECT id FROM users WHERE LOWER(role) = 'admin' LIMIT 1"
+            );
+            if (existingAdmin.rows[0]) throw new Error("FIRST_ADMIN_ALREADY_EXISTS");
+
+            const userRes = await tx.query(
+                `INSERT INTO users (id, email, name, role, status, password_hash, created_at, updated_at)
+                 VALUES ($1,$2,$3,'admin','active',$4,$5,$5)
+                 ON CONFLICT (email) DO NOTHING
+                 RETURNING *`,
+                [id, email, name, passwordHash, now]
+            );
+            if (!userRes.rows[0]) throw new Error("EMAIL_EXISTS");
+
+            await tx.query(
+                `INSERT INTO quota_profiles (id, user_id, plan, signals_per_day, signals_used_today, reset_at, updated_at)
+                 VALUES ($1,$2,'pro',100000,0,$3,$3)
+                 ON CONFLICT (user_id) DO NOTHING`,
+                [newId(), id, now]
+            );
+
+            return userRes.rows[0];
+        });
+
+        return toUserPayload(created);
+    }
+
     async createUser(payload = {}) {
         const now = new Date().toISOString();
         const id = payload.id || newId();

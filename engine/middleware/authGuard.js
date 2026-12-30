@@ -39,47 +39,57 @@ function readBearerToken(req) {
  * @throws {Error} if token is invalid, expired, or session is revoked
  */
 async function verifyJwtWithSession(token) {
-    // Step 1: decode and verify signature + expiry
-    const payload = verifyToken(token);  // throws if invalid or expired
+    const payload = verifyToken(token);
+    const hasSessionStore = db.hasDbConfig();
 
-    // Step 2: check session revocation if the token has a sessionId
-    if (payload.sessionId && db.hasDbConfig()) {
-        try {
-            const { rows } = await db.query(
-                `SELECT id, revoked_at FROM corex_sessions
-                 WHERE session_id = $1 AND user_id = $2
-                 LIMIT 1`,
-                [payload.sessionId, payload.sub]
-            );
-
-            if (!rows.length) {
-                // Session not found — may have been deleted or never created
-                // Treat as revoked for security
-                throw new Error("SESSION_NOT_FOUND");
-            }
-
-            if (rows[0].revoked_at) {
-                throw new Error("SESSION_REVOKED");
-            }
-
-            // Update last_seen asynchronously — do not block the request
-            db.query(
-                `UPDATE corex_sessions SET last_seen = NOW()
-                 WHERE session_id = $1`,
-                [payload.sessionId]
-            ).catch(() => {});
-
-        } catch (err) {
-            // Only re-throw session-specific errors; DB errors fall through
-            if (err.message === "SESSION_NOT_FOUND" || err.message === "SESSION_REVOKED") {
-                throw err;
-            }
-            // If DB is unavailable, log and allow (degrade gracefully)
-            logger.warn(`[authGuard] Session DB check failed: ${err.message} — allowing token-only auth`);
+    // Token-only authentication is a development-only fallback for sessions
+    // that were deliberately issued without a database session record.
+    if (!hasSessionStore) {
+        if (payload.sessionId || process.env.NODE_ENV === "production") {
+            throw new Error("SESSION_STORE_UNAVAILABLE");
         }
+        return payload;
     }
 
-    return payload;
+    if (!payload.sessionId) {
+        throw new Error("SESSION_NOT_FOUND");
+    }
+
+    let session;
+    try {
+        const { rows } = await db.query(
+            `SELECT s.id, s.revoked_at, u.role, u.email, u.status
+             FROM corex_sessions s
+             INNER JOIN users u ON u.id = s.user_id
+             WHERE s.session_id = $1 AND s.user_id = $2
+             LIMIT 1`,
+            [payload.sessionId, payload.sub]
+        );
+        session = rows[0] || null;
+    } catch (err) {
+        logger.error(`[authGuard] Session store unavailable: ${err.message}`);
+        throw new Error("SESSION_STORE_UNAVAILABLE");
+    }
+
+    if (!session) throw new Error("SESSION_NOT_FOUND");
+    if (session.revoked_at) throw new Error("SESSION_REVOKED");
+    if (String(session.status || "").toLowerCase() !== "active") {
+        throw new Error("USER_INACTIVE");
+    }
+
+    // Refresh authorization claims from the current user row, not stale JWT claims.
+    db.query(
+        `UPDATE corex_sessions SET last_seen = NOW()
+         WHERE session_id = $1 AND user_id = $2`,
+        [payload.sessionId, payload.sub]
+    ).catch(() => {});
+
+    return {
+        ...payload,
+        role: session.role,
+        email: session.email,
+        status: session.status
+    };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -100,9 +110,12 @@ async function authGuard(req, res, next) {
             return next();
         } catch (err) {
             const msg = err.message || "";
-            if (msg === "SESSION_REVOKED" || msg === "SESSION_NOT_FOUND") {
-                logger.warn(`[authGuard] Revoked session attempt from ${req.ip}`);
+            if (msg === "SESSION_REVOKED" || msg === "SESSION_NOT_FOUND" || msg === "USER_INACTIVE") {
+                logger.warn(`[authGuard] Invalid or inactive session attempt from ${req.ip}`);
                 return res.status(401).json({ success: false, error: "SESSION_REVOKED" });
+            }
+            if (msg === "SESSION_STORE_UNAVAILABLE") {
+                return res.status(503).json({ success: false, error: "AUTH_SESSION_STORE_UNAVAILABLE" });
             }
         }
     }

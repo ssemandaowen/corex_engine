@@ -111,12 +111,9 @@ const StrategyRuntimeUtils = {
         return this.dataManager.getLookbackWindow(symbol);
     },
 
+    // Safe immutable balance/equity view supplied by the trusted runtime host.
     getAccountSnapshot() {
-        const broker = this._brokerRef;
-        if (broker && typeof broker.getAccountSnapshot === "function") {
-            return broker.getAccountSnapshot();
-        }
-        return null;
+        return this._accountSnapshot || null;
     },
 
     sizePosition({ price, symbol, riskPct = 1, minQty = 0, maxQty, step, fallbackQty = 1 } = {}) {

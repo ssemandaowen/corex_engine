@@ -45,6 +45,43 @@ function readBearerToken(req) {
     return token.trim();
 }
 
+function constantTimeSecretMatch(provided, expected) {
+    const left = Buffer.from(String(provided || ""), "utf8");
+    const right = Buffer.from(String(expected || ""), "utf8");
+    return left.length > 0 && left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+async function createAuthSession(userId, req) {
+    if (!db.hasDbConfig()) {
+        if (process.env.NODE_ENV === "production") {
+            throw new Error("SESSION_STORE_UNAVAILABLE");
+        }
+        return null;
+    }
+
+    const sessionId = crypto.randomUUID();
+    let rows;
+    try {
+        ({ rows } = await db.query(
+            `INSERT INTO corex_sessions (session_id, user_id, ip_address, user_agent)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT DO NOTHING
+             RETURNING session_id`,
+            [
+                sessionId,
+                userId,
+                req.ip || null,
+                String(req.headers["user-agent"] || "").slice(0, 512) || null,
+            ]
+        ));
+    } catch {
+        throw new Error("SESSION_STORE_UNAVAILABLE");
+    }
+
+    if (!rows?.[0]?.session_id) throw new Error("SESSION_CREATE_FAILED");
+    return sessionId;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Sign in
 // ─────────────────────────────────────────────────────────────────────────────
@@ -79,20 +116,7 @@ const handleRegister = async (req, res) => {
             status: "active",
         });
 
-        const sessionId = crypto.randomUUID();
-        if (db.hasDbConfig()) {
-            await db.query(
-                `INSERT INTO corex_sessions (session_id, user_id, ip_address, user_agent)
-                 VALUES ($1, $2, $3, $4)
-                 ON CONFLICT DO NOTHING`,
-                [
-                    sessionId,
-                    user.id,
-                    req.ip || null,
-                    String(req.headers["user-agent"] || "").slice(0, 512) || null,
-                ]
-            ).catch(() => {});
-        }
+        const sessionId = await createAuthSession(user.id, req);
 
         const token = signToken({
             sub: user.id,
@@ -112,7 +136,10 @@ const handleRegister = async (req, res) => {
         });
 
     } catch (err) {
-        return res.status(500).json({ success: false, error: "REGISTRATION_FAILED", message: err.message });
+        if (err.message === "SESSION_STORE_UNAVAILABLE" || err.message === "SESSION_CREATE_FAILED") {
+            return res.status(503).json({ success: false, error: "AUTH_SESSION_STORE_UNAVAILABLE" });
+        }
+        return res.status(500).json({ success: false, error: "REGISTRATION_FAILED" });
     }
 };
 
@@ -139,20 +166,7 @@ router.post("/signin", async (req, res) => {
         }
 
         // Create a session record for revocation support
-        const sessionId = crypto.randomUUID();
-        if (db.hasDbConfig()) {
-            await db.query(
-                `INSERT INTO corex_sessions (session_id, user_id, ip_address, user_agent)
-                 VALUES ($1, $2, $3, $4)
-                 ON CONFLICT DO NOTHING`,
-                [
-                    sessionId,
-                    user.id,
-                    req.ip || null,
-                    String(req.headers["user-agent"] || "").slice(0, 512) || null,
-                ]
-            ).catch(() => {});
-        }
+        const sessionId = await createAuthSession(user.id, req);
 
         await pgStore.markLastLogin(user.id).catch(() => {});
 
@@ -173,7 +187,10 @@ router.post("/signin", async (req, res) => {
         });
 
     } catch (err) {
-        return res.status(500).json({ success: false, error: "SIGNIN_FAILED", message: err.message });
+        if (err.message === "SESSION_STORE_UNAVAILABLE" || err.message === "SESSION_CREATE_FAILED") {
+            return res.status(503).json({ success: false, error: "AUTH_SESSION_STORE_UNAVAILABLE" });
+        }
+        return res.status(500).json({ success: false, error: "SIGNIN_FAILED" });
     }
 });
 
@@ -202,26 +219,36 @@ router.post("/ws-ticket", authGuard, (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post("/signout", async (req, res) => {
+    const token = readBearerToken(req);
+    if (!token) return res.json({ success: true });
+
+    let payload;
     try {
-        const token = readBearerToken(req);
-        if (token && db.hasDbConfig()) {
-            try {
-                const payload = verifyToken(token);
-                if (payload.sessionId) {
-                    await db.query(
-                        `UPDATE corex_sessions
-                         SET revoked_at = NOW()
-                         WHERE session_id = $1 AND user_id = $2`,
-                        [payload.sessionId, payload.sub]
-                    );
-                }
-            } catch {
-                // Token may already be expired — that is fine for sign-out
-            }
+        payload = verifyToken(token);
+    } catch {
+        // Expired or malformed tokens are already unusable; sign-out is idempotent.
+        return res.json({ success: true });
+    }
+
+    if (!db.hasDbConfig()) {
+        if (process.env.NODE_ENV === "production") {
+            return res.status(503).json({ success: false, error: "AUTH_SESSION_STORE_UNAVAILABLE" });
         }
         return res.json({ success: true });
-    } catch (err) {
-        return res.status(500).json({ success: false, error: "SIGNOUT_FAILED", message: err.message });
+    }
+
+    if (!payload.sessionId) return res.json({ success: true });
+
+    try {
+        await db.query(
+            `UPDATE corex_sessions
+             SET revoked_at = NOW()
+             WHERE session_id = $1 AND user_id = $2`,
+            [payload.sessionId, payload.sub]
+        );
+        return res.json({ success: true });
+    } catch {
+        return res.status(503).json({ success: false, error: "AUTH_SESSION_STORE_UNAVAILABLE" });
     }
 });
 
@@ -237,35 +264,35 @@ router.post("/signout", async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.post("/bootstrap", async (req, res) => {
+    const secret = process.env.ADMIN_SECRET;
+    const key = req.headers["x-admin-key"];
+    if (!constantTimeSecretMatch(key, secret)) {
+        return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+    }
+
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const name = String(req.body?.name || "Admin").trim();
+
+    if (!email || !password) {
+        return res.status(400).json({ success: false, error: "EMAIL_PASSWORD_REQUIRED" });
+    }
+    if (password.length < 12) {
+        return res.status(400).json({ success: false, error: "PASSWORD_TOO_SHORT" });
+    }
+
     try {
-        const secret = process.env.ADMIN_SECRET;
-        const key    = req.headers["x-admin-key"];
-
-        if (!secret || key !== secret) {
-            return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-        }
-
-        const email    = String(req.body?.email    || "").trim().toLowerCase();
-        const password = String(req.body?.password || "");
-        const name     = String(req.body?.name     || "Admin").trim();
-
-        if (!email || !password) {
-            return res.status(400).json({ success: false, error: "EMAIL_PASSWORD_REQUIRED" });
-        }
-
         const passwordHash = await hashPassword(password);
-        const user = await pgStore.createUser({
-            email,
-            name,
-            role:         "admin",
-            status:       "active",
-            passwordHash,
-        });
-
-        return res.json({ success: true, payload: sanitizeUser(user) });
-
+        const user = await pgStore.createFirstAdmin({ email, name, passwordHash });
+        return res.status(201).json({ success: true, payload: sanitizeUser(user) });
     } catch (err) {
-        return res.status(400).json({ success: false, error: "BOOTSTRAP_FAILED", message: err.message });
+        if (err.message === "FIRST_ADMIN_ALREADY_EXISTS") {
+            return res.status(409).json({ success: false, error: "BOOTSTRAP_CLOSED" });
+        }
+        if (err.message === "EMAIL_EXISTS") {
+            return res.status(409).json({ success: false, error: "EMAIL_EXISTS" });
+        }
+        return res.status(503).json({ success: false, error: "ADMIN_BOOTSTRAP_UNAVAILABLE" });
     }
 });
 
@@ -278,13 +305,18 @@ router.get("/me", async (req, res) => {
         const token = readBearerToken(req);
         if (!token) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
 
-        const payload = verifyToken(token);
-        const user    = await pgStore.getUserById(payload.sub);
-        if (!user) return res.status(404).json({ success: false, error: "USER_NOT_FOUND" });
+        const payload = await authGuard.validateTokenForWs(token);
+        const user = await pgStore.getUserById(payload.sub);
+        if (!user || String(user.status || "").toLowerCase() !== "active") {
+            return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+        }
 
         return res.json({ success: true, payload: sanitizeUser(user) });
     } catch (err) {
-        return res.status(401).json({ success: false, error: "UNAUTHORIZED", message: err.message });
+        if (err.message === "SESSION_STORE_UNAVAILABLE") {
+            return res.status(503).json({ success: false, error: "AUTH_SESSION_STORE_UNAVAILABLE" });
+        }
+        return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
     }
 });
 

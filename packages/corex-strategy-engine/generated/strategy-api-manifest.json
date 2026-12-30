@@ -9,7 +9,7 @@
     "commit": null
   },
   "status": "draft",
-  "sourceFingerprint": "sha256:c15d4d735008b298f69e5459abbd95ca42cd0a8f25340c23774b66d7b64f82bd",
+  "sourceFingerprint": "sha256:c666a6aeda46106bd0dacd7772b1a5da7887b6c14055fc38fd7cdf2f5836d573",
   "supportedApiVersions": ">=1.0.0 <2.0.0",
   "limits": {
     "maxLookbackBars": 100000,
@@ -143,6 +143,32 @@
         "snippet": "onStop(ctx) {\n  \n}",
         "docs": "AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing"
       }
+    }
+  ],
+  "plotSurfaces": [
+    {
+      "id": "hook.onPlot",
+      "name": "onPlot",
+      "kind": "hook",
+      "owner": "src/Strategy.js",
+      "signature": "onPlot(ctx, bar)",
+      "summary": "Optional plotting-only surface.",
+      "semantics": "Runs for historical and live completed bars to publish explicit chart values through ctx.plot(); it cannot submit orders or mutate trading state.",
+      "implemented": true,
+      "implementationStatus": "verified",
+      "classification": "canonical",
+      "stability": "stable",
+      "since": "1.0.0",
+      "deprecated": false,
+      "replacedBy": null,
+      "conformanceTest": "contract.hook.onPlot",
+      "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+      "editor": {
+        "visible": true,
+        "snippet": "onPlot(ctx, bar) {\n  ctx.plot(\"fastEma\", ctx.indicators.fastEma.value, { placement: \"overlay\", type: \"line\" });\n}",
+        "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
+      },
+      "role": "plotting-only"
     }
   ],
   "methods": [
@@ -650,8 +676,8 @@
       "kind": "method",
       "owner": "src/StrategyRuntimeUtils.js",
       "signature": "getAccountSnapshot()",
-      "summary": "Internal broker snapshot accessor.",
-      "semantics": "Reads the attached broker account snapshot for package-owned sizing logic; not exposed to strategy authors.",
+      "summary": "Internal safe account snapshot accessor.",
+      "semantics": "Returns only immutable balance/equity fields supplied by the trusted runtime host; it does not retain or expose a broker/driver reference.",
       "implemented": true,
       "implementationStatus": "verified",
       "classification": "internal",
@@ -840,6 +866,50 @@
       "editor": {
         "visible": false,
         "docs": "AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing"
+      }
+    },
+    {
+      "id": "internal.evaluatePlotHistorical",
+      "name": "_evaluatePlotHistorical",
+      "kind": "method",
+      "owner": "src/Strategy.js",
+      "signature": "_evaluatePlotHistorical(frames)",
+      "summary": "Internal historical plot evaluation.",
+      "semantics": "Advances no trading hooks and invokes only the optional plotting surface while walking historical frames.",
+      "implemented": true,
+      "implementationStatus": "verified",
+      "classification": "internal",
+      "stability": "stable",
+      "since": "1.0.0",
+      "deprecated": false,
+      "replacedBy": null,
+      "conformanceTest": "contract.internal.evaluatePlotHistorical",
+      "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+      "editor": {
+        "visible": false,
+        "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
+      }
+    },
+    {
+      "id": "internal.evaluatePlotLive",
+      "name": "_evaluatePlotLive",
+      "kind": "method",
+      "owner": "src/Strategy.js",
+      "signature": "_evaluatePlotLive(packet, isBar, indicatorFrame)",
+      "summary": "Internal live plot evaluation.",
+      "semantics": "Invokes the optional plotting surface after indicator updates on a completed live bar.",
+      "implemented": true,
+      "implementationStatus": "verified",
+      "classification": "internal",
+      "stability": "stable",
+      "since": "1.0.0",
+      "deprecated": false,
+      "replacedBy": null,
+      "conformanceTest": "contract.internal.evaluatePlotLive",
+      "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+      "editor": {
+        "visible": false,
+        "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
       }
     }
   ],
@@ -1841,6 +1911,30 @@
         }
       },
       {
+        "id": "hook.onPlot",
+        "name": "onPlot",
+        "kind": "hook",
+        "owner": "src/Strategy.js",
+        "signature": "onPlot(ctx, bar)",
+        "summary": "Optional plotting-only surface.",
+        "semantics": "Runs for historical and live completed bars to publish explicit chart values through ctx.plot(); it cannot submit orders or mutate trading state.",
+        "implemented": true,
+        "implementationStatus": "verified",
+        "classification": "canonical",
+        "stability": "stable",
+        "since": "1.0.0",
+        "deprecated": false,
+        "replacedBy": null,
+        "conformanceTest": "contract.hook.onPlot",
+        "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+        "editor": {
+          "visible": true,
+          "snippet": "onPlot(ctx, bar) {\n  ctx.plot(\"fastEma\", ctx.indicators.fastEma.value, { placement: \"overlay\", type: \"line\" });\n}",
+          "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
+        },
+        "role": "plotting-only"
+      },
+      {
         "id": "method.entryLong",
         "name": "entryLong",
         "kind": "method",
@@ -2344,8 +2438,8 @@
         "kind": "method",
         "owner": "src/StrategyRuntimeUtils.js",
         "signature": "getAccountSnapshot()",
-        "summary": "Internal broker snapshot accessor.",
-        "semantics": "Reads the attached broker account snapshot for package-owned sizing logic; not exposed to strategy authors.",
+        "summary": "Internal safe account snapshot accessor.",
+        "semantics": "Returns only immutable balance/equity fields supplied by the trusted runtime host; it does not retain or expose a broker/driver reference.",
         "implemented": true,
         "implementationStatus": "verified",
         "classification": "internal",
@@ -2534,6 +2628,50 @@
         "editor": {
           "visible": false,
           "docs": "AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing"
+        }
+      },
+      {
+        "id": "internal.evaluatePlotHistorical",
+        "name": "_evaluatePlotHistorical",
+        "kind": "method",
+        "owner": "src/Strategy.js",
+        "signature": "_evaluatePlotHistorical(frames)",
+        "summary": "Internal historical plot evaluation.",
+        "semantics": "Advances no trading hooks and invokes only the optional plotting surface while walking historical frames.",
+        "implemented": true,
+        "implementationStatus": "verified",
+        "classification": "internal",
+        "stability": "stable",
+        "since": "1.0.0",
+        "deprecated": false,
+        "replacedBy": null,
+        "conformanceTest": "contract.internal.evaluatePlotHistorical",
+        "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+        "editor": {
+          "visible": false,
+          "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
+        }
+      },
+      {
+        "id": "internal.evaluatePlotLive",
+        "name": "_evaluatePlotLive",
+        "kind": "method",
+        "owner": "src/Strategy.js",
+        "signature": "_evaluatePlotLive(packet, isBar, indicatorFrame)",
+        "summary": "Internal live plot evaluation.",
+        "semantics": "Invokes the optional plotting surface after indicator updates on a completed live bar.",
+        "implemented": true,
+        "implementationStatus": "verified",
+        "classification": "internal",
+        "stability": "stable",
+        "since": "1.0.0",
+        "deprecated": false,
+        "replacedBy": null,
+        "conformanceTest": "contract.internal.evaluatePlotLive",
+        "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+        "editor": {
+          "visible": false,
+          "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
         }
       },
       {
@@ -3286,6 +3424,7 @@
         "onBar",
         "onFill",
         "onMarketData",
+        "onPlot",
         "onStart",
         "onStop",
         "onTick",
@@ -3299,6 +3438,8 @@
       ],
       "privateDispatchMethods": [
         "_captureAndShadowHooks",
+        "_evaluatePlotHistorical",
+        "_evaluatePlotLive",
         "_processData"
       ],
       "contextFields": [
@@ -3402,7 +3543,7 @@
       "unclassifiedTaHelpers": [],
       "unclassifiedUtilHelpers": [],
       "unclassifiedPrivateDispatchMethods": [],
-      "runtimeMemberCount": 68
+      "runtimeMemberCount": 71
     }
   },
   "authoring": {
@@ -3760,6 +3901,30 @@
           "snippet": "onStop(ctx) {\n  \n}",
           "docs": "AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing"
         }
+      },
+      {
+        "id": "hook.onPlot",
+        "name": "onPlot",
+        "kind": "hook",
+        "owner": "src/Strategy.js",
+        "signature": "onPlot(ctx, bar)",
+        "summary": "Optional plotting-only surface.",
+        "semantics": "Runs for historical and live completed bars to publish explicit chart values through ctx.plot(); it cannot submit orders or mutate trading state.",
+        "implemented": true,
+        "implementationStatus": "verified",
+        "classification": "canonical",
+        "stability": "stable",
+        "since": "1.0.0",
+        "deprecated": false,
+        "replacedBy": null,
+        "conformanceTest": "contract.hook.onPlot",
+        "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+        "editor": {
+          "visible": true,
+          "snippet": "onPlot(ctx, bar) {\n  ctx.plot(\"fastEma\", ctx.indicators.fastEma.value, { placement: \"overlay\", type: \"line\" });\n}",
+          "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
+        },
+        "role": "plotting-only"
       },
       {
         "id": "method.entryLong",
@@ -5040,6 +5205,30 @@
         }
       },
       {
+        "id": "hook.onPlot",
+        "name": "onPlot",
+        "kind": "hook",
+        "owner": "src/Strategy.js",
+        "signature": "onPlot(ctx, bar)",
+        "summary": "Optional plotting-only surface.",
+        "semantics": "Runs for historical and live completed bars to publish explicit chart values through ctx.plot(); it cannot submit orders or mutate trading state.",
+        "implemented": true,
+        "implementationStatus": "verified",
+        "classification": "canonical",
+        "stability": "stable",
+        "since": "1.0.0",
+        "deprecated": false,
+        "replacedBy": null,
+        "conformanceTest": "contract.hook.onPlot",
+        "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+        "editor": {
+          "visible": true,
+          "snippet": "onPlot(ctx, bar) {\n  ctx.plot(\"fastEma\", ctx.indicators.fastEma.value, { placement: \"overlay\", type: \"line\" });\n}",
+          "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
+        },
+        "role": "plotting-only"
+      },
+      {
         "id": "static.symbols",
         "name": "symbols",
         "kind": "static",
@@ -6287,6 +6476,22 @@
       {
         "id": "internal.captureHooks",
         "name": "_captureAndShadowHooks",
+        "classification": "internal",
+        "stability": "stable",
+        "deprecated": false,
+        "replacedBy": null
+      },
+      {
+        "id": "internal.evaluatePlotHistorical",
+        "name": "_evaluatePlotHistorical",
+        "classification": "internal",
+        "stability": "stable",
+        "deprecated": false,
+        "replacedBy": null
+      },
+      {
+        "id": "internal.evaluatePlotLive",
+        "name": "_evaluatePlotLive",
         "classification": "internal",
         "stability": "stable",
         "deprecated": false,
@@ -7544,6 +7749,30 @@
       }
     },
     {
+      "id": "hook.onPlot",
+      "name": "onPlot",
+      "kind": "hook",
+      "owner": "src/Strategy.js",
+      "signature": "onPlot(ctx, bar)",
+      "summary": "Optional plotting-only surface.",
+      "semantics": "Runs for historical and live completed bars to publish explicit chart values through ctx.plot(); it cannot submit orders or mutate trading state.",
+      "implemented": true,
+      "implementationStatus": "verified",
+      "classification": "canonical",
+      "stability": "stable",
+      "since": "1.0.0",
+      "deprecated": false,
+      "replacedBy": null,
+      "conformanceTest": "contract.hook.onPlot",
+      "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+      "editor": {
+        "visible": true,
+        "snippet": "onPlot(ctx, bar) {\n  ctx.plot(\"fastEma\", ctx.indicators.fastEma.value, { placement: \"overlay\", type: \"line\" });\n}",
+        "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
+      },
+      "role": "plotting-only"
+    },
+    {
       "id": "static.symbols",
       "name": "symbols",
       "kind": "static",
@@ -8162,8 +8391,8 @@
       "kind": "method",
       "owner": "src/StrategyRuntimeUtils.js",
       "signature": "getAccountSnapshot()",
-      "summary": "Internal broker snapshot accessor.",
-      "semantics": "Reads the attached broker account snapshot for package-owned sizing logic; not exposed to strategy authors.",
+      "summary": "Internal safe account snapshot accessor.",
+      "semantics": "Returns only immutable balance/equity fields supplied by the trusted runtime host; it does not retain or expose a broker/driver reference.",
       "implemented": true,
       "implementationStatus": "verified",
       "classification": "internal",
@@ -8352,6 +8581,50 @@
       "editor": {
         "visible": false,
         "docs": "AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing"
+      }
+    },
+    {
+      "id": "internal.evaluatePlotHistorical",
+      "name": "_evaluatePlotHistorical",
+      "kind": "method",
+      "owner": "src/Strategy.js",
+      "signature": "_evaluatePlotHistorical(frames)",
+      "summary": "Internal historical plot evaluation.",
+      "semantics": "Advances no trading hooks and invokes only the optional plotting surface while walking historical frames.",
+      "implemented": true,
+      "implementationStatus": "verified",
+      "classification": "internal",
+      "stability": "stable",
+      "since": "1.0.0",
+      "deprecated": false,
+      "replacedBy": null,
+      "conformanceTest": "contract.internal.evaluatePlotHistorical",
+      "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+      "editor": {
+        "visible": false,
+        "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
+      }
+    },
+    {
+      "id": "internal.evaluatePlotLive",
+      "name": "_evaluatePlotLive",
+      "kind": "method",
+      "owner": "src/Strategy.js",
+      "signature": "_evaluatePlotLive(packet, isBar, indicatorFrame)",
+      "summary": "Internal live plot evaluation.",
+      "semantics": "Invokes the optional plotting surface after indicator updates on a completed live bar.",
+      "implemented": true,
+      "implementationStatus": "verified",
+      "classification": "internal",
+      "stability": "stable",
+      "since": "1.0.0",
+      "deprecated": false,
+      "replacedBy": null,
+      "conformanceTest": "contract.internal.evaluatePlotLive",
+      "docsAnchor": "AUTHORING_GUIDE.md#optional-plotting-only-onplot",
+      "editor": {
+        "visible": false,
+        "docs": "AUTHORING_GUIDE.md#optional-plotting-only-onplot"
       }
     },
     {

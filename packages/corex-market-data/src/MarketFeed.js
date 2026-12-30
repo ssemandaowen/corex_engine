@@ -51,8 +51,8 @@ class MarketFeed {
         this._dispatchedFills = new Map();
     }
 
-    setDeps({ registry, onStrategyCrash }) {
-        this._deps = { registry, onStrategyCrash };
+    setDeps({ registry, onStrategyCrash, executionAuthority }) {
+        this._deps = { registry, onStrategyCrash, executionAuthority: executionAuthority || null };
         this._depsInjected = true;
     }
 
@@ -457,6 +457,10 @@ class MarketFeed {
             typeof instance._syncPositionSnapshot === "function") {
             instance._syncPositionSnapshot(broker.getPositionSnapshot());
         }
+        if (typeof broker.getStrategyAccountSnapshot === "function" &&
+            typeof instance._syncAccountSnapshot === "function") {
+            instance._syncAccountSnapshot(broker.getStrategyAccountSnapshot());
+        }
 
         const packet = {
             symbol: tick.symbol,
@@ -514,7 +518,16 @@ class MarketFeed {
         if (!signal || !signal.intent) return true;
 
         try {
-            const result = await broker.handle(signal);
+            const deps = this._resolveDeps();
+            const authority = deps.executionAuthority;
+            const result = authority
+                ? await authority.submit({
+                    runtimeId: entry.runtimeId,
+                    accountId: entry.accountId,
+                    source: "strategy",
+                    intent: signal,
+                })
+                : await broker.handle(signal);
 
             if (typeof broker.getPositionSnapshot === "function" &&
                 typeof instance._syncPositionSnapshot === "function") {

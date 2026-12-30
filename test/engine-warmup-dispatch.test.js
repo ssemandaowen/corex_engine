@@ -36,7 +36,7 @@ jest.mock("@core/core/pipeline/SignalExecutionEngine", () => ({ updateSettings: 
 jest.mock("@core/core/pipeline/SocketXRiskEngine", () => ({ check: jest.fn() }));
 
 jest.mock("../packages/corex-gateway/index.js", () => ({
-    RiskGateway: { setRiskEngine: jest.fn() },
+    RiskGateway: { setRiskEngine: jest.fn(), setExecutionAuthority: jest.fn() },
     SocketXServer: { setAuthVerifier: jest.fn() }
 }));
 

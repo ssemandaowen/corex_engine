@@ -278,14 +278,14 @@ describe("BaseStrategy — runtime injection", () => {
     // Minimal BaseStrategy-like object simulating what strategyLoader creates
     function makeInstance() {
         return {
-            _brokerRef:    null,
+            _accountSnapshot: null,
             _posSnapshot:  { positions: {}, openCount: 0, totalUnrealized: 0 },
             env:           Object.freeze({ mode: "UNKNOWN", isBacktest: false, isPaper: false, isLive: false }),
             symbols:       ["EURUSD"],
             runtimeId:     "u1::strat::EURUSD::PAPER",
             state:         new StrategyStateStore("u1::strat::EURUSD::PAPER"),
-            _attachRuntime({ broker, mode, runtimeId, symbol }) {
-                this._brokerRef = broker || null;
+            _attachRuntime({ accountSnapshot, positionSnapshot, mode, runtimeId, symbol }) {
+                this._accountSnapshot = accountSnapshot || null;
                 const m = String(mode || "UNKNOWN").toUpperCase();
                 this.env = Object.freeze({
                     mode:       m,
@@ -295,10 +295,12 @@ describe("BaseStrategy — runtime injection", () => {
                     runtimeId:  runtimeId || this.runtimeId,
                     symbol:     symbol || this.symbols[0] || "",
                 });
-                if (broker && typeof broker.getPositionSnapshot === "function") {
-                    this._posSnapshot = broker.getPositionSnapshot() ||
-                        { positions: {}, openCount: 0, totalUnrealized: 0 };
+                if (positionSnapshot && typeof positionSnapshot === "object") {
+                    this._posSnapshot = positionSnapshot;
                 }
+            },
+            _syncAccountSnapshot(snapshot) {
+                this._accountSnapshot = snapshot || null;
             },
             _syncPositionSnapshot(snapshot) {
                 if (snapshot && typeof snapshot === "object") {
@@ -315,27 +317,29 @@ describe("BaseStrategy — runtime injection", () => {
         expect(inst.env.isPaper).toBe(false);
     });
 
-    test("_attachRuntime wires broker and sets env correctly for PAPER", () => {
+    test("_attachRuntime receives only safe snapshots and sets env correctly for PAPER", () => {
         const inst = makeInstance();
-        const broker = { getPositionSnapshot: () => ({ positions: {}, openCount: 0, totalUnrealized: 0 }) };
-        inst._attachRuntime({ broker, mode: "PAPER", runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD" });
+        const accountSnapshot = Object.freeze({ balance: 1000, equity: 1100 });
+        const positionSnapshot = { positions: {}, openCount: 0, totalUnrealized: 0 };
+        inst._attachRuntime({ accountSnapshot, positionSnapshot, mode: "PAPER", runtimeId: "u1::strat::EURUSD::PAPER", symbol: "EURUSD" });
         expect(inst.env.mode).toBe("PAPER");
         expect(inst.env.isPaper).toBe(true);
         expect(inst.env.isLive).toBe(false);
         expect(inst.env.isBacktest).toBe(false);
-        expect(inst._brokerRef).toBe(broker);
+        expect(inst._accountSnapshot).toBe(accountSnapshot);
+        expect(inst).not.toHaveProperty("_brokerRef");
     });
 
     test("_attachRuntime sets isBacktest=true for BACKTEST mode", () => {
         const inst = makeInstance();
-        inst._attachRuntime({ broker: null, mode: "BACKTEST", runtimeId: "x", symbol: "EURUSD" });
+        inst._attachRuntime({ accountSnapshot: null, positionSnapshot: null, mode: "BACKTEST", runtimeId: "x", symbol: "EURUSD" });
         expect(inst.env.isBacktest).toBe(true);
         expect(inst.env.isLive).toBe(false);
     });
 
     test("env is frozen after _attachRuntime (no accidental mutation)", () => {
         const inst = makeInstance();
-        inst._attachRuntime({ broker: null, mode: "LIVE", runtimeId: "x", symbol: "EURUSD" });
+        inst._attachRuntime({ accountSnapshot: null, positionSnapshot: null, mode: "LIVE", runtimeId: "x", symbol: "EURUSD" });
         expect(Object.isFrozen(inst.env)).toBe(true);
     });
 

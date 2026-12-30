@@ -10,10 +10,12 @@ const loaderFacade = require("@core/core/loader/StrategyLoader");
 const stateManager = require("@utils/stateController");
 const logger = require("@utils/logger");
 const { MODES, TIME } = require("@config/constants");
+const { getExecutionModeCapabilities } = require("@core/services/executionModeCapabilities");
 const pgStore = require("@core/services/pgStore");
 const db = require("@core/services/postgres");
 const { TradingAccountRepository } = require("../../packages/corex-gateway/src/account/TradingAccountRepository");
 const tradeHistoryService = require("@core/services/tradeHistoryService");
+const accountingExecutionService = require("@core/services/accountingExecutionService");
 const engine = require("@core/core/engine");
 const RuntimeRegistry = require("@core/core/runtime/RuntimeRegistry");
 const jobWorkerSupervisor = require("@core/services/jobWorkerSupervisor");
@@ -217,6 +219,16 @@ router.get("/telemetry/:id", async (req, res) => {
         const runtimes = loaderFacade.getRuntimes(scopedId, scopedId.split("::")[0]);
         const runtimeEntry = runtimes.find((r) => r.symbol === symbol) || runtimes[0] || null;
         const broker = runtimeEntry?.broker || null;
+        const marketDataSource = {
+            connectionId: runtimeEntry?.dataConnectionId || null,
+            connectorType: runtimeEntry?.dataConnectionSnapshot?.connectorType || null,
+            settingsVersion: runtimeEntry?.dataConnectionSnapshot?.settingsVersion ?? null,
+            sourceId: runtimeEntry?.dataProviderSourceId || null,
+            symbol,
+            timeframe,
+            timestampUnit: "epoch-ms",
+            timezone: "UTC"
+        };
 
         let positionSnapshot = { positions: {}, openCount: 0, totalUnrealized: 0 };
         if (broker && typeof broker.getPositionSnapshot === "function") {
@@ -250,6 +262,10 @@ router.get("/telemetry/:id", async (req, res) => {
                 lookbackCoveragePct: meta?.metadata?.lookbackCoveragePct ?? 0,
                 candles,
                 candleSource,
+                marketDataSource,
+                plotSnapshot: typeof entry.instance.plotBuffer?.getPlotSnapshot === "function"
+                    ? entry.instance.plotBuffer.getPlotSnapshot()
+                    : { series: {}, seriesMetadata: {}, marks: [] },
                 activeCandle: store?.activeCandle || null,
                 lastTick: entry.instance.lastTick || null,
                 position: openPosition ? String(openPosition.side || "FLAT").toUpperCase() : "FLAT",
@@ -573,6 +589,36 @@ router.post("/start/:id", async (req, res) => {
             return res.status(400).json({ success: false, error: "ACCOUNT_MODE_MISMATCH", message: "PAPER execution requires a paper account." });
         }
 
+        // Use the selected account's server-authoritative equity as this
+        // runtime's initial risk allocation. Never assume the global 100k default.
+        let accountSnapshot;
+        try {
+            accountSnapshot = await accountingExecutionService.getAccountSnapshot({
+                userId,
+                tradingAccountId: account.accountId,
+                mode: "PAPER",
+                leverage: "1",
+            });
+        } catch (baselineError) {
+            logger.warn("Unable to establish PAPER runtime risk baseline", {
+                accountId: account.accountId,
+                errorCode: baselineError.code || "ACCOUNTING_SNAPSHOT_READ_FAILED",
+            });
+            return res.status(503).json({
+                success: false,
+                error: "ACCOUNT_RISK_BASELINE_UNAVAILABLE",
+                message: "CoreX could not read the selected account's authoritative equity. No runtime was started.",
+            });
+        }
+        const initialAllocation = Number(accountSnapshot?.equity);
+        if (!Number.isFinite(initialAllocation) || initialAllocation <= 0) {
+            return res.status(409).json({
+                success: false,
+                error: "ACCOUNT_RISK_BASELINE_UNAVAILABLE",
+                message: "The selected account has no positive, available accounting equity to establish a runtime risk baseline.",
+            });
+        }
+
         const normalizedTf = String(timeframe || TIME.DEFAULT_TIMEFRAMES[0]);
         const requestedSymbol = String(symbol || req.query.symbol || "").trim();
         const result = await runtimeService.startStrategy(id, {
@@ -582,6 +628,7 @@ router.post("/start/:id", async (req, res) => {
             timeframe: normalizedTf,
             symbol: requestedSymbol || undefined,
             dataConnectionId: dataConnectionId || undefined,
+            initialCash: String(accountSnapshot.equity),
             params: params || {}
         });
         if (!result || !result.ok) {
@@ -696,28 +743,24 @@ router.get("/config", async (req, res) => {
         const persisted = await pgStore.getSystemSettingsForUser(userId);
         const payload = persisted?.payload || {};
         const run = payload.run && typeof payload.run === "object" ? payload.run : {};
-
-
-        const defaultMode = String(run.defaultMode || MODES.PAPER).toUpperCase();
-        const allowedModes = Array.isArray(run.allowedModes) && run.allowedModes.length > 0
-            ? run.allowedModes.map((m) => String(m).toUpperCase())
-            : [MODES.PAPER, MODES.LIVE];
-
+        const capabilities = getExecutionModeCapabilities();
         const timeframes = Array.isArray(run.timeframes) && run.timeframes.length > 0
             ? run.timeframes
             : TIME.DEFAULT_TIMEFRAMES;
+        const requestedTimeframe = String(run.defaultTimeframe || timeframes[0]);
 
         res.json({
             success: true,
             payload: {
-                modes: allowedModes,
-                defaultMode: allowedModes.includes(defaultMode) ? defaultMode : allowedModes[0],
+                modes: capabilities.availableModes,
+                defaultMode: capabilities.defaultMode,
+                disabledModes: capabilities.disabledModes,
                 timeframes,
-                defaultTimeframe: run.defaultTimeframe || timeframes[0]
+                defaultTimeframe: timeframes.includes(requestedTimeframe) ? requestedTimeframe : timeframes[0]
             }
         });
-    } catch (err) {
-        res.status(500).json({ success: false, error: "RUN_CONFIG_READ_FAILED", message: err.message });
+    } catch {
+        res.status(500).json({ success: false, error: "RUN_CONFIG_READ_FAILED" });
     }
 });
 

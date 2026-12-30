@@ -29,7 +29,7 @@ class SignalProcessingEngine {
             return null;
         }
 
-        return this._validateRisk(intent, brokerInstance, runtimeId);
+        return this._validateRisk(intent, brokerInstance, runtimeId, entry);
     }
 
     validateForCommand({ broker, intent, runtimeId = "socket_x" }) {
@@ -38,17 +38,31 @@ class SignalProcessingEngine {
             log.error(`[PROCESSING_REJECTION] Runtime ${runtimeId} emitted a structurally malformed intent object.`);
             return null;
         }
-        return this._validateRisk(intent, broker, runtimeId);
+        const runtimeEntry = RuntimeRegistry.get(runtimeId);
+        return this._validateRisk(intent, broker, runtimeId, runtimeEntry);
     }
 
-    _validateRisk(intent, brokerInstance, runtimeId) {
-        const currentEquity = brokerInstance.getEquity();
-        const initialAllocation = brokerInstance.initialCash;
-        const currentDrawdownPct = ((initialAllocation - currentEquity) / initialAllocation) * 100;
+    _validateRisk(intent, brokerInstance, runtimeId, runtimeEntry = null) {
+        const intentType = String(intent.intent || "").toUpperCase();
+        if (intentType === "ENTER") {
+            const rawEquity = brokerInstance.getEquity();
+            const currentEquity = rawEquity == null || rawEquity === "" ? NaN : Number(rawEquity);
+            const initialAllocation = Number(runtimeEntry?.riskInitialAllocation ?? brokerInstance.initialCash);
+            if (!Number.isFinite(currentEquity) || !Number.isFinite(initialAllocation) || initialAllocation <= 0) {
+                log.error(`[PROCESSING_RISK_BLOCK] Runtime ${runtimeId} blocked: authoritative equity or initial allocation is unavailable.`);
+                return null;
+            }
 
-        if (currentDrawdownPct >= this.maxDrawdownThresholdPct) {
-            log.error(`[PROCESSING_RISK_BLOCK] Runtime ${runtimeId} blocked: Strategy crossed max drawdown limit ceiling (${currentDrawdownPct.toFixed(2)}% >= ${this.maxDrawdownThresholdPct}%).`);
-            return null;
+            const currentDrawdownPct = ((initialAllocation - currentEquity) / initialAllocation) * 100;
+            const configuredThreshold = Number(runtimeEntry?.riskSettingsSnapshot?.maxDrawdownPct);
+            const maxDrawdownThresholdPct = Number.isFinite(configuredThreshold) && configuredThreshold > 0
+                ? configuredThreshold
+                : this.maxDrawdownThresholdPct;
+
+            if (currentDrawdownPct >= maxDrawdownThresholdPct) {
+                log.error(`[PROCESSING_RISK_BLOCK] Runtime ${runtimeId} blocked: account drawdown limit reached (${currentDrawdownPct.toFixed(2)}% >= ${maxDrawdownThresholdPct}%).`);
+                return null;
+            }
         }
 
         const positionSnapshot = brokerInstance.getPositionSnapshot(intent.symbol) || {};

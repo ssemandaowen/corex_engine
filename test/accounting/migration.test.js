@@ -5,6 +5,7 @@ const path = require("path");
 
 const MIGRATION = path.join(__dirname, "..", "..", "db", "migrations", "037_accounting_journal_persistence.sql");
 const A4_MIGRATION = path.join(__dirname, "..", "..", "db", "migrations", "038_accounting_execution_inbox.sql");
+const HARDENING_MIGRATION = path.join(__dirname, "..", "..", "db", "migrations", "039_accounting_line_denomination_guard.sql");
 
 describe("ACCOUNTING-A3 migration structure", () => {
     let sql;
@@ -87,5 +88,33 @@ describe("ACCOUNTING-A4 migration structure", () => {
         expect(sql).toContain("idx_accounting_execution_inbox_pending");
         expect(sql).toContain("idx_accounting_execution_inbox_expired");
         expect(sql).toContain("ledger_books_account_mode_uq");
+    });
+});
+
+describe("ACCOUNTING-A3 hardening migration structure", () => {
+    let sql;
+    beforeAll(() => { sql = fs.readFileSync(HARDENING_MIGRATION, "utf8"); });
+
+    test("is migration 039 and is additive/idempotent without touching data", () => {
+        expect(path.basename(HARDENING_MIGRATION)).toBe("039_accounting_line_denomination_guard.sql");
+        expect(sql).toContain("CREATE OR REPLACE FUNCTION");
+        expect(sql).toContain("DROP TRIGGER IF EXISTS");
+        expect(sql).toContain("CREATE INDEX IF NOT EXISTS");
+        expect(sql).not.toMatch(/\b(DROP TABLE|TRUNCATE|DELETE FROM|UPDATE ledger_|INSERT INTO)\b/i);
+        expect(sql).not.toMatch(/\bALTER TABLE\b/i);
+    });
+
+    test("binds a line's denomination to its ledger account at the database level", () => {
+        expect(sql).toContain("corex_validate_accounting_line_denomination");
+        expect(sql).toContain("accounting_journal_lines_denomination_guard");
+        expect(sql).toContain("account_currency IS DISTINCT FROM NEW.currency");
+        expect(sql).toContain("account_asset_id IS DISTINCT FROM NEW.asset_id");
+        expect(sql).toContain("CONSTRAINT = 'accounting_journal_lines_denomination_check'");
+        expect(sql).toContain("ERRCODE = '23514'");
+    });
+
+    test("adds the projection/replay line index", () => {
+        expect(sql).toContain("idx_accounting_journal_lines_book_journal_line");
+        expect(sql).toContain("ON accounting_journal_lines(ledger_book_id, journal_id, line_index)");
     });
 });

@@ -1,0 +1,739 @@
+COREX FRONTEND IMPLEMENTATION AND VISUAL VERIFICATION TRACKER
+Authority: Google AI Studio frontend requirements. Local front_end_next is the implementation/testing reference only. This file replaces the CSV backlog as the active frontend tracker.
+Last reconciled: 2026-12-14
+Visual verification rule: A task is visually verified only after an authenticated browser interaction is observed in the running application and screenshots/evidence are retained.
+
+GOOGLE AI STUDIO CONTINUATION BRIEF — READ THIS FIRST
+=====================================================
+Continue the EXISTING CoreX frontend in Google AI Studio. Do not rebuild it,
+replace its design, or create a second frontend. The purpose is to update the
+existing UI to consume the backend capabilities below through the owner's ngrok
+tunnel. Make focused changes only where a feature is missing, stale, or not
+connected to the real backend.
+
+This document is based on the current local CoreX checkout, not an assumed API
+design. Endpoint and event names below were checked in the actual Local MCP
+worktree and backend source. If Google AI Studio's current client disagrees with
+this document, compare it with the mounted backend route and correct the client;
+do not invent a replacement endpoint.
+
+CURRENT BACKEND IMPLEMENTATION — VERIFIED FROM LOCAL SOURCE
+===========================================================
+
+1. REST API ROUTE GROUPS
+------------------------
+engine/server.js currently mounts these authenticated API namespaces:
+- /api/strategies
+- /api/run
+- /api/backtest
+- /api/system
+- /api/settings
+- /api/accounts
+- /api/data
+- /api/integrations
+- /api/capabilities
+- /api/plugins
+- /api/connections
+- /api/operations
+
+GET /ping is a public reachability endpoint. The authenticated APIs use the
+existing auth guard and user rate limiter. Common response envelopes use
+success/payload/error/message, but use the actual payload returned by each
+endpoint instead of assuming every route has an identical shape.
+
+2. ACCOUNTS AND ACCOUNTING
+---------------------------
+Confirmed account routes:
+- GET /api/accounts
+- POST /api/accounts
+- PATCH /api/accounts/:accountId/default
+- PATCH /api/accounts/:accountId/archive
+- PATCH /api/accounts/:accountId/restore
+- GET /api/accounts/connector-types
+- GET /api/accounts/:accountId/connections
+- POST /api/accounts/:accountId/connections
+- GET /api/accounts/:accountId/connections/:connectionId
+- PUT /api/accounts/:accountId/connections/:connectionId
+- DELETE /api/accounts/:accountId/connections/:connectionId
+
+Account creation accepts PAPER or LIVE account type. PAPER account creation
+initializes the Accounting book and opening cash through the Accounting
+execution service. A LIVE account record does not mean LIVE trading is enabled.
+
+The authoritative account snapshot route ALREADY EXISTS:
+GET /api/accounts/:accountId/accounting
+
+It verifies account ownership and returns ACCOUNTING_BOOK_NOT_FOUND when no
+book exists. The current snapshot fields include:
+- accountId, bookId, mode, currency
+- balance, cashByCurrency
+- equity, usedMargin, availableMargin, marginLevel
+- positions keyed by symbol, including instrumentId, side, quantity,
+  signedQuantity, entryPrice, markPrice, markCurrency, marketValue,
+  functionalMarketValue, unrealizedPnl, valuationStatus
+- openCount, totalUnrealized, valuationStatus
+- projectionVersion, journalCount, lineCount
+
+Frontend rules:
+- Consume the snapshot; never calculate financial values in the browser.
+- Keep decimal strings precise.
+- A null balance/equity/margin/unrealized value means unavailable, not zero.
+- Missing/stale price or FX observations can make valuation unavailable.
+- totalUnrealized may be null if open-lot valuation cannot be completed.
+- Do not invent grossExposure/netExposure fields: they are not in the current
+  HTTP snapshot response.
+- Exposure and margin modules exist, but the current snapshot implementation
+  does not yet prove a complete asset-specific exposure/margin response. Do not
+  describe the returned usedMargin as a finished asset-specific margin model.
+
+Accounting backend changes recorded in the current task files:
+- A4: execution fills flow through the Accounting adapter and durable inbox/
+  journal posting. CoreX Accounting is the financial authority. The competing
+  PAPER driver financial ledger was removed. MetaApi execution remains fail-closed.
+- A5: FIFO/LIFO/SPECIFIC lot matching, journal-derived lot reconstruction,
+  settlement, fee allocation, realized PnL and direct/inverse FX conversion.
+  Journal lines carry lot/fee/tax/quantity/unit-price metadata.
+- A6: exposure/margin domain modules and lot-based snapshot valuation; the
+  execution adapter reads journal-derived persisted lots for account snapshots.
+- A7: BACKTEST fill normalization, run-scoped books, a backtest accounting
+  adapter and package-broker-port fill forwarding. getBacktestSnapshot is an
+  internal service; no matching HTTP route was found in engine/routes.
+- A8: exact-decimal reconciliation break detection and recovery/cutover service
+  modules. Reconciliation HTTP routes and application lifecycle composition
+  were not found in engine/routes at this inspection.
+
+Task-file test evidence (recorded evidence, not rerun for this handoff):
+- A5: 2 focused suites / 63 tests passed; full package at that milestone:
+  10 suites / 153 tests.
+- A6: 3 focused suites / 18 tests passed; full accounting package:
+  12 suites / 162 tests.
+- A7: 2 suites / 4 integration tests passed.
+- A8: reconciliation suite / 6 tests passed.
+These package tests are not proof of visual UI behavior, real broker conformance,
+or end-to-end persistence for every path.
+
+3. SOCKET_X, PLUGINS, CONNECTORS AND OPERATIONS
+------------------------------------------------
+Read-only discovery routes:
+- GET /api/integrations
+- GET /api/integrations/:pluginId
+- GET /api/capabilities
+- GET /api/capabilities/:pluginId
+- GET /api/capabilities/:pluginId/:capability
+
+Capabilities are discovered from registered providers. The catalogue supports
+data/execution axes and capability/status/plugin filters. Unsupported capability
+details return CAPABILITY_UNAVAILABLE. Render the returned provider and
+capability metadata; do not hardcode an MT5/OANDA-only list.
+
+Plugin lifecycle routes:
+- GET /api/plugins
+- GET /api/plugins/:pluginId
+- POST /api/plugins with body { pluginId }
+- DELETE /api/plugins/:pluginId
+
+IMPORTANT LIMITATION: the current PluginManager is created once by
+engine/server.js. Its installed-state Map is process-local and its install/
+uninstall methods do not accept a userId. These routes do not establish
+user-scoped durable plugin installations. Do not show "installed for this user"
+or a per-user marketplace as completed backend functionality.
+
+Preferred durable account-connection routes are the /api/accounts/:accountId/
+connections routes in section 2. They enforce account ownership and use the
+existing connection service. Secret values are encrypted at rest and public
+connection responses are sanitized. Settings-version history is written by the
+connection service.
+
+A second ConnectionManager API is also mounted:
+- GET /api/connections?accountId=<id>&pluginId=<optional>
+- GET /api/connections/:connectionId?accountId=<id>
+- POST /api/connections with accountId, pluginId, config, credentials
+- PATCH /api/connections/:connectionId with accountId in body/query
+- DELETE /api/connections/:connectionId with accountId in body/query
+- GET /api/connections/:connectionId/health?accountId=<id>
+
+This second API verifies account ownership, but ConnectionManager maintains an
+in-memory connection view. A recover() method exists but is not called by the
+current route's manager factory. Newly created connections start with health
+"unknown"; the health route returns that manager state and is not proof of a
+successful provider network check. Use the account-scoped durable routes for
+the account connection screen unless the current backend code is updated and
+verified to make the ConnectionManager recovery/health contract authoritative.
+
+Operation status:
+- GET /api/operations/:messageId?accountId=<id>
+- This looks up one account/user-scoped Socket_X operation by messageId.
+- No operation-list endpoint was found. Do not invent GET /api/operations as
+  a list endpoint.
+
+Transport distinction:
+- /ws is the application's browser event channel.
+- /socketx is the separate Socket_X command protocol transport.
+Do not mix their envelopes or subscriptions.
+
+4. STRATEGY API CONTRACT
+------------------------
+The canonical strategy API manifest endpoint exists:
+GET /api/strategies/manifest
+
+Recorded backend details:
+- API version 1.0.0
+- 73 classified members
+- 50 indicators
+- generated runtime/authoring/editor/parameter/indicator views
+- compatibility and security metadata
+- sourceFingerprint ETag, private cache headers, and HTTP 304 for an unchanged
+  manifest
+
+Use this collection-level endpoint for editor metadata, docs and autocomplete.
+Do not call /api/strategies/:id/manifest; that route does not exist.
+
+Strategy phase status from the existing task records:
+- R3 contract classification/generation has targeted passing conformance tests,
+  but remains IN PROGRESS pending owner acceptance and unresolved tick-path
+  characterization failures.
+- R4 parameter/settings consolidation is in progress and gated by R3 acceptance.
+- R5 backend manifest contract is ready; Google AI Studio frontend consumption
+  is the outstanding integration.
+- R6 has an initial performance baseline; additional measurements remain.
+- R7 classification is complete; legacy deletion remains gated by separate
+  P4/P5 approval. Do not delete compatibility surfaces.
+
+5. APPLICATION REALTIME
+------------------------
+Application realtime is authenticated through a one-time WebSocket ticket:
+1. POST /api/auth/ws-ticket
+2. Connect to /ws?ticket=<one-time-ticket>
+3. Send SUBSCRIBE with channels and optional symbols.
+4. Process messages shaped as { type, payload, meta }.
+
+Tickets expire after 30 seconds and are consumed once. Do not put the reusable
+JWT in the WebSocket URL. The backend retains a legacy token-query fallback for
+older clients, but the ticket flow is the preferred current contract.
+
+Event types defined by the current backend include:
+STATUS_UPDATE, FEED_METRICS, DATA_TICK, DATA_CANDLE, MARKET_LOST,
+ORDER_CREATED, ORDER_FILLED, ORDER_REJECTED, ORDER_CANCELLED, ORDER_UPDATED,
+POSITION_UPDATED, PORTFOLIO_UPDATED, STRATEGY_SIGNAL,
+STRATEGY_SIGNAL_EXECUTED, STRATEGY_LOADED, STRATEGY_UNLOADED, STRATEGY_START,
+STRATEGY_STOP, STRATEGY_STATE, STRATEGY_PARAMS_UPDATED, STRATEGY_METRICS_TICK,
+STRATEGY_PLOT_UPDATE, WORKER_STATE, BACKTEST_PROGRESS, RUNTIME_STOPPED,
+RUNTIME_FAILED, RUNTIME_MEMORY_WARNING, SYSTEM_ERROR, SYSTEM_LOG, PARAM_UPDATE,
+CONFIG_UPDATE, BACKTEST_UPLOAD_CREATED, BACKTEST_UPLOAD_DELETED and
+BACKTEST_UPLOAD_ARCHIVED.
+
+Relevant channels include status, feed, system, strategy, runtime, execution,
+and market. The server defaults to status; subscribe to additional channels only
+when needed by the current view. Do not use legacy MT5 event types as the
+generic plugin/connector status model.
+
+6. NGROK CONFIGURATION FOR THE EXISTING GOOGLE AI STUDIO FRONTEND
+------------------------------------------------------------------
+The owner supplies the actual ngrok URL. This file intentionally contains no
+guessed URL.
+
+- Configure one central backend HTTP base URL in the frontend's existing API
+  client/configuration. Do not paste the tunnel URL into each component.
+- Use the ngrok HTTPS origin for REST.
+- Derive the application WebSocket URL from that origin, using wss:// and /ws.
+- Send Authorization: Bearer <access-token> for authenticated REST requests.
+- Keep the access token in the existing in-memory session; do not store it in
+  localStorage or a URL query parameter.
+- Obtain the one-time ticket from POST /api/auth/ws-ticket before opening /ws.
+- The Google AI Studio preview origin must be permitted by the backend's
+  existing CORS configuration. If the browser reports a CORS error, record
+  the exact preview origin and configuration dependency; do not disable auth
+  or invent a proxy endpoint.
+- Do not log or render secrets, tokens, private connection settings or raw
+  credential fields.
+- GET /ping through the tunnel proves only network reachability, not that every
+  feature route or the currently running server process has the latest code.
+
+7. DEVELOPMENT RULE FOR THE NEXT AI STUDIO PASS
+------------------------------------------------
+Continue from the existing Google AI Studio frontend. For each task below:
+1. Open the existing screen and identify what already works.
+2. Change only the missing/stale behavior.
+3. Wire it to the real endpoint/event above.
+4. Exercise the interaction in the actual UI.
+5. Record the observed result and screenshot evidence.
+Do not create fake data, invented endpoints, duplicate pages, or a new design
+system. Backend implementation/test evidence is not visual verification.
+
+
+
+A. COMPLETED AND VISUALLY VERIFIED
+None.
+
+There are no authenticated running-interface screenshots or browser interaction records in this checkout proving visual verification. Existing source/build/test evidence is not visual verification and must not be listed here.
+
+B. IMPLEMENTED BUT NOT VISUALLY VERIFIED
+
+FV-001 — Authenticated shell and sign-in
+Screen: Sign-in; application shell; sidebar; top bar
+Current behavior: front_end_next contains sign-in/create-account flows, bearer-token in memory, account selection, WebSocket ticket integration and the responsive shell.
+Required behavior: A real signed-in user can open the application, see the account context and navigate all six destinations without fabricated state.
+Specific changes needed: Visual browser acceptance, responsive verification and evidence screenshots.
+Backend/API dependencies: POST /api/auth/signin; POST /api/auth/signup; POST /api/auth/ws-ticket; GET /api/auth/me.
+Acceptance: Successful sign-in, visible signed-in identity, no reusable JWT in URL, navigation works, sign-out revokes session and visible state clears.
+Visual verification: open sign-in, submit valid credentials, inspect shell, switch routes, sign out and capture desktop/mobile screenshots.
+Status: IMPLEMENTED — NOT VISUALLY VERIFIED.
+
+FV-002 — Six-destination console routes
+Screen: Overview, Strategies, Runtimes, Analysis, Accounts, Settings
+Current behavior: Six route-level feature pages exist in front_end_next.
+Required behavior: Stable navigation, correct lazy loading, loading/error/empty states and route-local state recovery.
+Specific changes needed: Visual route smoke test and remove stale placeholder or marketing copy.
+Backend/API dependencies: Existing feature-specific GET routes and WebSocket snapshot events.
+Acceptance: Every destination opens normally; no route is blank or based on invented data; refresh restores correct server snapshot.
+Visual verification: navigate every route at desktop and tablet widths; capture screenshots.
+Status: IMPLEMENTED — NOT VISUALLY VERIFIED.
+
+FV-003 — Accounts workspace
+Screen: Accounts > Overview/Accounts/Data & Connectors/Funds & Risk
+Current behavior: Account create/list/default/archive/restore, connection create/edit/revoke and provider catalogue UI exist; account records are server-backed.
+Required behavior: Selected account is explicit; connection identities are opaque; secrets remain write-only; Funds & Risk shows only authoritative accounting data.
+Specific changes needed: Complete Funds & Risk journal-backed display, provider-to-runtime connection pinning, and provider health verification.
+Backend/API dependencies: GET/POST/PATCH /api/accounts; /api/accounts/:accountId/connections; /api/accounts/connector-types; future health and accounting snapshot routes.
+Acceptance: Account switch changes account-scoped data only; no credential echo; archive/restore/revoke success/failure is truthful; Funds & Risk has no fabricated balances/PnL.
+Visual verification: authenticated browser account list/create/select/archive/restore and connection CRUD with safe test records; capture screenshots.
+Status: PARTIALLY IMPLEMENTED — NOT VISUALLY VERIFIED.
+
+FV-004 — Strategies workspace
+Screen: Strategies
+Current behavior: Strategy explorer, code editor, parameters, runtime panel, diagnostics and activity UI exist; generated manifest backend is available.
+Required behavior: Manifest-driven authoring, persistent editor buffers/models, compile/save diagnostics, runtime controls and no duplicate validation/save actions.
+Specific changes needed: Remove stale route assumptions; consume canonical manifest; preserve editor state across tabs/navigation; complete visual interaction cleanup.
+Backend/API dependencies: GET /api/strategies/manifest; strategy CRUD/compile routes; runtime lifecycle and parameter routes; strategy/diagnostic WebSocket events.
+Acceptance: No nonexistent per-strategy manifest URL; save/compile is primary; diagnostics map to source; unsaved buffers survive navigation; hidden/deprecated/internal manifest entries are not offered.
+Visual verification: open strategy, switch tabs, navigate away/back, edit, save/compile, inspect diagnostics and runtime controls.
+Status: IMPLEMENTED — NOT VISUALLY VERIFIED.
+
+FV-005 — Runtimes workspace
+Screen: Runtimes
+Current behavior: Runtime list/detail controls and server-state contracts exist; backend lifecycle authority remains in engine/RuntimeRegistry.
+Required behavior: Selected account/runtime context, truthful lifecycle status, start/stop/restart, parameter patch, positions/orders/fills and real charts.
+Specific changes needed: Remove stale realtime labels/polling/Refresh controls; show actual WebSocket state; render only supported authoritative APIs.
+Backend/API dependencies: Runtime list/start/stop/restart/patch routes; account ownership and runtime identity; execution/position/market events.
+Acceptance: Account switch does not stop runtimes; LIVE remains denied unless separately conformed; command results are confirmed by server state/events, not optimistic UI.
+Visual verification: account/runtime browser flow with synthetic/PAPER state only; verify start/stop and reconnect snapshot reconciliation.
+Status: IMPLEMENTED — NOT VISUALLY VERIFIED.
+
+FV-006 — Analysis/Backtests workspace
+Screen: Analysis
+Current behavior: Analysis and report UI foundation exist; backtest launch/progress/report integration remains partial.
+Required behavior: Typed dataset upload/job workflow, job progress/cancel/report, equity/drawdown/trade charting and persisted report list.
+Specific changes needed: Complete backtest launch form and report data reconciliation; remove runtime polling and show backtest jobs separately from runtimes.
+Backend/API dependencies: Upload/list/archive/delete; job submit/list/detail/cancel; report list/detail/artifact routes; BACKTEST_PROGRESS WebSocket events.
+Acceptance: Submit -> progress -> report -> artifact download using real data; no fabricated equity/trades/candles; >20 trades remain available.
+Visual verification: submit a synthetic disposable backtest job, observe progress, open report, inspect chart/table/export and cancel a running job.
+Status: PARTIALLY IMPLEMENTED — NOT VISUALLY VERIFIED.
+
+FV-007 — Overview and realtime state
+Screen: Overview
+Current behavior: Overview consumes status/feed/realtime state foundations and has no routine refresh in the replacement console.
+Required behavior: Server health, account summary, runtime summary and persistent alerts come from REST/WS only.
+Specific changes needed: Remove stale/helper copy and make disconnected/stale states explicit.
+Backend/API dependencies: GET /api/system/heartbeat; GET /api/system/feed/metrics; status/feed WebSocket channels.
+Acceptance: Values trace to API/event; stale/disconnected state is visible; no polling loop or fabricated values.
+Visual verification: connect/disconnect/reconnect browser session and inspect shell/Overview state.
+Status: PARTIALLY IMPLEMENTED — NOT VISUALLY VERIFIED.
+
+FV-008 — Settings
+Screen: Settings
+Current behavior: Settings page exists but full preference/persistence coverage is incomplete.
+Required behavior: Persist per-user editor/UI preferences separately from execution/risk/provider settings; show real read/write settings only.
+Specific changes needed: Centralize Monaco theme/font/minimap/wrap/appearance and account-independent appearance settings.
+Backend/API dependencies: Existing settings APIs and user-preference persistence where available.
+Acceptance: Preferences survive refresh/navigation; no execution settings are fabricated; save/restore identity-isolated.
+Visual verification: change appearance/editor settings, refresh, switch routes/account and verify restored values.
+Status: PARTIALLY IMPLEMENTED — NOT VISUALLY VERIFIED.
+
+FV-009 — Strategy API manifest consumption
+Screen: Strategies editor and API reference
+Current behavior: Backend manifest route exists and has ETag/304 behavior.
+Required behavior: Frontend fetches canonical collection manifest and derives autocomplete/docs/parameter/indicator metadata from it.
+Specific changes needed: Remove nonexistent per-strategy manifest calls; cache against fingerprint/ETag; hide internal/deprecated entries from supported authoring actions.
+Backend/API dependencies: GET /api/strategies/manifest.
+Acceptance: 200/304 succeeds; no /api/strategies/:id/manifest call remains; manifest is the sole frontend registry source.
+Visual verification: open editor/docs, inspect autocomplete/parameters/indicators and refresh/network 304 behavior.
+Status: BACKEND IMPLEMENTED — FRONTEND NOT VISUALLY VERIFIED.
+
+FV-010 — WebSocket and realtime ticket authentication
+Screen: Application shell; all realtime views
+Current behavior: Ticket exchange and one-time upgrade flow are implemented in backend and frontend foundations.
+Required behavior: Browser obtains short-lived ticket, opens one socket, reconnects, re-subscribe and reconciles visible REST snapshots.
+Specific changes needed: Live browser replay/reconnect/session-revocation verification; remove legacy query-token fallback after old frontend retirement.
+Backend/API dependencies: POST /api/auth/ws-ticket; /ws upgrade; STATUS_UPDATE; FEED_METRICS; strategy/runtime/execution channels.
+Acceptance: No JWT in WebSocket URL; replay rejected; reconnect restores snapshots/subscriptions; signout terminates session subscriptions.
+Visual verification: devtools network/console and UI connectivity indicator during connect/disconnect/reconnect/signout.
+Status: IMPLEMENTED — NOT END-TO-END VISUALLY VERIFIED.
+
+C. REMAINING FRONTEND IMPLEMENTATION
+
+FV-101 — Funds and Risk real journal-backed values
+Screen: Accounts > Funds & Risk
+Current behavior: Existing tracker reports a placeholder; actual Google AI Studio screen still needs to be checked. Backend snapshot endpoint is implemented and mounted.
+Required behavior: Show selected-account cash, equity, used/available margin, margin level, positions, entry/mark values and unrealized PnL from the account snapshot only.
+Specific changes needed: Connect GET /api/accounts/:accountId/accounting using the selected accountId. Preserve decimal strings. Render null/missing/stale values as unavailable; do not calculate financial values in the browser. Show valuationStatus and per-position valuationStatus.
+Backend/API dependencies: GET /api/accounts/:accountId/accounting already exists; response fields are described in section D-004 above.
+Acceptance: selected account only; snapshot refreshes on account change; no fake balance/PnL; null values remain unavailable; position rows match returned snapshot.
+Visual verification: in Google AI Studio, select a test/PAPER account, inspect response-to-screen mapping and account switching; capture screen and unavailable valuation state.
+Status: FRONTEND INTEGRATION REMAINING — BACKEND SNAPSHOT EXISTS.
+
+FV-102 — Account connection CRUD and truthful health
+Screen: Accounts > Data & Connectors
+Current behavior: Backend account-scoped CRUD is implemented. The Google AI Studio screen must be checked for whether it uses the correct connectionId routes and dynamic schemas.
+Required behavior: Create/list/read/update/revoke account-owned connections; allow multiple same-provider connection instances; keep secrets write-only; show only health actually established by backend.
+Specific changes needed: Use GET/POST /api/accounts/:accountId/connections, GET/PUT/DELETE /api/accounts/:accountId/connections/:connectionId and GET /api/accounts/connector-types. Render available connector schema fields without hardcoded MT5/OANDA form assumptions. Treat provider health as unknown/unverified until a real health probe exists.
+Backend/API dependencies: The account-scoped connection CRUD and connector-types routes already exist. GET /api/connections/:connectionId/health is only an in-memory ConnectionManager state view, not a provider network test. Settings versions are persisted by corex-accounts.
+Acceptance: secrets never appear in responses/UI/logs; account ownership is respected; same-provider instances have unique connectionIds; save success is not mislabeled provider-connected.
+Visual verification: use safe test credentials/config only where permitted; create/read/update/revoke a test connection; inspect sanitized response and account association; capture the UI.
+Status: FRONTEND INTEGRATION REMAINING — BACKEND CRUD EXISTS; REAL PROVIDER HEALTH NOT PROVIDED.
+
+FV-103 — Socket_X integration, plugin and operation UI
+Screen: Integrations/Connections/Operations view; shell activity/notification state
+Current behavior: Backend discovery/capability routes and plugin/connection/operation route foundations are mounted. Current PluginManager install state is process-local and not per-user durable. Operation lookup is by messageId only; there is no list endpoint.
+Required behavior: Display provider-neutral integration descriptors and capability metadata; display account-owned connections using the durable account routes; show an individual operation's lifecycle when the messageId is known.
+Specific changes needed: Consume GET /api/integrations and GET /api/capabilities; use account-scoped connection APIs from FV-102; use GET /api/operations/:messageId?accountId=... only for a known operation. Do not build a plugin marketplace or operation list against nonexistent persistence/list contracts.
+Backend/API dependencies: Discovery/capability APIs exist. POST/DELETE /api/plugins exist but currently change process-local plugin manager state, not durable user-owned installation state. GET /api/operations/:messageId?accountId=... exists; GET /api/operations list does not.
+Acceptance: no MT5-only layout; unsupported capabilities are not offered; per-account connections are isolated; no fake per-user installed status; accepted/acknowledged states are distinguished from executed/filled; credentials never render.
+Visual verification: load real discovery/capability data; inspect a known operation ID if safe data exists; verify operation status and account scope; capture screen.
+Status: FRONTEND INTEGRATION REMAINING — DISCOVERY READY; DURABLE USER PLUGIN INSTALLATION AND OPERATION LIST NOT AVAILABLE.
+
+FV-104 — Analysis runtime chart and trade/position panel
+Screen: Analysis
+Current behavior: Chart workspace foundation exists; real runtime candle/position/trade panel contracts are incomplete or unverified.
+Required behavior: Selected runtime chart with actual candle/plot data, side panel for authoritative positions/orders/fills and clear unavailable state.
+Specific changes needed: Remove 15-second polling; consume runtime lifecycle and market events; bind chart state to selected runtime/symbol.
+Backend/API dependencies: Runtime snapshot route; market candle/tick events; position/order/fill endpoints/events.
+Acceptance: Chart updates only with real subscribed data; account/runtime switch clears and refetches correct series; no fabricated markers or equity curves.
+Visual verification: run synthetic/PAPER runtime or replay disposable data, inspect candle/position/trade updates and account switch isolation.
+Status: REMAINING.
+
+FV-105 — Backtest complete workflow
+Screen: Analysis > Backtest launcher/report
+Current behavior: Report foundation exists; launch, job progress/cancel and complete report workflow are incomplete.
+Required behavior: Schema-driven submit, live job progress, report detail, equity/drawdown/trade charts and authorized artifacts.
+Specific changes needed: Typed upload/job/report APIs; real timestamped equity and ledger consumption; remove 20-trade truncation UI assumptions.
+Backend/API dependencies: Dataset uploads; job submit/list/detail/cancel; report detail/artifacts; BACKTEST_PROGRESS events.
+Acceptance: Submit -> progress -> report -> export; >20 trades; summary/curve/trade reconciliation; cancellation/failure states are honest.
+Visual verification: disposable synthetic backtest job in running UI; progress, completion, report, export and failure/cancel states.
+Status: REMAINING.
+
+FV-106 — Strategy runtime control cleanup
+Screen: Strategies > Runtime/Properties/Diagnostics
+Current behavior: Duplicate Validate/Save/control notices may remain.
+Required behavior: Save primary compile-and-save, icon-led Revert, actionable diagnostics, central Start Runtime and per-instance stop/restart.
+Specific changes needed: Remove duplicate mode notices and duplicate Save/Validate controls; preserve capability gates and runtime ownership.
+Backend/API dependencies: Strategy save/compile, runtime start/stop/restart, parameter patch and diagnostics routes.
+Acceptance: One save action, one diagnostics area, no optimistic running state, keyboard/tooltips and responsive layout.
+Visual verification: desktop/tablet/mobile interaction, save/compile, diagnostics, runtime start/stop and navigation.
+Status: REMAINING.
+
+FV-107 — Strategy editor lifecycle
+Screen: Strategies
+Current behavior: Monaco may remount models and lose UI state on tab/navigation changes.
+Required behavior: Stable model/host lifetime, preserved buffers, cursor/scroll/diagnostics and per-user workspace state.
+Specific changes needed: Use stable strategy URI/model keys; preserve hidden-mounted workspace or equivalent model host; no model leak on tab close.
+Backend/API dependencies: Strategy document save/load/compile and manifest.
+Acceptance: Tab/navigation changes preserve unsaved work; switching account/user does not leak document state; no duplicate Monaco models.
+Visual verification: edit two strategies, switch tabs, navigate away/back, close/reopen and inspect unsaved buffer/cursor/diagnostics.
+Status: REMAINING.
+
+FV-108 — Durable activity and alerts UI
+Screen: Analysis/Overview shell activity and alerts
+Current behavior: Session activity buffer exists; durable user-scoped history and acknowledgement are incomplete.
+Required behavior: Filterable activity, structured severity/affected scope/explanation, acknowledgement/resolution and reconnect-safe history.
+Specific changes needed: Use durable backend history and real event producers; distinguish empty/disconnected/incomplete sync.
+Backend/API dependencies: Activity persistence/query; alert acknowledgement/resolution; user/account/runtime event schema and WebSocket events.
+Acceptance: No cross-user leaks; real risk/operational conditions only; reconnect/replay reconciles state.
+Visual verification: synthetic event/alert lifecycle, filter, acknowledge/resolve, signout/signin and reconnect.
+Status: REMAINING.
+
+FV-109 — Responsive and accessibility pass
+Screen: Entire application
+Current behavior: Partial responsive shell and native/semantic controls exist.
+Required behavior: Consistent navigation, spacing, sizing, keyboard access, tooltips and tablet/mobile layouts.
+Specific changes needed: Shared icon-led controls, focus states, chart/side-panel collapse behavior and no horizontal overflow.
+Backend/API dependencies: None except failure/loading contracts.
+Acceptance: No duplicate controls, misleading statuses or inaccessible primary actions at desktop/tablet/mobile widths.
+Visual verification: Playwright/browser viewport captures at desktop, tablet and mobile widths; keyboard tab/escape and focus checks.
+Status: REMAINING.
+
+FV-110 — Global error/empty/loading and session recovery
+Screen: Entire application
+Current behavior: Partial route-level error boundaries/loading states exist.
+Required behavior: Useful server/correlation errors, bounded retry, preserve prior data during refresh, correct empty/disconnected distinctions and navigation recovery.
+Specific changes needed: Normalize ApiError; remove retry loops; preserve data until replacement snapshot; test lazy-load/session recovery.
+Backend/API dependencies: Stable API error envelopes and reconnect semantics.
+Acceptance: Loading/empty/error states are visually distinct and actionable; no fake success or persistent spinner.
+Visual verification: force API 401/500/timeouts and navigation reconnect; capture/loading/empty/error states.
+Status: REMAINING.
+
+FV-111 — Documentation/developer-facing interfaces
+Screen: Strategy docs/API reference
+Current behavior: Strategy docs page and manifest route foundations exist.
+Required behavior: Generated contract, parameter dialect, indicators, compatibility/security metadata and examples are readable and accurate.
+Specific changes needed: Consume manifest dynamically; remove stale or handwritten registry lists.
+Backend/API dependencies: GET /api/strategies/manifest.
+Acceptance: Rendered docs correspond to generated manifest; deprecated/internal/removed entries are classified correctly.
+Visual verification: open docs, compare generated fields and indicators, test refresh/cache.
+Status: REMAINING.
+
+D. BACKEND AND API DEPENDENCIES
+
+D-001 Authentication/session
+- POST /api/auth/signin
+- POST /api/auth/signup (POST /api/auth/register is also mounted)
+- POST /api/auth/signout
+- POST /api/auth/ws-ticket
+- GET /api/auth/me
+- Authenticated routes use Authorization: Bearer <token>.
+- Signout revokes the associated corex_sessions session when DB configuration
+  is available. The UI must clear its in-memory session state after signout.
+- No access tokens in browser storage or URLs.
+
+D-002 Accounts
+- GET /api/accounts
+- POST /api/accounts
+- PATCH /api/accounts/:accountId/default
+- PATCH /api/accounts/:accountId/archive
+- PATCH /api/accounts/:accountId/restore
+- Account creation accepts PAPER/LIVE account records; PAPER initializes an
+  Accounting book/opening cash, while LIVE record creation does not enable LIVE
+  trading.
+- Account ownership enforcement is implemented on account-specific routes.
+
+D-003 Connections — exact current routes and limits
+- GET /api/accounts/connector-types
+- GET /api/accounts/:accountId/connections
+- POST /api/accounts/:accountId/connections
+- GET /api/accounts/:accountId/connections/:connectionId
+- PUT /api/accounts/:accountId/connections/:connectionId
+- DELETE /api/accounts/:accountId/connections/:connectionId
+- These account-scoped routes verify account ownership and return sanitized
+  public connection projections. Credentials are write-only from the UI.
+- The existing connection service validates registered connector schemas,
+  encrypts allowed secrets, increments settingsVersion and stores
+  connection_settings_versions.
+- Use connectionId as the connection identity; multiple same-provider
+  connections are supported by this model.
+- GET /api/connections/:connectionId/health?accountId=... exists, but the
+  separate ConnectionManager reports in-memory state and a newly-created
+  connection starts with health "unknown". It is not a provider ping/test API.
+- Runtime selection pins account/connection/settings version in backend paths;
+  do not invent a separate frontend runtime-pin mutation unless an actual
+  route is added and verified.
+
+D-004 Funds and Accounting — account snapshot already exists
+- GET /api/accounts/:accountId/accounting (authenticated; account owner required).
+- Returns accountId, bookId, mode, currency, balance, cashByCurrency, equity,
+  usedMargin, availableMargin, marginLevel, positions, openCount,
+  totalUnrealized, valuationStatus, projectionVersion, journalCount and lineCount.
+- Position fields include instrumentId, side, quantity, signedQuantity,
+  entryPrice, markPrice, markCurrency, marketValue, functionalMarketValue,
+  unrealizedPnl and valuationStatus.
+- Null/missing equity, margin, mark, or unrealized values must remain unavailable;
+  never convert null to zero and never calculate financial values in the UI.
+- Snapshot consumes journal projections and journal-derived persisted lots.
+  Market-price/FX observations can be unavailable or stale.
+- The current HTTP snapshot does not expose gross/net exposure fields. The
+  existence of exposure.js/margin.js must not be presented as proof those
+  values are returned to the frontend.
+
+D-005 Runtimes
+- Use the mounted /api/run routes for runtime list/detail/start/stop/restart/
+  parameter updates; inspect the actual controller payloads used by the
+  existing frontend API client before assuming field names.
+- Keep accountId and strategy runtime identity distinct and selected context
+  account-scoped.
+- Runtime state is server-authoritative; reflect confirmed API/WS state, not an
+  optimistic local state.
+- LIVE remains unavailable until real-broker conformance, reconciliation and
+  explicit owner approval.
+
+D-006 Socket_X / plugins / capabilities / operations — exact current contract
+- GET /api/integrations
+- GET /api/integrations/:pluginId
+- GET /api/capabilities
+- GET /api/capabilities/:pluginId
+- GET /api/capabilities/:pluginId/:capability
+- GET /api/plugins
+- GET /api/plugins/:pluginId
+- POST /api/plugins with { pluginId }
+- DELETE /api/plugins/:pluginId
+- GET/POST/PATCH/DELETE /api/connections routes require accountId and enforce
+  ownership; use the exact route shapes described in the backend integration
+  section at the beginning of this file.
+- GET /api/operations/:messageId?accountId=... returns one operation status.
+  There is no operations-list endpoint in the current route implementation.
+- Plugin installation state is currently held in a process-local PluginManager
+  Map and is not durable per-user installation state. Do not present it as a
+  completed user-scoped marketplace.
+- ConnectionManager in-memory health is not proof of an actual provider
+  connection test. Do not show a green "connected" state based on save success.
+- Accepted/acknowledged command receipt must be visually distinct from an
+  executed/filled result. Credentials must never be rendered or logged.
+- /socketx is the separate Socket_X protocol transport; /ws is application UI
+  realtime.
+
+D-007 Strategy APIs and generated manifest
+- GET /api/strategies/manifest is the canonical collection-level manifest.
+- Backend evidence: API version 1.0.0, 73 classified members, 50 indicators,
+  sourceFingerprint ETag, private cache and HTTP 304 for unchanged manifests.
+- Do not call /api/strategies/:id/manifest; this is not a mounted route.
+- Strategy CRUD/schema/save/compile routes live under /api/strategies; runtime
+  lifecycle is under /api/run. Use actual controller/client contracts.
+- R3 remains IN PROGRESS pending owner acceptance and unresolved runtime
+  tick-path characterization failures. R4 remains gated by R3 acceptance.
+  R5 backend contract is ready; the Google AI Studio consumer remains to be
+  completed. R6 additional measurements remain. R7 legacy deletion requires
+  separate P4/P5 approval.
+
+D-008 Backtests and Accounting A7
+- Backtest routes are mounted under /api/backtest; job processing emits
+  BACKTEST_PROGRESS through the application WebSocket event mapping.
+- Use the existing backtest controller/client contracts for uploads, job
+  submission/progress/cancellation, reports and artifacts; do not infer route
+  names from feature descriptions.
+- A7 introduces run-scoped Accounting books, fill forwarding and the internal
+  accountingExecutionService.getBacktestSnapshot service.
+- No HTTP route exposing that A7 backtest accounting snapshot was found in
+  engine/routes. Do not invent a route or present the accounting snapshot as
+  a currently callable frontend endpoint.
+- Backtest report values must reconcile to the actual report/ledger returned
+  by the supported backtest APIs. Preserve full trade lists; don't silently
+  truncate to 20 rows.
+
+D-009 WebSocket — application realtime
+- POST /api/auth/ws-ticket obtains a short-lived, single-use ticket.
+- Connect to /ws?ticket=<ticket> (wss:// when using the HTTPS ngrok origin).
+  Do not place a reusable JWT in the WebSocket URL.
+- Application messages use { type, payload, meta }.
+- Supported event type constants include STATUS_UPDATE, FEED_METRICS,
+  DATA_TICK, DATA_CANDLE, MARKET_LOST, ORDER_CREATED, ORDER_FILLED,
+  ORDER_REJECTED, ORDER_CANCELLED, ORDER_UPDATED, POSITION_UPDATED,
+  PORTFOLIO_UPDATED, STRATEGY_SIGNAL, STRATEGY_SIGNAL_EXECUTED,
+  STRATEGY_LOADED, STRATEGY_UNLOADED, STRATEGY_START, STRATEGY_STOP,
+  STRATEGY_STATE, STRATEGY_PARAMS_UPDATED, STRATEGY_METRICS_TICK,
+  STRATEGY_PLOT_UPDATE, WORKER_STATE, BACKTEST_PROGRESS, RUNTIME_STOPPED,
+  RUNTIME_FAILED, RUNTIME_MEMORY_WARNING, SYSTEM_ERROR, SYSTEM_LOG,
+  PARAM_UPDATE, CONFIG_UPDATE, BACKTEST_UPLOAD_CREATED,
+  BACKTEST_UPLOAD_DELETED and BACKTEST_UPLOAD_ARCHIVED.
+- Relevant channels include status, feed, system, strategy, runtime,
+  execution and market. The server defaults to status; explicitly subscribe to
+  only the channels required by the visible feature.
+- Reconnect by obtaining a fresh ticket, reconnecting, resubscribing and
+  reconciling visible REST snapshots. Do not add fake polling timers.
+- /socketx is not the dashboard event socket; it is the separate Socket_X
+  command transport.
+
+D-010 Activity/alerts
+- Durable user-scoped activity persistence/query
+- Alert/acknowledge/resolution lifecycle
+- Authoritative risk/operational producers only.
+
+E. DEFERRED FUNCTIONATION
+
+E-001 — Arbitrary uploaded JavaScript plugins
+Reason: separate sandbox/security approval required.
+
+E-002 — LIVE trading UI enablement
+Reason: real-broker conformance, reconciliation and Owen approval remain required.
+
+E-003 — MT5 bridge/terminal UI
+Reason: MT5 is external provider-neutral integration; legacy bridge UI is explicitly out of scope.
+
+E-004 — Code execution and coordinate-related functionality
+Reason: designated future stage; do not implement prematurely.
+
+E-005 — R3–R7 owner acceptance and R7 legacy deletion
+Reason: R3 acceptance is owner-gated; R7 deletion remains P4/P5 work.
+
+E-006 — Cross-process WebSocket ticket persistence
+Reason: process-local ticket state is acceptable for the current topology; shared atomic state is required before horizontal scaling.
+
+F. LEGACY TRACKER RETIREMENT
+
+The CSV at plans/GOOGLE_AI_STUDIO_FRONTEND_BACKLOG.csv remains only as historical source content until the contents above are reviewed. It must not be used as the active tracker.
+When Owen confirms this text tracker, remove or archive the CSV; do not silently discard its rows.
+
+G. IMPLEMENTATION AND VISUAL EVIDENCE
+
+- No screenshot/evidence directory exists. No authenticated running-interface screenshots or interaction records exist. Application ports 3000, 5173 and 5174 are offline.
+- No task may move from B or C to A until an actual running-interface screenshot and interaction record exist.
+- Existing build/test evidence is implementation evidence only, not visual verification.
+
+LOCAL REFERENCE FRONTEND WORKING-TREE NOTE — 2026-12-14
+-------------------------------------------------------
+The current Git working tree contains changes under front_end_next. This is
+recorded here only as local reference evidence; front_end_next is NOT the
+Google AI Studio implementation target and these changes do not prove that the
+Google AI Studio frontend has been updated.
+
+Recorded local-reference changes:
+- front_end_next/src/core/api/accounts.ts and
+  front_end_next/src/core/contracts/accounts.ts include an account snapshot
+  contract/client for GET /api/accounts/:accountId/accounting.
+- front_end_next/src/features/accounts/pages/AccountsPage.tsx contains a
+  Funds & Risk presentation using returned balance/equity/margin/valuation and
+  position information; the frontend is not intended to calculate PnL/margin.
+- front_end_next/src/core/api/strategies.ts and
+  front_end_next/src/core/contracts/strategyManifest.ts include the canonical
+  manifest client/contract.
+- front_end_next strategy/docs files contain work to display generated
+  manifest information.
+- The working tree also contains changes to RuntimePanel, StrategiesPage and
+  styles. Inspect only if needed to understand a concrete Google AI Studio
+  integration requirement; do not copy these changes blindly or treat them as
+  approved visual redesigns.
+
+Historical verification note from the prior local work record (not rerun for
+this handoff):
+- It recorded a passing frontend typecheck and 54/54 frontend tests.
+- It recorded a Vite build failure due to Node heap exhaustion and a rerun
+  was required. The rerun with 4096 MB Node heap passed: 3209 modules transformed
+  and dist/ was produced in 10m33s. Chunk-size warnings remain for Monaco and
+  main bundles. The successful build is implementation evidence, not visual verification.
+- Current Local MCP project_info reported no MCP-managed processes. The prior
+  browser-preparation note recorded ports 3000, 5173 and 5174 offline. No
+  authenticated UI screenshots or interaction records were found.
+
+GOOGLE AI STUDIO STATUS
+-----------------------
+- The Google AI Studio project is the actual frontend to update.
+- Its current UI implementation has not been accessed or visually verified
+  through this Local MCP session.
+- Do not mark any task as VISUALLY VERIFIED based on front_end_next source
+  changes, test results, or this backend handoff.
+- Connect the existing Google AI Studio project to the actual ngrok URL supplied
+  by the owner, then implement only the remaining UI integration work recorded
+  above.
+- Keep every task's current frontend status separate from backend implementation
+  status. A backend route can be ready while its Google AI Studio screen is
+  still unconnected.
+
+ACCOUNT MANAGEMENT / FUNDS & RISK HANDOFF — 2026-12-14
+-----------------------------------------------------
+- Dedicated implementation handoff: plans/GOOGLE-AI-STUDIO-ACCOUNT-MANAGEMENT-HANDOFF.txt
+- Backend contract and product requirements: plans/tasks/ACCOUNT-MANAGEMENT-WORKSPACE.md
+- Required Google AI Studio work: selected-account workspace with Overview, Funds,
+  Risk Controls, Account Configuration, Connections and Diagnostics sections.
+- Verified backend coverage on 2026-12-14 after the deposit and withdrawal guard fixes: 9 focused Jest suites, 87 tests passed.
+- Current owner-provided API origin: https://sanitary-deduct-jab.ngrok-free.dev -> http://localhost:3000 (temporary ngrok-free.dev hostname).
+- Observed Google AI Studio origin: https://ais-dev-vdkkajsttni5ogclx5ib67-467341921928.europe-west2.run.app.
+- Engine startup logs confirm migrations 040 and 041 were applied at 2026-12-14 12:31:25.
+- Live account read paths for connections, accounting, settings, diagnostics and cash movement history were observed responding through ngrok.
+- Deposit 500 root cause: database rejected journal lines without journal_line_id (23502). The adapter now assigns deterministic line IDs and selects the functional account cash ledger. A rollback-only DB probe passed the write path and rolled back without posting funds.
+- The user-supplied live snapshot reconciles: net cash -42,244.616765 USD plus marked inventory 140,596.68 USD = equity 98,352.063235 USD; used margin 1,405.9668 USD and available margin 96,946.096435 USD. `totalUnrealized` remains unavailable if open-lot/cost-basis inputs are missing.
+- The earlier withdrawal guard wrongly compared aggregate net cash to the amount. It now checks the functional account-cash sub-ledger being credited plus the equity-after-withdrawal margin floor. Unit coverage allows a $100 margin-safe withdrawal under the supplied figures and blocks a withdrawal crossing the floor.
+- A DB-backed rollback-only probe seeded the observed BTC mark, reproduced the user's snapshot as FRESH, accepted the same $100 withdrawal request that previously returned 409, and verified no journal remained after rollback. No funds were posted. The live server still needs restart/retest with the patch.
+- Frontend chart rule: strategy plots must be displayed on the main Analysis chart, not rendered inside Inspector; Inspector may show plot metadata/values and controls.
+- engine/server.js now accepts a comma-separated exact CORS allowlist. Configure CORS_ORIGIN with localhost and the observed Google AI Studio origin before restarting the engine; never use a wildcard.
+- Restart and post-fix live deposit smoke test remain pending. The backend changes are only in the local working tree at this point.
+- The frontend must use the existing API contracts in the dedicated handoff; do not
+  invent endpoints, calculate accounting values, expose credentials or enable LIVE.
+- Google AI Studio implementation and visual verification remain NOT STARTED /
+  NOT VERIFIED in this session. No front_end_next changes are part of this handoff.
+

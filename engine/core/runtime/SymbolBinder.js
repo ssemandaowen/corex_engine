@@ -186,13 +186,14 @@ function rescopeStrategy(instance, binding, opts = {}) {
         });
     }
 
-    // Backtest wires the broker after rescope; _attachRuntime falls back to this
-    // so env.pipScale/assetClass survive that later attach.
+    // Preserve the trusted instrument binding before the later safe runtime attach,
+    // so env.pipScale/assetClass remain available without passing a broker object.
     instance._corexInstrument = instrument;
 
     if (typeof instance._attachRuntime === "function" && (opts.mode || opts.runtimeId)) {
         instance._attachRuntime({
-            broker: opts.broker,
+            accountSnapshot: opts.accountSnapshot || null,
+            positionSnapshot: opts.positionSnapshot || null,
             mode: opts.mode,
             runtimeId: opts.runtimeId,
             symbol: canonical,

@@ -19,6 +19,7 @@ const { RuntimeBrokerFactory } = require("corex-broker-contract");
 const { MarketFeed: marketFeed } = require("@data");
 const { providerPluginRegistry } = require("@data");
 const ConnectionRuntimeResolver = require("../../services/connectionRuntimeResolver");
+const tradingAccountSettingsService = require("../../services/tradingAccountSettingsService");
 const Frame              = require("corex-strategy-engine/src/kernel/Frame");
 const stateManager       = require("@utils/stateController");
 const { bus, EVENTS }    = require("@events/bus");
@@ -101,6 +102,7 @@ class RuntimeLifecycle {
         let broker = null;
         let dataProvider = null;
         let dataConnectionSnapshot = null;
+        let riskSettingsSnapshot = null;
         let registered = false;
         const bootAbortController = new AbortController();
         const reservation = runtimeRegistry.getReservation(runtimeId);
@@ -111,6 +113,14 @@ class RuntimeLifecycle {
         log.info(`Booting runtime: ${runtimeId}`);
 
         try {
+            riskSettingsSnapshot = profile.riskSettingsSnapshot
+                ? { ...profile.riskSettingsSnapshot }
+                : await tradingAccountSettingsService.getEffectiveForRuntime(accountId);
+            const maxDrawdownPct = Number(riskSettingsSnapshot?.maxDrawdownPct);
+            if (!Number.isFinite(maxDrawdownPct) || maxDrawdownPct <= 0 || maxDrawdownPct > 100) {
+                throw new Error("ACCOUNT_RISK_SETTINGS_INVALID");
+            }
+
             // Resolve the exact account-owned market-data connection when one is
             // selected. Never fall back to another connection of the same provider.
             if (profile.dataConnectionId) {
@@ -197,6 +207,8 @@ class RuntimeLifecycle {
                 actualState:  "ACTIVE",
                 params:       profile.params || {},
                 startedAt:    Date.now(),
+                riskSettingsSnapshot,
+                riskInitialAllocation: Number(profile.initialCash ?? broker.initialCash),
                 dataConnectionId: dataConnectionSnapshot?.connectionId || null,
                 dataConnectionSnapshot,
                 dataProviderSourceId: dataProvider ? runtimeId : null,
@@ -205,15 +217,21 @@ class RuntimeLifecycle {
             });
             registered = true;
 
-            // ── Wire broker + env into strategy instance ──────────────────────
-            // Must happen after runtimeRegistry.set() so any tick that
-            // arrives during warmup sees a fully wired instance.
+            // ── Wire read-only runtime context into the strategy instance ────
+            // The broker and execution-capable driver remain host-owned. Strategy
+            // code receives only a minimal account snapshot and position snapshot.
+            // Attach after registry commit so the host has a complete runtime entry.
             if (typeof strategyInstance._attachRuntime === "function") {
                 strategyInstance._attachRuntime({
-                    broker,
-                    mode:      profile.mode,
+                    accountSnapshot: typeof broker.getStrategyAccountSnapshot === "function"
+                        ? broker.getStrategyAccountSnapshot()
+                        : null,
+                    positionSnapshot: typeof broker.getPositionSnapshot === "function"
+                        ? broker.getPositionSnapshot()
+                        : null,
+                    mode: profile.mode,
                     runtimeId,
-                    symbol:    profile.symbol,
+                    symbol: profile.symbol,
                     instrument: profile.instrument,
                 });
             }
@@ -251,7 +269,12 @@ class RuntimeLifecycle {
                     dataConnectionSnapshot
                 ));
                 if (coldStart && !bootAbortController.signal.aborted) {
-                    log.warn(`[BOOT:${runtimeId}] Warmup incomplete — starting in cold-start mode (awaiting live ticks).`);
+                    log.warn(`[BOOT:${runtimeId}] Warmup incomplete — entering DEGRADED state (awaiting live ticks).`);
+                    try {
+                        stateManager.commit(runtimeId, "DEGRADED", { reason: "Warmup incomplete: requested or ready history not available" });
+                    } catch (e) {
+                        log.warn(`[BOOT:${runtimeId}] stateManager.commit(DEGRADED) failed: ${e.message}`);
+                    }
                 }
 
                 // ── Ownership re-check after the last long await ───────────────
@@ -276,8 +299,8 @@ class RuntimeLifecycle {
 
             // ── State tracking ───────────────────────────────────────────────
             try {
-                stateManager.commit(runtimeId, "ACTIVE", {
-                    reason: coldStart ? "Cold-start active: awaiting market data" : "lifecycle_boot"
+                stateManager.commit(runtimeId, coldStart ? "DEGRADED" : "ACTIVE", {
+                    reason: coldStart ? "Warmup incomplete: awaiting sufficient live market data" : "lifecycle_boot"
                 });
             } catch (e) {
                 log.warn(`[BOOT:${runtimeId}] stateManager.commit failed: ${e.message}`);
@@ -644,6 +667,7 @@ class RuntimeLifecycle {
             // required history is available are ready before onStart.
             strategyInstance._ensureInitialized?.();
 
+            let ingestedBars = 0;
             for (const bar of bars) {
                 if (signal?.aborted) return false;
                 if (!bar || !Number.isFinite(Number(bar.time))) continue;
@@ -660,6 +684,18 @@ class RuntimeLifecycle {
                 if (typeof strategyInstance.dataManager?.ingestBar !== "function") continue;
                 strategyInstance.dataManager.ingestBar(frame);
                 strategyInstance._indicatorManager?.updateIndicators?.(frame);
+                if (typeof strategyInstance._evaluatePlotHistorical === "function") {
+                    strategyInstance._evaluatePlotHistorical([frame]);
+                }
+                ingestedBars++;
+            }
+
+            if (ingestedBars < lookback) return false;
+
+            const indicatorNames = strategyInstance._indicatorManager?.indicatorNames || [];
+            for (const name of indicatorNames) {
+                const indicator = strategyInstance._indicatorManager?.getIndicatorValue?.(name);
+                if (indicator && indicator.ready !== true) return false;
             }
 
             return true;

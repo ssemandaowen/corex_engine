@@ -174,6 +174,27 @@ onBar(ctx, bar) {
 
 `ctx.state` is the strategy-local state store. `ctx.plot(name, value)` writes a named plot point. `ctx.mark(name, message)` writes a timestamped marker. These are telemetry outputs, not broker actions.
 
+### Optional plotting-only `onPlot`
+
+```js
+onPlot(ctx, bar) {
+  ctx.plot("ema", ctx.indicators.ema.value, {
+    placement: "overlay",
+    type: "line",
+    color: "#22c55e",
+    thickness: 2
+  });
+
+  ctx.plot("momentum", bar.close - bar.open, {
+    placement: "pane",
+    pane: "Momentum",
+    type: "histogram"
+  });
+}
+```
+
+`onPlot(ctx, bar)` is plotting-only: historical plotting invokes it for chronological candles, and live plotting invokes it after a completed bar updates indicators. It may read market data, parameters and indicators and call `ctx.plot()`. It cannot submit orders, change positions or strategy state, create marks, or invoke trading hooks. Historical warmup never invokes `onStart`, `onBar`, `onTick`, `onFill`, or `onStop`.
+
 ## 7. Configured indicators
 
 Declare indicators statically. Each property name becomes the key under `ctx.indicators`.

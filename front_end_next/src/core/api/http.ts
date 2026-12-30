@@ -29,6 +29,7 @@ export interface ApiError {
   diagnostics?: unknown;
   /** Field-level validation errors (e.g. parameter patch failures). */
   errors?: unknown;
+  runtimeIds?: string[];
 }
 
 export const http = axios.create({
@@ -62,9 +63,19 @@ export function toApiError(error: unknown): ApiError {
       details?: unknown;
       diagnostics?: unknown;
       errors?: unknown;
+      runtimeIds?: unknown;
     }>;
     const body = axiosError.response?.data;
     const code = typeof body?.error === "string" ? body.error : "REQUEST_FAILED";
+    const detailsObj = body?.details && typeof body.details === "object" ? body.details as Record<string, unknown> : undefined;
+    const rawRuntimeIds = Array.isArray(body?.runtimeIds)
+      ? body.runtimeIds
+      : Array.isArray(detailsObj?.runtimeIds)
+        ? detailsObj.runtimeIds
+        : undefined;
+    const runtimeIds = rawRuntimeIds
+      ? rawRuntimeIds.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : undefined;
     // Some legacy routes put a human-readable sentence in `error` (for example
     // "Strategy already exists"). Preserve it instead of replacing it with the
     // generic axios status message.
@@ -85,6 +96,7 @@ export function toApiError(error: unknown): ApiError {
       details: body?.details,
       diagnostics: body?.diagnostics,
       errors: body?.errors,
+      ...(runtimeIds ? { runtimeIds } : {}),
     };
   }
   return {

@@ -104,7 +104,7 @@ export function coerceParamValue(spec: ParamSpec, raw: unknown): ParamCoercion {
     try {
       if (!new RegExp(spec.pattern).test(value)) return { ok: false, error: "Value does not match the required pattern." };
     } catch {
-      // An invalid server pattern must not block editing; the server validates again.
+      // Invalid regex pattern from server must not block editing.
     }
   }
   return { ok: true, value };
@@ -122,8 +122,6 @@ export function validateParamDraft(schema: ParamSpecMap, draft: Record<string, u
   for (const [key, spec] of Object.entries(schema)) {
     const raw = draft[key];
     if (raw === undefined) {
-      // An absent field must not be transmitted as an unrelated value: only a
-      // declared default is safe to apply.
       if (spec.default !== undefined) values[key] = spec.default;
       continue;
     }

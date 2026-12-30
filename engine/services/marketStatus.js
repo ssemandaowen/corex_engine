@@ -5,7 +5,9 @@ const { MarketFeed } = require("@data");
 function getMarketStatus({ userId } = {}) {
     const providers = MarketFeed.getProviderStatuses({ userId });
     const metrics = MarketFeed.getMetrics();
-    const symbols = metrics.symbols || [];
+    // Global tick counters are not tenant-scoped. For a user-scoped status
+    // response, derive symbols only from that user's provider instances.
+    const symbols = userId ? [] : (metrics.symbols || []);
     const providerStates = providers.map((provider) =>
         provider.state || (provider.connected ? "CONNECTED" : "DISCONNECTED")
     );

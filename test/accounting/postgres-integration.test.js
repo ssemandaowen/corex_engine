@@ -132,6 +132,19 @@ describePostgres("ACCOUNTING-A3 real PostgreSQL integration", () => {
         expect(outbox.rows[0].count).toBe(1);
     });
 
+    test("rejects a direct SQL line whose denomination disagrees with its account", async () => {
+        await expect(pool.query(
+            `INSERT INTO accounting_journal_lines (
+                journal_line_id, journal_id, ledger_book_id, ledger_account_id,
+                direction, amount, currency, line_index
+             ) VALUES ($1,$2,$3,$4,'DEBIT',1,'EUR',0)`,
+            [uid("line"), uid("jrn"), bookId, accountsByBook.get(bookId).cash]
+        )).rejects.toMatchObject({
+            code: "23514",
+            constraint: "accounting_journal_lines_denomination_check",
+        });
+    });
+
     test("returns the original journal on replay and rejects conflicting content", async () => {
         const candidate = journal({ idempotencyKey: "a3-replay-key-" + runId, sourceEventId: "a3-replay-source-" + runId });
         const first = await repository.insert(candidate);

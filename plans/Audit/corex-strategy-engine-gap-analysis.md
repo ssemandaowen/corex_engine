@@ -209,7 +209,7 @@ Tracing how strategy code moves from the PostgreSQL database to live execution:
    │
    ├── B. Broker Allocation:
    │      - `RuntimeBrokerFactory.createBroker(mode, { ... })`.
-   │      - Calls `strategyInstance._attachRuntime({ broker, mode, runtimeId, symbol })`.
+   │      - Calls `strategyInstance._attachRuntime({ accountSnapshot, positionSnapshot, mode, runtimeId, symbol })`; broker remains host-owned (CX-AUD-38 mitigation, 2026-12-20).
    │
    ├── C. Warmup & Market Feed:
    │      - Pre-loads historical lookback candles into `strategyInstance.dataManager`.

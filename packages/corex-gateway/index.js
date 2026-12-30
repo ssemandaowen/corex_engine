@@ -18,6 +18,16 @@ const { TradingAccountRepository } = require("./src/account/TradingAccountReposi
 const { InMemoryAccountRepository } = require("./src/account/InMemoryAccountRepository");
 const { generateAccountId, generateUlid, parseAccountId } = require("./src/account/AccountId");
 const { createAccountRouter } = require("./src/http/accountRoutes");
+const { createIntegrationRouter } = require("./src/http/integrationRoutes");
+const { createCapabilityRouter } = require("./src/http/capabilityRoutes");
+const { createPluginRouter } = require("./src/http/pluginRoutes");
+const { createConnectionRouter } = require("./src/http/connectionRoutes");
+const { createOperationRouter } = require("./src/http/operationRoutes");
+const { SocketXInbox, COMMAND_JOB_TYPE, buildIdempotencyKey } = require("./src/socketx/SocketXInbox");
+const { PluginManager } = require("./src/plugin/PluginManager");
+const { ConnectionManager } = require("./src/plugin/ConnectionManager");
+const { CapabilityRegistry } = require("./src/plugin/CapabilityRegistry");
+const { PluginInstallationRepository } = require("./src/plugin/PluginInstallationRepository");
 
 module.exports = {
     MessageEnvelope,
@@ -32,4 +42,16 @@ module.exports = {
     generateUlid,
     parseAccountId,
     createAccountRouter,
+    createIntegrationRouter,
+    createCapabilityRouter,
+    createPluginRouter,
+    createConnectionRouter,
+    createOperationRouter,
+    PluginManager,
+    ConnectionManager,
+    CapabilityRegistry,
+    PluginInstallationRepository,
+    SocketXInbox,
+    COMMAND_JOB_TYPE,
+    buildIdempotencyKey,
 };

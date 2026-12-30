@@ -4,23 +4,7 @@ require("module-alias/register");
 
 // 2. Load environment variables (quiet suppresses dotenv startup tips)
 require("dotenv").config({ quiet: true });
-
-function assertProductionConfig() {
-    const isProd = String(process.env.NODE_ENV || "").trim().toLowerCase() === "production";
-    if (!isProd) return;
-
-    const required = [
-        { key: "JWT_SECRET", reason: "JWT signing secret must not use dev fallback in production." },
-        { key: "COREX_SECRETS_KEY", reason: "Secrets vault requires a stable encryption key in production." },
-        { key: "AUTH_KEY_PEPPER", reason: "API key hashing pepper must be stable and not derived from other secrets." }
-    ];
-
-    const missing = required.filter((r) => !String(process.env[r.key] || "").trim());
-    if (missing.length) {
-        const msg = missing.map((m) => `${m.key}`).join(", ");
-        throw new Error(`PROD_CONFIG_MISSING: ${msg}`);
-    }
-}
+const { assertProductionConfig } = require("./config/production");
 
 // 3. Load the engine
 const engine = require("@core/core/engine");
@@ -32,6 +16,11 @@ const configService = require("@core/services/configService");
 const integrationRuntime = require("@core/services/integrationRuntime");
 const dataCuller = require("@core/services/dataCuller");
 const jobWorkerSupervisor = require("@core/services/jobWorkerSupervisor");
+const jobQueue = require("@core/services/jobQueue");
+const socketXExecutionService = require("@core/services/socketXExecutionService");
+const ExecutionAuthority = require("@core/core/execution/ExecutionAuthority");
+const RuntimeRegistry = require("@core/core/runtime/RuntimeRegistry");
+const { TradingAccountRepository } = require("./packages/corex-gateway/src/account/TradingAccountRepository");
 const strategyRuntime = require("@core/modules/strategyRuntime");
 const readline = require("readline");
 
@@ -137,9 +126,25 @@ async function bootstrap() {
         integrationRuntime.init();
         await integrationRuntime.refresh();
         await engine.start();
+
+        // Build the one Socket_X command path before the HTTP server starts
+        // accepting /socketx upgrades and before the worker can claim a command
+        // job. The worker's IPC execution request has no handler without this
+        // registration, so it must happen first.
+        const socketXReady = db.hasDbConfig();
+        if (socketXReady) {
+            socketXExecutionService.start({
+                jobWorkerSupervisor,
+                jobQueue,
+                executionAuthority: ExecutionAuthority.instance,
+                runtimeRegistry: RuntimeRegistry,
+                accountRepository: new TradingAccountRepository({ pool: db.getPool() }),
+            });
+        }
+
         await server.start();
         dataCuller.start();
-        if (db.hasDbConfig()) {
+        if (socketXReady) {
             jobWorkerSupervisor.start();
         }
         bindTerminalControls();
@@ -173,6 +178,7 @@ async function handleExit(signal) {
         try { await server.stop(); } catch (e) { logger.warn(`server.stop() failed: ${e?.message || e}`); exitCode = 1; }
         try { await strategyRuntime.stop(); } catch (e) { logger.warn(`strategyRuntime.stop() failed: ${e?.message || e}`); exitCode = 1; }
         try { dataCuller.stop(); } catch (e) { logger.warn(`dataCuller.stop() failed: ${e?.message || e}`); exitCode = 1; }
+        try { socketXExecutionService.stop(); } catch (e) { logger.warn(`socketXExecutionService.stop() failed: ${e?.message || e}`); exitCode = 1; }
         try { await jobWorkerSupervisor.stop(); } catch (e) { logger.warn(`jobWorkerSupervisor.stop() failed: ${e?.message || e}`); exitCode = 1; }
         try { await db.close(); } catch (e) { logger.warn(`db.close() failed: ${e?.message || e}`); exitCode = 1; }
     } catch (err) {

@@ -34,7 +34,8 @@ class PlotBuffer {
                 size: 0,
                 writeIndex: 0,
                 totalWritten: 0,
-                lastReadTotal: 0
+                lastReadTotal: 0,
+                metadata: null
             };
             this.seriesMap.set(name, series);
         }
@@ -43,13 +44,21 @@ class PlotBuffer {
         return series;
     }
 
-    plot(name, value, time = Date.now()) {
+    plot(name, value, time = Date.now(), options = null) {
         const val = Number(value);
         if (!Number.isFinite(val)) return;
         const t = Number(time);
         const timestamp = Number.isFinite(t) ? t : Date.now();
 
         const series = this._getOrCreateSeries(name);
+        const normalizedOptions = this._normalizeMetadata(options);
+        if (normalizedOptions) {
+            series.metadata = series.metadata
+                ? { ...series.metadata, ...normalizedOptions }
+                : normalizedOptions;
+        } else if (!series.metadata) {
+            series.metadata = this._normalizeMetadata(null);
+        }
         const idx = series.writeIndex;
         series.time[idx] = timestamp;
         series.value[idx] = val;
@@ -60,6 +69,28 @@ class PlotBuffer {
         }
         series.totalWritten++;
         this._notifyChange();
+    }
+
+    _normalizeMetadata(options) {
+        const raw = options && typeof options === "object" ? options : {};
+        const placement = raw.placement === "pane" ? "pane" : "overlay";
+        const pane = raw.pane == null
+            ? (placement === "pane" ? "Pane" : "Overlay")
+            : String(raw.pane);
+        const type = raw.type === "histogram" || raw.type === "line" || raw.type === "area"
+            ? raw.type
+            : "line";
+        const style = raw.style && typeof raw.style === "object" ? { ...raw.style } : {};
+        if (raw.color != null) style.color = String(raw.color);
+        return {
+            placement,
+            pane,
+            type,
+            group: raw.group == null ? null : String(raw.group),
+            min: Number.isFinite(Number(raw.min)) ? Number(raw.min) : null,
+            max: Number.isFinite(Number(raw.max)) ? Number(raw.max) : null,
+            style
+        };
     }
 
     mark(name, message, time = Date.now()) {
@@ -85,6 +116,33 @@ class PlotBuffer {
             if (typeof this.onChange !== "function") return;
             try { this.onChange(); } catch { /* plotting must never break strategy execution */ }
         });
+    }
+
+    snapshotPointCount() {
+        let count = 0;
+        for (const series of this.seriesMap.values()) count += series.size;
+        return count;
+    }
+
+    getPlotSnapshot() {
+        const series = {};
+        const seriesMetadata = {};
+        for (const [name, seriesBuffer] of this.seriesMap) {
+            const count = seriesBuffer.size;
+            const points = new Array(count);
+            for (let i = 0; i < count; i++) {
+                const idx = (seriesBuffer.writeIndex - count + i + this.maxPointsPerSeries) % this.maxPointsPerSeries;
+                points[i] = { time: seriesBuffer.time[idx], value: seriesBuffer.value[idx] };
+            }
+            series[name] = points;
+            seriesMetadata[name] = seriesBuffer.metadata || this._normalizeMetadata(null);
+        }
+        const marks = [];
+        for (let i = 0; i < this.marksSize; i++) {
+            const idx = (this.marksWriteIndex - this.marksSize + i + this.maxMarks) % this.maxMarks;
+            if (this.marks[idx]) marks.push({ ...this.marks[idx] });
+        }
+        return { series, seriesMetadata, marks };
     }
 
     getPlotDelta() {
@@ -128,8 +186,13 @@ class PlotBuffer {
             this.marksLastReadTotal = this.marksTotalWritten;
         }
 
+        const seriesMetadata = {};
+        for (const [name, series] of this.seriesMap) {
+            if (series.metadata) seriesMetadata[name] = series.metadata;
+        }
         return {
-            series: seriesDelta,
+            series: Object.fromEntries(Object.entries(seriesDelta).map(([name, entry]) => [name, Array.isArray(entry) ? entry : entry.points])),
+            seriesMetadata,
             marks: marksDelta
         };
     }

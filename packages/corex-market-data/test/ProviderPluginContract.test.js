@@ -144,7 +144,7 @@ describe("ProviderPluginContract v1", () => {
                 maxBars: 5000,
                 pagination: "time-range",
                 evidenceCapability: "candles / rest-range / bar-open-time",
-                evidence: { state: "observed", recordRef: "evidence/twelvedata.md" }
+                evidence: { state: "conformance-tested", recordRef: "evidence/twelvedata.md" }
             },
             realtime: { supported: false, transport: null },
             replay: { supported: false }
@@ -189,7 +189,7 @@ describe("ProviderPluginContract v1", () => {
         const path = require("path");
         const { validateCapabilityEvidenceBinding } = require("../src/ProviderEvidenceCatalog");
         const markdown = fs.readFileSync(path.join(__dirname, "..", "evidence", "twelvedata.md"), "utf8")
-            .replace("| candles / rest-range / bar-open-time | documented | documented |", "| candles / rest-range / bar-open-time | unknown | documented |");
+            .replace("| candles / rest-range / bar-open-time | observed | observed |", "| candles / rest-range / bar-open-time | unknown | documented |");
         const record = parseProviderEvidenceRecord("twelvedata", markdown);
         const result = validateCapabilityEvidenceBinding("twelvedata", {
             supported: true,

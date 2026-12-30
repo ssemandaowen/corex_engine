@@ -3,16 +3,14 @@
 const { MessageEnvelope, REASON_CODES } = require("../src/socketx/MessageEnvelope");
 const { SocketXConnection, TokenBucket } = require("../src/socketx/SocketXConnection");
 const { SocketXServer } = require("../src/socketx/SocketXServer");
-const { RiskGateway } = require("../src/socketx/RiskGateway");
-const { BaseBroker } = require("corex-broker-contract");
+
 const { signToken } = require("../../corex-auth/src/AuthService");
-
-beforeEach(() => {
-    BaseBroker.setRiskValidator(() => ({ accepted: true }));
-});
-
-afterEach(() => {
-    BaseBroker.setRiskValidator(null);
+const TEST_JWT_SECRET = "corex-gateway-socket-test-secret";
+const ORIGINAL_JWT_SECRET = process.env.JWT_SECRET;
+beforeAll(() => { process.env.JWT_SECRET = TEST_JWT_SECRET; });
+afterAll(() => {
+    if (ORIGINAL_JWT_SECRET === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = ORIGINAL_JWT_SECRET;
 });
 
 function _createMockSocket() {
@@ -34,7 +32,7 @@ function _createHelloEnvelope({ accountId = "cx_pap_01HZX89K329RVTNABCDEF1234", 
         mode,
         timestamp: new Date().toISOString(),
         type: "command",
-        payload: { action: "HELLO", accountId, role, authToken: signToken({ userId }) },
+        payload: { action: "HELLO", accountId, role, authToken: signToken({ userId }, TEST_JWT_SECRET) },
     });
 }
 
@@ -196,28 +194,30 @@ describe("SocketXServer handshake", () => {
         expect(reply.payload.reasonCode).toBe("SESSION_CONFLICT");
     });
 
-    test("duplicate messageId gets DUPLICATE_COMMAND", () => {
-        const server = new SocketXServer();
+    test("duplicate messageId gets DUPLICATE_COMMAND after durable acceptance", async () => {
+        const onCommand = jest.fn().mockResolvedValue({ operation: { operationId: "op-1", status: "QUEUED" } });
+        const server = new SocketXServer({ onCommand });
         const socket = _createMockSocket();
         server.handleConnection(socket);
 
         socket._emit("message", _createHelloEnvelope({}));
 
         const buyData = JSON.parse(_createBuyEnvelope({}));
-        const dupMessageId = "duplicate-msg-id";
-        buyData.messageId = dupMessageId;
+        buyData.messageId = "duplicate-msg-id";
 
-        socket._emit("message", JSON.stringify(buyData));
-        socket._emit("message", JSON.stringify(buyData));
+        await socket._handlers.message(Buffer.from(JSON.stringify(buyData)));
+        await socket._handlers.message(Buffer.from(JSON.stringify(buyData)));
 
         const calls = socket.send.mock.calls.map((c) => JSON.parse(c[0]));
         const reject = calls.find((c) => c.payload.eventType === "REJECT");
         expect(reject).toBeDefined();
         expect(reject.payload.reasonCode).toBe("DUPLICATE_COMMAND");
+        expect(onCommand).toHaveBeenCalledTimes(1);
     });
 
-    test("duplicate messageId rejected across reconnect for same accountId", () => {
-        const server = new SocketXServer();
+    test("duplicate messageId rejected across reconnect after durable acceptance", async () => {
+        const onCommand = jest.fn().mockResolvedValue({ operation: { operationId: "op-1", status: "QUEUED" } });
+        const server = new SocketXServer({ onCommand });
         const socket1 = _createMockSocket();
         server.handleConnection(socket1);
 
@@ -225,20 +225,20 @@ describe("SocketXServer handshake", () => {
         socket1._emit("message", _createHelloEnvelope({ accountId: aid }));
 
         const buyData = JSON.parse(_createBuyEnvelope({ accountId: aid }));
-        const dupMessageId = "reconnect-dup-id";
-        buyData.messageId = dupMessageId;
+        buyData.messageId = "reconnect-dup-id";
 
-        socket1._emit("message", JSON.stringify(buyData));
+        await socket1._handlers.message(Buffer.from(JSON.stringify(buyData)));
         socket1._emit("close");
 
         const socket2 = _createMockSocket();
         server.handleConnection(socket2);
         socket2._emit("message", _createHelloEnvelope({ accountId: aid }));
-        socket2._emit("message", JSON.stringify(buyData));
+        await socket2._handlers.message(Buffer.from(JSON.stringify(buyData)));
 
         const calls = socket2.send.mock.calls.map((c) => JSON.parse(c[0]));
         const reject = calls.find((c) => c.payload.reasonCode === "DUPLICATE_COMMAND");
         expect(reject).toBeDefined();
+        expect(onCommand).toHaveBeenCalledTimes(1);
     });
 
     test("over-rate-limit gets RATE_LIMITED", () => {
@@ -306,65 +306,49 @@ describe("SocketXServer handshake", () => {
     });
 });
 
-describe("SocketXServer BUY round trip", () => {
-    test("BUY command in Paper mode results in FILL event", async () => {
-        const server = new SocketXServer();
+describe("SocketXServer durable command dispatch", () => {
+    test("acks a command only after the injected inbox accepts it", async () => {
+        const onCommand = jest.fn().mockResolvedValue({
+            operation: { operationId: "op-123", status: "QUEUED" },
+        });
+        const server = new SocketXServer({ onCommand });
         const socket = _createMockSocket();
         server.handleConnection(socket);
 
-        socket._emit("message", _createHelloEnvelope({ accountId: "cx_pap_01HZX89K329RVTNABCDEF1234" }));
+        const accountId = "cx_pap_01HZX89K329RVTNABCDEF1234";
+        socket._emit("message", _createHelloEnvelope({ accountId }));
+        const command = JSON.parse(_createBuyEnvelope({ accountId }));
+        socket._emit("message", JSON.stringify(command));
 
-        RiskGateway.registerBroker("cx_pap_01HZX89K329RVTNABCDEF1234", {
-            handle: jest.fn().mockResolvedValue({
-                status: "FILLED",
-                orderId: "order-123",
-                avgFillPrice: 1.1050,
-            }),
-            initialize: jest.fn().mockResolvedValue(),
-        });
-
-        socket._emit("message", _createBuyEnvelope({
-            accountId: "cx_pap_01HZX89K329RVTNABCDEF1234",
-            symbol: "EURUSD",
-            quantity: 1,
-        }));
-
-        await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setImmediate(r));
 
         const calls = socket.send.mock.calls.map((c) => JSON.parse(c[0]));
-        const fill = calls.find((c) => c.payload.eventType === "FILL");
-        expect(fill).toBeDefined();
-        expect(fill.payload.symbol).toBe("EURUSD");
-        expect(fill.payload.side).toBe("BUY");
+        const ack = calls.find((c) => c.payload.eventType === "ACK");
+        expect(ack).toMatchObject({
+            payload: { originalMessageId: command.messageId, operationId: "op-123", status: "QUEUED" },
+        });
+        expect(calls.some((c) => c.payload.eventType === "FILL")).toBe(false);
+        expect(onCommand).toHaveBeenCalledWith(
+            expect.objectContaining({ accountId, runtimeId: accountId }),
+            expect.objectContaining({ messageId: command.messageId, payload: command.payload }),
+        );
     });
 
-    test("BUY command blocked by risk floor results in REJECT event", async () => {
+    test("fails closed when the durable command dispatcher is missing", async () => {
         const server = new SocketXServer();
         const socket = _createMockSocket();
         server.handleConnection(socket);
 
-        socket._emit("message", _createHelloEnvelope({ accountId: "cx_pap_01HZX89K329RVTNABCDEF1234" }));
+        const accountId = "cx_pap_01HZX89K329RVTNABCDEF1234";
+        socket._emit("message", _createHelloEnvelope({ accountId }));
+        socket._emit("message", _createBuyEnvelope({ accountId }));
 
-        RiskGateway.registerBroker("cx_pap_01HZX89K329RVTNABCDEF1234", {
-            handle: jest.fn().mockResolvedValue({
-                status: "REJECTED",
-                reason: "RISK_FLOOR",
-                reasonCode: "RISK_LIMIT_EXCEEDED",
-            }),
-            initialize: jest.fn().mockResolvedValue(),
-        });
-
-        socket._emit("message", _createBuyEnvelope({
-            accountId: "cx_pap_01HZX89K329RVTNABCDEF1234",
-            symbol: "EURUSD",
-            quantity: 1,
-        }));
-
-        await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setImmediate(r));
 
         const calls = socket.send.mock.calls.map((c) => JSON.parse(c[0]));
-        const reject = calls.find((c) => c.payload.eventType === "REJECT");
-        expect(reject).toBeDefined();
-        expect(reject.payload.reasonCode).toBe("RISK_LIMIT_EXCEEDED");
+        expect(calls.some((c) => c.payload.eventType === "FILL")).toBe(false);
+        expect(calls.find((c) => c.payload.eventType === "REJECT")).toMatchObject({
+            payload: { reasonCode: "BROKER_ERROR", reasonMessage: "SOCKETX_INBOX_NOT_CONFIGURED" },
+        });
     });
 });

@@ -258,8 +258,8 @@ The server exposes two WebSocket paths:
 |---|---|---|---|
 | `PORT` | No | `3000` | `engine/server.js`: HTTP and WebSocket listening port |
 | `NODE_ENV` | No | `development` | Multiple: Environment mode (`production`, `development`, `test`) |
-| `ADMIN_SECRET` | Required for first-admin bootstrap | None | `engine/routes/authController.js`: Compared with the `x-admin-key` header on `/api/auth/bootstrap` |
-| `JWT_SECRET` | Yes (in prod) | Dev fallback | `corex-auth`: Signing and verifying user JWT tokens |
+| `ADMIN_SECRET` | Required in prod | None | Separate first-admin bootstrap secret; at least 32 bytes, distinct from JWT_SECRET and AUTH_KEY_PEPPER |
+| `JWT_SECRET` | Required whenever default JWT signing/verification is used; mandatory in prod | None (no ADMIN_SECRET/public fallback) | `corex-auth`: HMAC JWT signing and verification; production requires at least 32 bytes and 12 unique characters |
 | `COREX_SECRETS_KEY` | Yes (in prod) | Dev fallback | `corex-auth/SecretsVault.js`: AES encryption key for broker tokens |
 | `COREX_SECRETS_KEY_OLD`| No | None | `corex-auth/SecretsVault.js`: Previous key for secrets rotation |
 | `AUTH_KEY_PEPPER` | Yes (in prod) | None in auth service | Required by the production startup assertion in `index.js`; the current `corex-auth` password hashing function uses scrypt with a salt, not this pepper. |
@@ -273,7 +273,7 @@ The server exposes two WebSocket paths:
 | `YAHOO_API_KEY` | No | None | `corex-market-data`: Yahoo Finance provider key (if required) |
 | `MT5_BRIDGE_TOKEN` | No | None | `engine/server.js`: Security token for `/mt5` WebSocket bridge |
 | `COREX_MT5_HTTP_TOKEN` | No | None | `engine/routes/mt5Controller.js`: Expected `x-corex-token` for MT5 REST routes |
-| `COREX_STRATEGY_WORKER_ENABLED` | No | `false` | `engine/modules/strategyRuntime/workerPool.js`: Run strategies in worker threads |
+| `COREX_STRATEGY_WORKER_ENABLED` | No | `false` | `engine/modules/strategyRuntime/workerPool.js`: Opt in to the dormant child-process worker path; it is not a security sandbox and is not wired to live strategy execution. |
 | `BACKTEST_MAX_MB` | No | `50` | `engine/routes/backtestController.js`: Maximum CSV upload size in megabytes |
 | `BACKTEST_DB_DATASET_MAX_BARS` | No | `5000` in `.env.example` | Present in sample configuration; no active code reader was identified in this review. |
 | `COREX_API_RATE_LIMIT_MAX` | No | `600` | `engine/server.js`: Maximum user API requests per minute window |

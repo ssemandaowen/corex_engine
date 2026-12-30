@@ -540,7 +540,21 @@ Reason: persisted, account-scoped accounting is required before Funds & Risk can
 
 Consequence: A3 may add migration/repository/tests only. Funds & Risk remains placeholder; A4 owns LIVE/PAPER adapters, A5/A6 own lots/settlement/valuation/margin, and A7 owns run-scoped backtests.
 
-**A3 closeout — 2026-12-12:** Migration 037 was executed against a disposable local PostgreSQL 18.1 database after applying the SQL schema migrations in order. The repository passed real database integration for exact NUMERIC storage, idempotent replay/conflict handling, concurrent duplicate serialization, rollback of all journal rows when outbox insertion fails, immutable posted history, used-account identity protection, rebuildable projection persistence and cross-book isolation. Combined accounting verification passed 10 suites / 104 tests. The normal CoreX database was not migrated or modified. A3 is COMPLETE; A4 is the next implementation phase.
+**A3 closeout — 2026-12-12 (historical, superseded by the review entry below):** Migration 037 was executed against a disposable local PostgreSQL 18.1 database after applying the SQL schema migrations in order. The repository reported real database integration for exact NUMERIC storage, idempotent replay/conflict handling, concurrent duplicate serialization, rollback of all journal rows when outbox insertion fails, immutable posted history, used-account identity protection, rebuildable projection persistence and cross-book isolation. Combined accounting verification was reported as 10 suites / 104 tests. The earlier statement that the normal CoreX database was not migrated is now contradicted by `corex_engine.schema_migrations` (see the entry below); it is retained only as historical text. A4 was treated as the next implementation phase.
+
+---
+
+**[2026-12-12] Feature: ACCOUNTING-A3 — persistence review correction, additive migration 039 and database-state correction**
+
+Decision:
+1. Do not rewrite applied migration 037 or 038. Any schema correction is a new additive migration.
+2. Migration 039 (`039_accounting_line_denomination_guard.sql`) adds a `BEFORE INSERT` guard that binds each journal line's currency/asset denomination to its ledger account (constraint `accounting_journal_lines_denomination_check`, SQLSTATE `23514`) and adds `idx_accounting_journal_lines_book_journal_line` for replay/projection reads.
+3. The PostgreSQL adapter remains the only production posting path. Correction work is limited to it, the pure package contracts and tests.
+4. Real PostgreSQL re-verification is deferred until a disposable database is authorized; mocked/static tests are not evidence of database concurrency or transaction behavior.
+
+Reason: A review found that `corex_engine` actually has migrations 037 and 038 applied (all accounting tables empty), so the earlier "normal database untouched" claim was inaccurate. Rewriting 037 would risk an already-applied schema; additive 039 preserves data and migration history. The adapter also needed tighter book-identity, idempotency-ambiguity, retry and error-classification behavior.
+
+Consequence: A3 is "implemented, real-DB re-verification pending" rather than closed. `db:migrate` may apply 039 on the next authorized run; it creates no rows and changes no accounting data. Database-level denomination enforcement becomes active only after 039 is applied. See `plans/tasks/ACCOUNTING-A3.md` and `plans/KNOWN_ISSUES.md` §58.
 
 ---
 
@@ -577,3 +591,115 @@ Decision:
 Reason: the target contract is now the implementation authority, and the lifecycle/security defects block any production-readiness claim for the strategy API.
 
 Consequence: R2 scope and evidence are tracked in `plans/tasks/R2-runtime-correctness-and-security.md`. Completion requires passing acceptance tests on a named commit; code changes alone do not close an RC/SEC requirement.
+
+---
+
+**[2026-12-12] Feature: Socket_X authenticated integration and capability discovery (shipped to main checkout)**
+
+Decision: Shipped Socket_X foundations from `corex_socketx` (`socket-x/full-implementation`) into `C:\Users\SBUM\Desktop\corex` (`r2/runtime-correctness-and-security`, base `7b08f15`). Mount read-only `GET /api/integrations` and `GET /api/capabilities` discovery routers behind the existing `authGuard` and user rate limiter. The current capability source is the existing `corex-market-data` `providerPluginRegistry`, explicitly labeled as the `data` axis; credential field names are excluded from public descriptions. A capability is callable/discoverable as supported only when its descriptor says `supported: true`; unknown capability shapes fail closed.
+
+Reason: Consolidate Socket_X foundations onto the up-to-date repository alongside A1–A4 accounting, `wsTicketService` `/ws` authentication, and retired `mt5Bridge` cleanup, without re-introducing retired MT5/bridge routes or breaking accounting fill handlers.
+
+Consequence: `GET /api/integrations/:pluginId`, `GET /api/capabilities/:pluginId`, and `GET /api/capabilities/:pluginId/:capability` are the detail contracts. Execution plugin discovery and mutating plugin/connection routes remain outside this slice. The `/socketx` upgrade mount and engine-to-worker Socket_X execution callback remain intentionally disabled pending durable inbox-to-worker ingress, persistent execution deduplication, code-level LIVE denial, and protocol identity compatibility review. Also preserved pass-through fill fields (`executionId`, `filled`, `quantity`, `symbol`, `side`, `commission`, `timestamp`) on `ExecutionAuthority.submit()` return envelopes so `MarketFeed._dispatchFill()` remains intact, and aligned `ConnectionManager` with `ConnectionsService.saveConnection(accountId, connectorType, config, credentials)` / `revokeConnection(connectionId, accountId)`.
+
+---
+
+**[2026-12-12] Feature: Socket_X execution convergence and `/socketx` mount (PAPER only)**
+
+Decision:
+1. LIVE execution is denied in code at `ExecutionAuthority.submit()` (`REJECTED` / `LIVE_EXECUTION_DISABLED`) before risk evaluation or broker dispatch, independent of UI hiding or transport availability.
+2. The duplicate authority is the durable job layer (`SocketXInbox` -> `jobQueue.enqueueIdempotent`, PostgreSQL advisory lock + persisted `inbox.idempotencyKey`). `ExecutionAuthority._dedup` is demoted to a bounded process-local cache (max 5000 entries) and is not a correctness boundary.
+3. The Socket_X WebSocket transport is engine-owned (`engine/services/socketXTransport.js`, `ws` `noServer`), not added to `corex-gateway`. The gateway stays protocol/connection/identity only. `engine/server.js` remains the single upgrade dispatcher: `/ws` keeps `wsTicketService` + `createWsUpgradeAuthenticator`; `/socketx` is handed to the transport; every other path is destroyed.
+4. The protocol server instance is resolved lazily per connection from `socketXExecutionService.getServer()`, and `index.js` starts the execution chain before the HTTP server listens. A connection that arrives before the chain exists is closed with code `1011` rather than hanging.
+5. The owner explicitly approved mounting `/socketx` for PAPER after the durable restart evidence passed. LIVE remains denied at the authority; the mount does not enable LIVE.
+
+Reason: The previously disabled transport was blocked on three gates (durable inbox dispatch, restart-safe idempotency, code-level LIVE denial). All three are now implemented and verified, including a real-PostgreSQL restart test, so keeping the transport unmounted no longer protects anything that the authority does not already enforce.
+
+Consequence: `/socketx` is a live trading surface for PAPER accounts. A real-credential PAPER observation and broker conformance are still required before any claim of end-to-end production verification, and LIVE stays rejected until that conformance and reconciliation work is separately approved. Evidence: `plans/tasks/SOCKET-X-FULL-IMPLEMENTATION.md` (B13).
+
+---
+
+**[2026-12-13] Accounting authority and integration model — owner approved**
+
+Decision:
+1. **CoreX Accounting is the sole financial authority** for PAPER, LIVE and BACKTEST. No broker driver, broker plugin, local bridge, Socket_X transport or backtest runner may own a competing balance, position, equity, fee, P&L or trade ledger.
+2. Drivers and integrations are execution/data adapters. They simulate or transmit orders, report fills, and expose broker observations through versioned contracts. They do not decide CoreX financial state.
+3. PAPER accounts receive a dedicated ledger book and opening-balance journal when the account is created. Every simulated fill must be durably posted before the PAPER driver reports it as completed. Account snapshots are read from journal-derived projections.
+4. LIVE adapters report broker-originated executions and broker snapshots. CoreX records those events in its own account-scoped ledger and reconciles that ledger against the external broker; broker custody remains external.
+5. BACKTEST uses the same accounting domain rules with one isolated book per run. No separate financial implementation may be created for backtesting.
+6. Plugin Manager owns installation, versioning and capability discovery. Connection Manager owns configured connection instances, endpoints/URLs, credentials, account mappings and health. Runtime execution pins a specific connection/configuration version. A plugin or bridge communicates through explicit, versioned CoreX contracts; it never writes ledger rows directly.
+7. Socket_X is a command/transport interface, not an execution or accounting authority. All commands still pass through the central execution authority and the same accounting ingestion boundary.
+8. Local terminal bridges (including MT5 scripts configured with a CoreX URL) are treated as integration adapters using the same contracts as remote REST/WebSocket plugins. They are not special financial subsystems.
+
+Reason: one centralized financial authority makes account management configurable, reduces duplicated state and memory overhead, and gives debugging one authoritative path for cash, positions, valuation and execution history.
+
+Consequence: the legacy PAPER driver's in-memory financial ledger is retired. PAPER account creation and account-scoped accounting reads are wired to CoreX Accounting. A4 remains subject to real-PostgreSQL verification, complete instrument metadata, and LIVE broker/reconciliation acceptance gates. A5/A6/A7/A8 remain sequenced work; they must extend the shared domain, not create separate mode-specific accounting logic.
+
+---
+
+**[2026-12-13] Feature: PAPER risk integration complete; legacy financial settings endpoints redirected to Accounting**
+
+Decision:
+1. `CoreXPaperDriver.getMarginStatus()` now reads `marginLevel`/`usedMargin`/`equity` directly from the Accounting snapshot instead of computing `(equity / usedMargin) * 100` with JavaScript `Number`.
+2. `CoreXPaperDriver._settle()` execution price slippage/spread and commission (`qty * price * rate`) converted from `Number` to `decimal.js` arithmetic.
+3. `CoreXPaperDriver._processProtectionOrders()` trailing-stop math converted to `decimal.js` arithmetic; stop-loss/take-profit comparisons use `Decimal.lte`/`gte`.
+4. `CoreXPaperDriver.setCash()`/`setInitialCash()`/`resetAccount()` return `false` (Accounting owns financial state).
+5. `GET/PATCH /api/settings/account/:mode` and `POST /api/settings/account/:mode/reset` in `engine/routes/settingsController.js` now read financial state (balance, equity, usedMargin, availableMargin, marginLevel) from the account-owned Accounting snapshot via `accountingExecutionService.getAccountSnapshot()`. Broker config fields (commission/slippage/leverage/marginCall/stopOut) remain in pgStore. Cash/initialCash are no longer written through these endpoints.
+6. Test files updated: `test/paperRiskEquity.test.js` (mock Accounting provider), `test/paperBroker.events.test.js` (assert setCash/setInitialCash/resetAccount return false).
+
+Reason: completes the PAPER risk-accounting integration — Accounting is the sole financial authority for PAPER, with no competing driver-ledger. Legacy settings endpoints no longer maintain independent cash/initialCash state.
+
+Consequence: All affected unit tests pass (broker-contract 11 suites / 176 tests, accounting 8 suites / 90 tests, settingsController 21 tests, paperRiskEquity 3 tests, paperBroker.events 4 tests). Real PostgreSQL integration verification remains pending (`COREX_ACCOUNTING_TEST_DATABASE_URL` not configured).
+
+---
+
+
+
+---
+
+
+
+**[2026-12-13] Feature: Socket_X completion — PAPER-only operation verified, remaining blockers documented**
+
+Decision:
+1. `/socketx` transport is mounted for PAPER only (owner-approved 2026-12-12). `engine/services/socketXTransport.js` mounts a `noServer` WebSocket transport; `engine/server.js` routes `/socketx` to it; `index.js` starts the execution chain before the server listens.
+2. `ExecutionAuthority.submit()` returns `{ status: "REJECTED", reasonCode: "LIVE_EXECUTION_DISABLED" }` before risk evaluation or broker dispatch when mode is LIVE (`engine/core/execution/ExecutionAuthority.js:93-102`). `SocketXCommandExecutor` denies LIVE again before calling the authority (`engine/core/execution/SocketXCommandExecutor.js:93-101`).
+3. Identity isolation confirmed: `SocketXCommandExecutor` re-derives account/runtime/mode from the **persisted** job identity via `SocketXIdentityResolver`, never from the client message.
+4. Restart recovery confirmed: `test/socketXJobDurability.postgres.test.js` proves duplicate messageId resolves to one job after pool restart, stale jobs become `RECONCILIATION_REQUIRED` without re-execution.
+5. All 9 Socket_X test suites pass (40 tests), plus 7 gateway suites (106 tests) and PostgreSQL job durability (3 tests).
+6. No source files were modified; foundations were already complete. Only documentation updated (`plans/tasks/SOCKET-X-FULL-IMPLEMENTATION.md`, `plans/tasks/SOCKET-X-COMPLETION.md`, `plans/KNOWN_ISSUES.md` §3).
+
+Reason: Socket_X foundations are complete and verified against synthetic/mock broker events. Real-credential PAPER observation, broker conformance, and LIVE enablement remain blocked pending Owen's real broker credentials and separate approval.
+
+Consequence: Socket_X remains PAPER-only. LIVE is denied in code at the execution boundary. No end-to-end production verification claim is made.
+
+---
+
+**[2026-12-20] Architecture revision: server-installed connectors, capability ports and PAPER-first accounting**
+
+Owner-approved decisions superseding earlier connector/account assumptions:
+
+1. Connector plugins are installed and versioned at server/deployment scope by an administrator. Users own configured connections, not plugin installations. Migration 042's user-scoped installation records are transitional; inspect actual migration state, readers/writers and rollback before any conversion or removal. No destructive migration is authorized.
+2. Connector polymorphism is capability-based: MarketData, OrderExecution, AccountReader and DealHistory. A connector implements only supported ports. Data and execution connections are independently selected and pinned per runtime. BrokerContract/BaseBroker/RuntimeBrokerFactory are compatibility surfaces during migration, not the target domain abstraction.
+3. Financial authority is mode-specific: CoreX Accounting is authoritative for PAPER and BACKTEST; the broker is authoritative for LIVE custody balance and broker-reported margin, while CoreX maintains an auditable shadow ledger. Reconciliation breaks are persisted; critical breaks gate risk-increasing execution.
+4. packages/corex-accounting/src/settlement.js remains the sole settlement domain implementation but must be semantically rewritten for leveraged balance/equity, shorts, flips, NETTING/HEDGING, durable lots/open times, cross-currency realized P&L and instrument-aware margin. The adapter's competing posting algorithm is retired only after behavior mapping and migration. Existing tests asserting spot-style behavior must be identified and replaced with contract tests.
+5. The durable accounting inbox remains the immutable event record. A job runner such as Graphile Worker may execute work but cannot replace the inbox. PAPER uses deterministic CoreX-generated fill ordering. Broker execution remains blocked until late-arrival-safe event-time/cursor ordering and reconciliation are specified.
+6. Connectors are trusted server-installed code with scoped capabilities; strategies remain untrusted and require a restricted process/container boundary. gVisor is an optional hardened OCI runtime, not a universal self-hosting prerequisite.
+7. PAPER end-to-end is the first accounting proof and must include deposits/withdrawals, funded-capital start gating, open-position restart valuation, admin cross-user runtime visibility with tenant isolation, owner-attributed boot-restoration logs, schema-driven settings UI and WebSocket diagnostics/close reason codes.
+
+Delivery order: architecture decision -> short evidence-based gap analysis -> PAPER vertical slice after roadmap workstream-capacity review and acceptance-test definition -> broker execution/reconciliation design. LIVE remains disabled.
+
+Evidence and acceptance details: plans/architecture/CONNECTOR_ACCOUNTING_PAPER_DECISIONS_2026-12-20.md. This decision does not authorize migration application/removal, package installation, broad refactors, database writes or LIVE enablement.
+
+---
+
+**[2026-12-30] Strategy API close-out decisions (D1–D3) — owner approved**
+
+Decision:
+1. **D1 — Tick/bar hook semantics:** `onTick` fires on every accepted tick; `onBar` fires on every completed bar close. Tick-based stops/guards can run intrabar without silencing `onTick` when `onBar` is also defined.
+2. **D2 — Authoritative `ctx.position`:** Broker/accounting position snapshot is the source of truth for `ctx.position` (including pending and rejected order handling), rather than optimistic local `SignalHelpers` mutations.
+3. **D3 — Single symbol per runtime:** Multiple symbols per runtime are not supported; reject multi-symbol runtime configurations at start.
+
+Reason: Settles the three open owner decisions from the Strategy API close-out brief before Phase 1 trading-correctness implementation.
+
+Consequence: Phase 1–3 tests and runtime/engine changes must enforce D1–D3 and keep `plans/decisions.md` as the governing record.

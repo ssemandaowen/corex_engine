@@ -13,8 +13,111 @@ const path     = require("path");
 const logger   = require("@utils/logger");
 const db       = require("@core/services/postgres");
 const authGuard = require("@core/middleware/authGuard");
+const ConnectionRuntimeResolver = require("../services/connectionRuntimeResolver");
+const { TradingAccountRepository } = require("../../packages/corex-gateway/src/account/TradingAccountRepository");
+const { providerPluginRegistry, ProviderManifest } = require("../../packages/corex-market-data");
 
 const log = logger.createModuleLogger("DATA_CONTROLLER");
+const MAX_CANDLE_REQUEST = 5000;
+const DEFAULT_CANDLE_REQUEST = 500;
+const CANDLE_FETCH_TIMEOUT_MS = 20000;
+
+let accountRepository;
+let connectionRuntimeResolver;
+
+function getAccountRepository() {
+    if (!accountRepository) {
+        accountRepository = new TradingAccountRepository({ pool: db.getPool() });
+    }
+    return accountRepository;
+}
+
+function getConnectionRuntimeResolver() {
+    if (!connectionRuntimeResolver) connectionRuntimeResolver = new ConnectionRuntimeResolver();
+    return connectionRuntimeResolver;
+}
+
+function mapCandleError(error) {
+    const code = String(error?.code || error?.message || "");
+    const responses = {
+        CONNECTION_ACCOUNT_REQUIRED: [400, "ACCOUNT_REQUIRED"],
+        CONNECTION_ID_REQUIRED: [400, "CONNECTION_REQUIRED"],
+        CONNECTION_PURPOSE_INVALID: [400, "CONNECTION_PURPOSE_INVALID"],
+        CONNECTION_NOT_FOUND: [404, "CONNECTION_NOT_FOUND"],
+        CONNECTION_SETTINGS_VERSION_UNAVAILABLE: [409, "CONNECTION_VERSION_UNAVAILABLE"],
+        CONNECTION_NOT_ACTIVE: [409, "CONNECTION_NOT_ACTIVE"],
+        CONNECTION_ACCOUNT_MISMATCH: [404, "CONNECTION_NOT_FOUND"],
+        CONNECTION_CREDENTIALS_NOT_ENCRYPTED: [409, "CONNECTION_CREDENTIALS_NOT_ENCRYPTED"],
+        CONNECTION_CREDENTIALS_UNAVAILABLE: [409, "CONNECTION_CREDENTIALS_UNAVAILABLE"],
+        CONNECTION_VERSION_CREDENTIALS_UNAVAILABLE: [409, "CONNECTION_CREDENTIALS_UNAVAILABLE"],
+        CONNECTION_PLUGIN_NOT_INSTALLED: [409, "CONNECTION_PLUGIN_NOT_INSTALLED"],
+        CONNECTION_PROVIDER_UNREGISTERED: [409, "CONNECTION_PROVIDER_UNAVAILABLE"],
+        CONNECTION_PROVIDER_PURPOSE_MISMATCH: [409, "CONNECTION_PURPOSE_MISMATCH"],
+        CONNECTION_SCHEMA_UNAVAILABLE: [409, "CONNECTION_SCHEMA_UNAVAILABLE"],
+        CONNECTION_CREDENTIAL_REQUIRED: [409, "CONNECTION_CREDENTIALS_INCOMPLETE"],
+        CONNECTION_CONFIG_INVALID: [409, "CONNECTION_CONFIG_INVALID"],
+        CONNECTION_CONFIG_UNKNOWN_FIELDS: [409, "CONNECTION_CONFIG_INVALID"],
+        CONNECTION_CONFIG_REQUIRED_FIELD: [409, "CONNECTION_CONFIG_INCOMPLETE"],
+        CONNECTION_CONFIG_INVALID_FIELD: [409, "CONNECTION_CONFIG_INVALID"],
+        CONNECTION_SETTINGS_VERSION_INVALID: [409, "CONNECTION_VERSION_INVALID"],
+        CONNECTION_SETTINGS_VERSION_MISMATCH: [409, "CONNECTION_VERSION_MISMATCH"],
+        CONNECTION_CREDENTIAL_SCHEMA_MISMATCH: [409, "CONNECTION_CREDENTIALS_INVALID"],
+        INVALID_INTERVAL: [400, "TIMEFRAME_UNSUPPORTED"],
+        MAX_CANDLES_EXCEEDED: [400, "CANDLE_LIMIT_EXCEEDED"],
+        SYMBOL_NOT_FOUND: [404, "SYMBOL_NOT_FOUND"],
+        RATE_LIMITED: [429, "PROVIDER_RATE_LIMITED"],
+        PROVIDER_KEY_MISSING: [409, "PROVIDER_CREDENTIALS_MISSING"],
+        PROVIDER_UNAVAILABLE: [503, "PROVIDER_UNAVAILABLE"],
+        DATA_INVALID: [502, "PROVIDER_INVALID_RESPONSE"]
+    };
+    return responses[code] || [503, "HISTORICAL_DATA_UNAVAILABLE"];
+}
+
+function normalizeCandleBars(bars, symbol, limit) {
+    if (!Array.isArray(bars) || bars.length > limit) {
+        throw Object.assign(new Error("PROVIDER_INVALID_RESPONSE"), { code: "DATA_INVALID" });
+    }
+
+    return bars.map((bar) => {
+        const time = Number(bar?.time);
+        const open = Number(bar?.open);
+        const high = Number(bar?.high);
+        const low = Number(bar?.low);
+        const close = Number(bar?.close);
+        const volume = bar?.volume == null ? null : Number(bar.volume);
+        if (
+            !Number.isFinite(time) || time <= 0 ||
+            ![open, high, low, close].every(Number.isFinite) ||
+            (volume !== null && (!Number.isFinite(volume) || volume < 0))
+        ) {
+            throw Object.assign(new Error("PROVIDER_INVALID_RESPONSE"), { code: "DATA_INVALID" });
+        }
+        return {
+            time,
+            open,
+            high,
+            low,
+            close,
+            volume,
+            symbol: typeof bar.symbol === "string" && bar.symbol.trim() ? bar.symbol : symbol
+        };
+    });
+}
+
+function awaitWithAbort(operation, signal) {
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+            reject(signal.reason || new Error("REQUEST_ABORTED"));
+            return;
+        }
+
+        const onAbort = () => reject(signal.reason || new Error("REQUEST_ABORTED"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        Promise.resolve(operation).then(resolve, reject).finally(() => {
+            signal.removeEventListener("abort", onAbort);
+        });
+    });
+}
 
 // All data routes require authentication
 router.use(authGuard);
@@ -226,31 +329,163 @@ router.delete("/storage/:id", async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Candle / symbol data (market data fetch — not user-specific content)
+// Candle data — explicitly scoped to an owned account + data connection.
+// No process-global provider or cross-account historical cache is used.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * GET /api/data/candles?symbol=BTC/USD&timeframe=1h&startDate=...&endDate=...
+ * GET /api/data/candles?accountId=...&connectionId=...&symbol=BTC/USD&timeframe=1h&limit=500
+ *
+ * Date-range requests are deliberately rejected until the provider contract
+ * supports explicit from/to ranges. Providers currently expose a bounded
+ * outputsize contract only.
  */
 router.get("/candles", async (req, res) => {
-    const symbol    = String(req.query.symbol    || "").trim().toUpperCase();
+    const userId = String(req.user?.sub || "").trim();
+    const accountId = String(req.query.accountId || "").trim();
+    const connectionId = String(req.query.connectionId || "").trim();
+    const symbol = String(req.query.symbol || "").trim().toUpperCase();
     const timeframe = String(req.query.timeframe || "1h").trim();
-    const startDate = req.query.startDate;
-    const endDate   = req.query.endDate;
+    const rawLimit = req.query.limit ?? req.query.outputsize;
 
-    if (!symbol) {
-        return res.status(400).json({ success: false, error: "SYMBOL_REQUIRED" });
+    res.set("Cache-Control", "no-store");
+
+    if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
+    if (!accountId) return res.status(400).json({ success: false, error: "ACCOUNT_REQUIRED" });
+    if (!connectionId) return res.status(400).json({ success: false, error: "CONNECTION_REQUIRED" });
+    if (!symbol) return res.status(400).json({ success: false, error: "SYMBOL_REQUIRED" });
+    if (req.query.startDate || req.query.endDate) {
+        return res.status(400).json({ success: false, error: "DATE_RANGE_NOT_SUPPORTED" });
     }
 
+    let provider = null;
+    let timeout = null;
+    let controller = null;
+    let clientDisconnected = false;
+    const onResponseClose = () => {
+        if (!res.writableEnded) {
+            clientDisconnected = true;
+            controller?.abort(new Error("CLIENT_DISCONNECTED"));
+        }
+    };
+
     try {
-        // Delegate to the historical cache / data source
-        // This will use the user's connector settings when connectorSettingsService is ready
-        const historicalCache = require("@core/services/historicalCache");
-        const candles = await historicalCache.fetch({ symbol, timeframe, startDate, endDate });
-        return res.json({ success: true, payload: candles });
+        if (!db.hasDbConfig()) {
+            return res.status(503).json({ success: false, error: "ACCOUNT_STORE_UNAVAILABLE" });
+        }
+
+        const account = await getAccountRepository().getByAccountId(accountId);
+        if (!account || String(account.userId) !== userId) {
+            return res.status(404).json({ success: false, error: "ACCOUNT_NOT_FOUND" });
+        }
+        if (String(account.status || "").toLowerCase() !== "active") {
+            return res.status(409).json({ success: false, error: "ACCOUNT_NOT_ACTIVE" });
+        }
+
+        const expectedSettingsVersion = req.query.settingsVersion == null
+            ? undefined
+            : Number(req.query.settingsVersion);
+        if (
+            expectedSettingsVersion !== undefined &&
+            (!Number.isSafeInteger(expectedSettingsVersion) || expectedSettingsVersion < 1)
+        ) {
+            return res.status(400).json({ success: false, error: "CONNECTION_VERSION_INVALID" });
+        }
+
+        const resolved = await getConnectionRuntimeResolver().resolve({
+            accountId,
+            connectionId,
+            purpose: "data",
+            expectedSettingsVersion
+        });
+        const providerId = resolved.snapshot.connectorType;
+        const manifest = ProviderManifest.getManifest(providerId);
+        if (!manifest || manifest.axis !== "data" || !providerPluginRegistry.has(providerId)) {
+            return res.status(409).json({ success: false, error: "CONNECTION_PROVIDER_UNAVAILABLE" });
+        }
+
+        const supportedIntervals = manifest.capabilities.supportedIntervals || [];
+        if (!supportedIntervals.includes(timeframe)) {
+            return res.status(400).json({
+                success: false,
+                error: "TIMEFRAME_UNSUPPORTED",
+                payload: { supportedIntervals }
+            });
+        }
+
+        const maxBars = Math.min(
+            Number.isFinite(manifest.capabilities.maxBars) ? manifest.capabilities.maxBars : MAX_CANDLE_REQUEST,
+            MAX_CANDLE_REQUEST
+        );
+        const defaultLimit = Math.min(DEFAULT_CANDLE_REQUEST, maxBars);
+        const limit = rawLimit == null || rawLimit === "" ? defaultLimit : Number(rawLimit);
+        if (!Number.isSafeInteger(limit) || limit < 1) {
+            return res.status(400).json({ success: false, error: "CANDLE_LIMIT_INVALID" });
+        }
+        if (limit > maxBars) {
+            return res.status(400).json({
+                success: false,
+                error: "CANDLE_LIMIT_EXCEEDED",
+                payload: { maxAllowed: maxBars }
+            });
+        }
+
+        controller = new AbortController();
+        timeout = setTimeout(() => {
+            controller.abort(new Error("HISTORY_FETCH_TIMEOUT"));
+        }, CANDLE_FETCH_TIMEOUT_MS);
+        timeout.unref?.();
+        res.once("close", onResponseClose);
+
+        provider = await providerPluginRegistry.create(providerId, {
+            ...resolved.snapshot.config,
+            ...resolved.credentials
+        });
+        await awaitWithAbort(provider.connect(), controller.signal);
+        const bars = await awaitWithAbort(
+            provider.fetchHistory({
+                symbol,
+                interval: timeframe,
+                outputsize: limit,
+                signal: controller.signal
+            }),
+            controller.signal
+        );
+        const candles = normalizeCandleBars(bars, symbol, limit);
+
+        if (controller.signal.aborted && controller.signal.reason?.message === "HISTORY_FETCH_TIMEOUT") {
+            return res.status(504).json({ success: false, error: "CANDLE_FETCH_TIMEOUT" });
+        }
+        if (clientDisconnected || res.destroyed) return;
+
+        return res.json({
+            success: true,
+            payload: candles,
+            meta: {
+                accountId,
+                connectionId,
+                providerId,
+                settingsVersion: resolved.snapshot.settingsVersion,
+                timeframe,
+                count: candles.length,
+                limit
+            }
+        });
     } catch (err) {
-        log.error(`[CANDLES] fetch ${symbol} failed: ${err.message}`);
-        return res.status(500).json({ success: false, error: "CANDLE_FETCH_FAILED", message: err.message });
+        if (clientDisconnected || err?.message === "CLIENT_DISCONNECTED" || res.destroyed) return;
+        if (controller?.signal.aborted && controller.signal.reason?.message === "HISTORY_FETCH_TIMEOUT") {
+            return res.status(504).json({ success: false, error: "CANDLE_FETCH_TIMEOUT" });
+        }
+        const [status, code] = mapCandleError(err);
+        log.error(`[CANDLES] fetch failed for account ${accountId}, connection ${connectionId}: ${code}`);
+        return res.status(status).json({ success: false, error: code });
+    } finally {
+        if (timeout) clearTimeout(timeout);
+        res.removeListener("close", onResponseClose);
+        if (provider && typeof provider.cleanup === "function") {
+            try { await provider.cleanup(); }
+            catch { log.warn("[CANDLES] provider cleanup failed"); }
+        }
     }
 });
 

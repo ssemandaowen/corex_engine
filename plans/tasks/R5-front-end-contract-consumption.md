@@ -19,4 +19,5 @@
 
 ## Remaining external work
 - Google AI Studio project access was not available in this repository execution context.
-- No authoritative frontend implementation in `front_end_next/` was modified.
+- `front_end_next/` now has a typed manifest client and displays API/fingerprint/member counts in the Strategies and Docs surfaces.
+- Authenticated browser consumption and visual verification remain pending; no running UI/listener was available during this pass.

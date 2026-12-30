@@ -118,6 +118,18 @@ describe("RuntimeLifecycle warmup pre-roll (R2)", () => {
         expect(strategy.order).toEqual(["onStart", "onBar", "onBar"]);
     });
 
+    test("partial history is not successful warmup", async () => {
+        const strategy = makeStrategy();
+        strategy.lookback = 5;
+        const provider = { fetchHistory: jest.fn(async () => BARS) };
+        const lifecycle = makeLifecycle();
+
+        await expect(
+            lifecycle._warmup(strategy, { ...PROFILE, symbol: "EURUSD" }, provider, null, null)
+        ).resolves.toBe(false);
+        expect(strategy.dataManager.ingestBar).toHaveBeenCalledTimes(BARS.length);
+    });
+
     test("honors abort without ingesting bars", async () => {
         const strategy = makeStrategy();
         const controller = new AbortController();

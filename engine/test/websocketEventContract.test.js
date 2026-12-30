@@ -3,8 +3,12 @@
 const { EVENTS, WS_EVENT_TYPES, BUS_EVENT_TO_WS } = require("@config/constants");
 const { bus } = require("@events/bus");
 const { Strategy } = require("corex-strategy-engine");
-const MarketFeed = require("../../packages/corex-market-data/src/MarketFeed").MarketFeed;
+const MarketFeedClass = require("../../packages/corex-market-data/src/MarketFeed").MarketFeed;
+const { MarketFeed } = require("@data");
+process.env.COREX_WS_SYSTEM_LOGS_ADMIN_ONLY = "true";
 const broadcaster = require("../services/broadcaster");
+const loader = require("@core/strategyLoader");
+const engine = require("@core/core/engine");
 
 describe("WebSocket event propagation contract", () => {
     test("all emitted backtest upload events have defined bus names and WS mappings", () => {
@@ -27,6 +31,164 @@ describe("WebSocket event propagation contract", () => {
             [EVENTS.SYSTEM.STATE_CHANGED, WS_EVENT_TYPES.STRATEGY_STATE],
         ]) {
             expect(BUS_EVENT_TO_WS).toContainEqual(expect.objectContaining({ event, type, category: "strategy" }));
+        }
+    });
+
+    test("unscoped system logs and errors are delivered only to admins by default, including replay", () => {
+        const previousServer = broadcaster.wss;
+        const previousEvents = broadcaster.recentEvents;
+        const adminMessages = [];
+        const userMessages = [];
+        const admin = {
+            readyState: 1, bufferedAmount: 0, userId: "admin-a", role: "admin",
+            subscriptions: { channels: new Set(["system"]), symbols: new Set() },
+            send: (message) => adminMessages.push(JSON.parse(message))
+        };
+        const user = {
+            readyState: 1, bufferedAmount: 0, userId: "user-a", role: "user",
+            subscriptions: { channels: new Set(["system"]), symbols: new Set() },
+            send: (message) => userMessages.push(JSON.parse(message))
+        };
+        broadcaster.wss = { clients: new Set([admin, user]) };
+        broadcaster.recentEvents = [];
+
+        try {
+            broadcaster.transmit(WS_EVENT_TYPES.SYSTEM_LOG, { level: "info", message: "global provider diagnostic" }, { category: "system" });
+            broadcaster.transmit(WS_EVENT_TYPES.SYSTEM_ERROR, { level: "error", message: "global worker failure" }, { category: "system" });
+            expect(adminMessages).toHaveLength(2);
+            expect(userMessages).toHaveLength(0);
+
+            broadcaster._replayRecentEvents(user);
+            expect(userMessages).toHaveLength(0);
+
+            broadcaster.transmit(WS_EVENT_TYPES.SYSTEM_LOG, { level: "info", message: "user-specific diagnostic" }, { category: "system", userId: "user-a" });
+            expect(userMessages).toHaveLength(1);
+            expect(userMessages[0].payload.message).toBe("user-specific diagnostic");
+        } finally {
+            broadcaster.wss = previousServer;
+            broadcaster.recentEvents = previousEvents;
+        }
+    });
+
+    test("status updates contain only the receiving user's provider runtimes and symbols", () => {
+        const ownerMessages = [];
+        const foreignMessages = [];
+        const previousServer = broadcaster.wss;
+        const strategiesSpy = jest.spyOn(loader, "listStrategies").mockReturnValue([
+            { id: "user-a::Alpha", name: "Alpha" },
+            { id: "user-b::Beta", name: "Beta" },
+        ]);
+        const providersSpy = jest.spyOn(MarketFeed, "getProviderStatuses").mockImplementation(({ userId } = {}) => [{
+            provider: `${userId}-provider`,
+            connected: true,
+            state: "CONNECTED",
+            symbols: [`${userId}-symbol`],
+            runtimes: [{ runtimeId: `${userId}::runtime`, symbol: `${userId}-symbol` }],
+        }]);
+        const metricsSpy = jest.spyOn(MarketFeed, "getMetrics").mockReturnValue({ symbols: [{ symbol: "GLOBAL-SECRET" }] });
+        broadcaster.wss = { clients: new Set([
+            {
+                readyState: 1, bufferedAmount: 0, userId: "user-a",
+                subscriptions: { channels: new Set(["status"]), symbols: new Set() },
+                send: (message) => ownerMessages.push(JSON.parse(message)),
+            },
+            {
+                readyState: 1, bufferedAmount: 0, userId: "user-b",
+                subscriptions: { channels: new Set(["status"]), symbols: new Set() },
+                send: (message) => foreignMessages.push(JSON.parse(message)),
+            },
+        ]) };
+
+        try {
+            broadcaster._emitStatusUpdate();
+
+            const ownerStatus = ownerMessages[0].payload.systemStatus.connectivity.marketDataDetail;
+            const foreignStatus = foreignMessages[0].payload.systemStatus.connectivity.marketDataDetail;
+            expect(ownerStatus.runtimeStatuses.map((runtime) => runtime.runtimeId)).toEqual(["user-a::runtime"]);
+            expect(ownerStatus.symbols).toEqual(["user-a-symbol"]);
+            expect(foreignStatus.runtimeStatuses.map((runtime) => runtime.runtimeId)).toEqual(["user-b::runtime"]);
+            expect(foreignStatus.symbols).toEqual(["user-b-symbol"]);
+            expect(JSON.stringify(ownerMessages[0])).not.toContain("user-b");
+            expect(JSON.stringify(ownerMessages[0])).not.toContain("GLOBAL-SECRET");
+        } finally {
+            broadcaster.wss = previousServer;
+            strategiesSpy.mockRestore();
+            providersSpy.mockRestore();
+            metricsSpy.mockRestore();
+        }
+    });
+
+    test("feed metrics omit other tenants' runtime, provider, symbol and execution details", () => {
+        const ownerMessages = [];
+        const foreignMessages = [];
+        const previousServer = broadcaster.wss;
+        const feedSpy = jest.spyOn(engine, "getFeedMetrics").mockReturnValue({
+            status: "RUNNING",
+            startedAt: 1,
+            uptimeMs: 100,
+            symbols: [{ symbol: "GLOBAL-SECRET" }],
+            provider: { name: "GLOBAL-PROVIDER", subscribedSymbols: ["GLOBAL-SECRET"] },
+            delivery: {
+                matchedRuntimeTicks: 99,
+                processedRuntimeTicks: 88,
+                failedRuntimeTicks: 7,
+                activeSubscriptions: 2,
+                runtimes: [
+                    { runtimeId: "user-a::runtime", receivedTicks: 3, processedTicks: 2, failedTicks: 0 },
+                    { runtimeId: "user-b::runtime", receivedTicks: 6, processedTicks: 5, failedTicks: 1 },
+                ],
+            },
+            strategies: [
+                { id: "user-a::runtime", userId: "user-a", symbol: "EURUSD" },
+                { id: "user-b::runtime", userId: "user-b", symbol: "BTCUSD" },
+            ],
+            signalExecution: { failed: 17, inFlight: 4 },
+        });
+        const providersSpy = jest.spyOn(MarketFeed, "getProviderStatuses").mockImplementation(({ userId } = {}) => [{
+            provider: `${userId}-provider`,
+            connected: true,
+            state: "CONNECTED",
+            symbols: [`${userId}-symbol`],
+            runtimes: [{ runtimeId: `${userId}::runtime`, symbol: `${userId}-symbol` }],
+        }]);
+        const metricsSpy = jest.spyOn(MarketFeed, "getMetrics").mockReturnValue({ symbols: [{ symbol: "GLOBAL-SECRET" }] });
+        broadcaster.wss = { clients: new Set([
+            {
+                readyState: 1, bufferedAmount: 0, userId: "user-a",
+                subscriptions: { channels: new Set(["feed"]), symbols: new Set() },
+                send: (message) => ownerMessages.push(JSON.parse(message)),
+            },
+            {
+                readyState: 1, bufferedAmount: 0, userId: "user-b",
+                subscriptions: { channels: new Set(["feed"]), symbols: new Set() },
+                send: (message) => foreignMessages.push(JSON.parse(message)),
+            },
+        ]) };
+
+        try {
+            broadcaster._emitFeedMetrics();
+
+            const owner = ownerMessages[0].payload;
+            expect(owner.engine.strategies.map((runtime) => runtime.userId)).toEqual(["user-a"]);
+            expect(owner.engine.delivery.runtimes.map((runtime) => runtime.runtimeId)).toEqual(["user-a::runtime"]);
+            expect(owner.engine.delivery).toMatchObject({
+                matchedRuntimeTicks: 3,
+                processedRuntimeTicks: 2,
+                failedRuntimeTicks: 0,
+            });
+            expect(owner.broker.symbols).toEqual(["user-a-symbol"]);
+            expect(owner.engine).not.toHaveProperty("provider");
+            expect(owner.engine).not.toHaveProperty("symbols");
+            expect(owner.engine).not.toHaveProperty("signalExecution");
+            expect(JSON.stringify(owner)).not.toContain("user-b");
+            expect(JSON.stringify(owner)).not.toContain("GLOBAL-SECRET");
+            expect(JSON.stringify(owner)).not.toContain("GLOBAL-PROVIDER");
+            expect(foreignMessages).toHaveLength(1);
+        } finally {
+            broadcaster.wss = previousServer;
+            feedSpy.mockRestore();
+            providersSpy.mockRestore();
+            metricsSpy.mockRestore();
         }
     });
 
@@ -98,7 +260,7 @@ describe("WebSocket event propagation contract", () => {
             subscriptions: { channels: new Set(["market"]), symbols: new Set(["EURUSD"]) },
             send: (message) => foreign.push(JSON.parse(message)),
         };
-        const feed = new MarketFeed();
+        const feed = new MarketFeedClass();
         class BrowserDeliveryStrategy extends Strategy {
             static timeframe = "1m";
             onBar() { return null; }

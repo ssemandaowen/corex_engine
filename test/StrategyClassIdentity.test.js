@@ -8,6 +8,13 @@
  * and backtest-supplied instances all resolve to the exact same constructor.
  */
 
+jest.mock("@core/services/accountingExecutionService", () => ({
+    handleFill: jest.fn(async () => ({ accepted: true, status: "POSTED" })),
+    ensureBacktestRun: jest.fn(async () => ({ bookId: "synthetic-backtest-book" })),
+    updateBacktestPriceObservation: jest.fn(async () => ({ equity: "10000" })),
+    getBacktestSnapshot: jest.fn(async () => ({ equity: "10000" }))
+}));
+
 const { Strategy } = require("corex-strategy-engine");
 const { StrategyCompiler } = require("@core/services/strategyCompiler");
 const { runEngineBacktest } = require("@core/services/backtestRunner");
@@ -168,5 +175,6 @@ describe("Strategy class identity regression (P2)", () => {
         expect(report.meta).toBeTruthy();
         expect(report.meta.symbol).toBe("EURUSD");
         expect(Array.isArray(report.trades)).toBe(true);
+        expect(report.accounting).toMatchObject({ equity: "10000" });
     });
 });

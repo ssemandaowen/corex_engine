@@ -16,6 +16,7 @@ const engine = require("@core/core/engine");
 const { runHealthCheck } = require("@core/services/healthCheck");
 const logger = require("@utils/logger");
 const { MODES, TIME } = require("@config/constants");
+const { getExecutionModeCapabilities, assertExecutionModeAvailable } = require("@core/services/executionModeCapabilities");
 const secretsVault = require("@core/services/secretsVault");
 const { requireAdmin } = require("@core/middleware/roleGuard");
 const RuntimeRegistry = require("@core/core/runtime/RuntimeRegistry");
@@ -204,26 +205,33 @@ const getBrokerByMode = (mode = "paper", userId = undefined) =>
 const normalizeMode = (mode = "paper") => (String(mode || "paper").toLowerCase() === "live" ? "live" : "paper");
 
 router.get("/account/modes", async (req, res) => {
+    const capabilities = getExecutionModeCapabilities();
     try {
         const userId = getUserId(req);
         if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
         const persisted = await pgStore.getSystemSettingsForUser(userId);
-        const uiMode = normalizeMode(persisted?.payload?.ui?.activeAccountMode || "");
-        const fallback = normalizeMode(process.env.COREX_ACTIVE_BROKER || "paper");
-        res.json({
+        const requestedMode = normalizeMode(persisted?.payload?.ui?.activeAccountMode || "paper");
+        return res.json({
             success: true,
             payload: {
-                active: uiMode || fallback,
-                available: ["paper", "live"]
+                active: requestedMode === "live" ? "paper" : requestedMode,
+                available: capabilities.availableModes.map((mode) => mode.toLowerCase()),
+                disabled: capabilities.disabledModes.map((entry) => ({
+                    mode: entry.mode.toLowerCase(),
+                    reasonCode: entry.reasonCode
+                }))
             }
         });
     } catch {
-        const fallback = normalizeMode(process.env.COREX_ACTIVE_BROKER || "paper");
-        res.json({
+        return res.json({
             success: true,
             payload: {
-                active: fallback,
-                available: ["paper", "live"]
+                active: "paper",
+                available: capabilities.availableModes.map((mode) => mode.toLowerCase()),
+                disabled: capabilities.disabledModes.map((entry) => ({
+                    mode: entry.mode.toLowerCase(),
+                    reasonCode: entry.reasonCode
+                }))
             }
         });
     }
@@ -233,7 +241,17 @@ router.patch("/account/mode", async (req, res) => {
     try {
         const userId = getUserId(req);
         if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-        const mode = normalizeMode(req.body?.mode || "paper");
+        let mode;
+        try {
+            mode = assertExecutionModeAvailable(req.body?.mode || "paper").toLowerCase();
+        } catch (error) {
+            const status = error.code === "LIVE_EXECUTION_DISABLED" ? 409 : 400;
+            return res.status(status).json({
+                success: false,
+                error: error.code,
+                payload: getExecutionModeCapabilities()
+            });
+        }
         const existing = await pgStore.getSystemSettingsForUser(userId);
         const payload = existing?.payload && typeof existing.payload === "object" ? existing.payload : {};
         const next = {
@@ -246,9 +264,20 @@ router.patch("/account/mode", async (req, res) => {
         await pgStore.upsertSystemSettingsForUser(userId, next);
         await configService.refresh();
         bus.emit(EVENTS.SYSTEM.CONFIG_REFRESH, { source: "api.account.mode", updated: { activeAccountMode: mode } });
-        res.json({ success: true, payload: { active: mode, available: ["paper", "live"] } });
+        const capabilities = getExecutionModeCapabilities();
+        res.json({
+            success: true,
+            payload: {
+                active: mode,
+                available: capabilities.availableModes.map((value) => value.toLowerCase()),
+                disabled: capabilities.disabledModes.map((entry) => ({
+                    mode: entry.mode.toLowerCase(),
+                    reasonCode: entry.reasonCode
+                }))
+            }
+        });
     } catch (err) {
-        res.status(500).json({ success: false, error: "ACCOUNT_MODE_UPDATE_FAILED", message: err.message });
+        res.status(500).json({ success: false, error: "ACCOUNT_MODE_UPDATE_FAILED" });
     }
 });
 
@@ -308,7 +337,17 @@ router.patch("/account/:mode/settings", async (req, res) => {
     try {
         const userId = getUserId(req);
         if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-        const mode = normalizeMode(req.params.mode);
+        let mode;
+        try {
+            mode = assertExecutionModeAvailable(req.params.mode).toLowerCase();
+        } catch (error) {
+            const status = error.code === "LIVE_EXECUTION_DISABLED" ? 409 : 400;
+            return res.status(status).json({
+                success: false,
+                error: error.code,
+                payload: getExecutionModeCapabilities()
+            });
+        }
         const broker = getBrokerByMode(mode, userId);
         if (!broker) return res.status(501).json({ success: false, error: "BROKER_NOT_AVAILABLE" });
         const { cash, initialCash, config, seed } = req.body || {};
@@ -390,7 +429,17 @@ router.post("/account/:mode/reset", async (req, res) => {
     try {
         const userId = getUserId(req);
         if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-        const mode = normalizeMode(req.params.mode);
+        let mode;
+        try {
+            mode = assertExecutionModeAvailable(req.params.mode).toLowerCase();
+        } catch (error) {
+            const status = error.code === "LIVE_EXECUTION_DISABLED" ? 409 : 400;
+            return res.status(status).json({
+                success: false,
+                error: error.code,
+                payload: getExecutionModeCapabilities()
+            });
+        }
         const broker = getBrokerByMode(mode, userId);
         if (!broker) return res.status(501).json({ success: false, error: "BROKER_NOT_AVAILABLE" });
         const { initialCash } = req.body || {};
@@ -415,16 +464,15 @@ router.post("/account/:mode/reset", async (req, res) => {
 });
 
 // NOTE: Removed paramless /account/reset route — callers must use /account/:mode/reset
-// 3. GLOBAL SETTINGS (For Settings Tab)
-router.post("/settings/update", (req, res) => {
-    const { theme, logLevel, dataPath } = req.body;
-
-    if (logLevel) logger.setLevel(logLevel);
-    
-    // Logic to save these to a config.json file
-    // bus.emit('SYSTEM:CONFIG_UPDATED', req.body);
-
-    res.json({ success: true, message: "Global settings updated." });
+// Legacy global settings mutation was process-local, non-persistent and
+// incorrectly available to every authenticated user. Use PATCH /settings:
+// user UI preferences are user-scoped; global engine settings are admin-only.
+router.post("/settings/update", requireAdmin, (_req, res) => {
+    return res.status(410).json({
+        success: false,
+        error: "SETTINGS_UPDATE_DEPRECATED",
+        message: "Use PATCH /settings; global engine settings require admin privileges."
+    });
 });
 
 router.get("/account/:mode/settings", async (req, res) => {
@@ -474,60 +522,85 @@ router.patch("/settings", async (req, res) => {
     try {
         const userId = getUserId(req);
         if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
-        const { settings, persist } = req.body || {};
-        const uiSettings = settings?.ui;
-        const engineSettings = { ...(settings || {}) };
-        delete engineSettings.ui;
-
-        const updated = engine.updateSettings(engineSettings || {});
-        if (persist !== false) {
-            const existing = await pgStore.getSystemSettingsForUser(userId);
-            const payload = existing?.payload && typeof existing.payload === "object" ? existing.payload : {};
-            const nextPayload = {
-                ...payload,
-                engine: {
-                    ...(payload.engine || {}),
-                    ...updated
-                }
-            };
-            if (uiSettings && typeof uiSettings === "object") {
-                nextPayload.ui = { ...(payload.ui || {}), ...uiSettings };
-            }
-
-            // If the UI sends back masked secrets, preserve the existing stored values.
-            for (const secretPath of secretsVault.DEFAULT_SECRET_PATHS || []) {
-                const incoming = getAtPath(nextPayload, secretPath);
-                if (incoming === SECRET_REDACTED || incoming === "") {
-                    const previous = getAtPath(payload, secretPath);
-                    if (typeof previous === "string" && previous) {
-                        setAtPath(nextPayload, secretPath, previous);
-                    } else {
-                        // If there's no previous value, drop the placeholder.
-                        setAtPath(nextPayload, secretPath, "");
-                    }
-                }
-            }
-
-            // Encrypt integration secrets at rest (DB) if COREX_SECRETS_KEY is configured.
-            secretsVault.encryptObjectSecrets(nextPayload);
-
-            await pgStore.upsertSystemSettingsForUser(userId, nextPayload);
+        const settings = req.body?.settings;
+        if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+            return res.status(400).json({ success: false, error: "SETTINGS_OBJECT_REQUIRED" });
         }
-        await configService.refresh();
-        await integrationRuntime.refresh();
-        bus.emit(EVENTS.SYSTEM.CONFIG_REFRESH, { source: "api", updated });
+        const persist = req.body?.persist !== false;
+        const uiSettings = settings.ui && typeof settings.ui === "object" ? settings.ui : null;
+        const engineSettings = settings.engine && typeof settings.engine === "object"
+            ? { ...settings.engine }
+            : { ...settings };
+        delete engineSettings.ui;
+        delete engineSettings.engine;
+        const hasEngineSettings = Object.keys(engineSettings).length > 0;
+        const isAdmin = String(req.user?.role || "").toLowerCase() === "admin";
+
+        // Engine settings mutate process-wide runtime behavior. A normal user
+        // may only update their own UI preferences, never global engine state.
+        if (hasEngineSettings && !isAdmin) {
+            return res.status(403).json({ success: false, error: "ADMIN_REQUIRED", message: "Engine settings are administrator-controlled" });
+        }
+
+        const updated = hasEngineSettings ? engine.updateSettings(engineSettings) : engine.getSettings();
+        if (persist && uiSettings) {
+            const existingUser = await pgStore.getSystemSettingsForUser(userId);
+            const userPayload = existingUser?.payload && typeof existingUser.payload === "object" ? existingUser.payload : {};
+            const nextUserPayload = {
+                ...userPayload,
+                ui: { ...(userPayload.ui || {}), ...uiSettings }
+            };
+            for (const secretPath of secretsVault.DEFAULT_SECRET_PATHS || []) {
+                const incoming = getAtPath(nextUserPayload, secretPath);
+                if (incoming === SECRET_REDACTED || incoming === "") {
+                    const previous = getAtPath(userPayload, secretPath);
+                    setAtPath(nextUserPayload, secretPath, typeof previous === "string" && previous ? previous : "");
+                }
+            }
+            secretsVault.encryptObjectSecrets(nextUserPayload);
+            await pgStore.upsertSystemSettingsForUser(userId, nextUserPayload);
+        }
+
+        if (persist && hasEngineSettings) {
+            const existingGlobal = await pgStore.getSystemSettings();
+            const globalPayload = existingGlobal?.payload && typeof existingGlobal.payload === "object" ? existingGlobal.payload : {};
+            const nextGlobalPayload = {
+                ...globalPayload,
+                engine: { ...(globalPayload.engine || {}), ...updated }
+            };
+            for (const secretPath of secretsVault.DEFAULT_SECRET_PATHS || []) {
+                const incoming = getAtPath(nextGlobalPayload, secretPath);
+                if (incoming === SECRET_REDACTED || incoming === "") {
+                    const previous = getAtPath(globalPayload, secretPath);
+                    setAtPath(nextGlobalPayload, secretPath, typeof previous === "string" && previous ? previous : "");
+                }
+            }
+            secretsVault.encryptObjectSecrets(nextGlobalPayload);
+            await pgStore.upsertSystemSettings(nextGlobalPayload);
+        }
+
+        if (hasEngineSettings && persist) {
+            await configService.refresh();
+            await integrationRuntime.refresh();
+            bus.emit(EVENTS.SYSTEM.CONFIG_REFRESH, { source: "api", updated, userId });
+        } else if (hasEngineSettings) {
+            bus.emit(EVENTS.SYSTEM.CONFIG_REFRESH, { source: "api.runtime-only", updated, userId, persisted: false });
+        }
         res.json({ success: true, payload: updated });
     } catch (err) {
         res.status(500).json({ success: false, error: "SETTINGS_UPDATE_FAILED", message: err.message });
     }
 });
 
-const getDefaultRunSettings = () => ({
-    modes: [MODES.PAPER, MODES.LIVE],
-    defaultMode: MODES.PAPER,
-    timeframes: TIME.DEFAULT_TIMEFRAMES,
-    defaultTimeframe: TIME.DEFAULT_TIMEFRAMES[0],
-});
+const getDefaultRunSettings = () => {
+    const capabilities = getExecutionModeCapabilities();
+    return {
+        modes: [...capabilities.availableModes],
+        defaultMode: capabilities.defaultMode,
+        timeframes: TIME.DEFAULT_TIMEFRAMES,
+        defaultTimeframe: TIME.DEFAULT_TIMEFRAMES[0]
+    };
+};
 
 router.get("/run/settings", async (req, res) => {
     try {
@@ -537,19 +610,24 @@ router.get("/run/settings", async (req, res) => {
         const payload = persisted?.payload || {};
         const run = payload.run && typeof payload.run === "object" ? payload.run : {};
         const defaults = getDefaultRunSettings();
-        const merged = {
-            modes: Array.isArray(run.modes) && run.modes.length > 0 ? run.modes.map((m) => String(m).toUpperCase()) : defaults.modes,
-            defaultMode: String(run.defaultMode || defaults.defaultMode).toUpperCase(),
-            timeframes: Array.isArray(run.timeframes) && run.timeframes.length > 0 ? run.timeframes : defaults.timeframes,
-            defaultTimeframe: String(run.defaultTimeframe || defaults.defaultTimeframe)
-        };
+        const capabilities = getExecutionModeCapabilities();
+        const timeframes = Array.isArray(run.timeframes) && run.timeframes.length > 0
+            ? run.timeframes
+            : defaults.timeframes;
+        const defaultTimeframe = String(run.defaultTimeframe || defaults.defaultTimeframe);
 
-        if (!merged.modes.includes(merged.defaultMode)) merged.defaultMode = merged.modes[0];
-        if (!merged.timeframes.includes(merged.defaultTimeframe)) merged.defaultTimeframe = merged.timeframes[0];
-
-        res.json({ success: true, payload: merged });
-    } catch (err) {
-        res.status(500).json({ success: false, error: "RUN_SETTINGS_READ_FAILED", message: err.message });
+        return res.json({
+            success: true,
+            payload: {
+                modes: defaults.modes,
+                defaultMode: defaults.defaultMode,
+                disabledModes: capabilities.disabledModes,
+                timeframes,
+                defaultTimeframe: timeframes.includes(defaultTimeframe) ? defaultTimeframe : timeframes[0]
+            }
+        });
+    } catch {
+        res.status(500).json({ success: false, error: "RUN_SETTINGS_READ_FAILED" });
     }
 });
 
@@ -559,18 +637,72 @@ router.patch("/run/settings", async (req, res) => {
         if (!userId) return res.status(401).json({ success: false, error: "UNAUTHORIZED" });
         const run = req.body?.settings && typeof req.body.settings === "object" ? req.body.settings : {};
         const persist = req.body?.persist !== false;
+        const capabilities = getExecutionModeCapabilities();
+
+        if (run.modes !== undefined) {
+            if (!Array.isArray(run.modes)) {
+                return res.status(400).json({ success: false, error: "EXECUTION_MODES_INVALID" });
+            }
+            try {
+                run.modes.forEach((mode) => assertExecutionModeAvailable(mode));
+            } catch (error) {
+                const status = error.code === "LIVE_EXECUTION_DISABLED" ? 409 : 400;
+                return res.status(status).json({
+                    success: false,
+                    error: error.code,
+                    payload: capabilities
+                });
+            }
+        }
+        if (run.defaultMode !== undefined) {
+            try {
+                assertExecutionModeAvailable(run.defaultMode);
+            } catch (error) {
+                const status = error.code === "LIVE_EXECUTION_DISABLED" ? 409 : 400;
+                return res.status(status).json({
+                    success: false,
+                    error: error.code,
+                    payload: capabilities
+                });
+            }
+        }
+        if (run.allowedModes !== undefined) {
+            if (!Array.isArray(run.allowedModes)) {
+                return res.status(400).json({ success: false, error: "EXECUTION_MODES_INVALID" });
+            }
+            try {
+                run.allowedModes.forEach((mode) => assertExecutionModeAvailable(mode));
+            } catch (error) {
+                const status = error.code === "LIVE_EXECUTION_DISABLED" ? 409 : 400;
+                return res.status(status).json({
+                    success: false,
+                    error: error.code,
+                    payload: capabilities
+                });
+            }
+        }
+
         const existing = await pgStore.getSystemSettingsForUser(userId);
         const payload = existing?.payload && typeof existing.payload === "object" ? existing.payload : {};
         const defaults = getDefaultRunSettings();
-        const nextRun = { ...(payload.run || defaults), ...run };
+        const nextRun = {
+            ...(payload.run || defaults),
+            ...run,
+            modes: defaults.modes,
+            defaultMode: defaults.defaultMode
+        };
+        delete nextRun.allowedModes;
         const nextPayload = { ...payload, run: nextRun };
         if (persist) await pgStore.upsertSystemSettingsForUser(userId, nextPayload);
         await configService.refresh();
         await integrationRuntime.refresh();
         bus.emit(EVENTS.SYSTEM.CONFIG_REFRESH, { source: "api.run.settings", updated: nextRun });
-        res.json({ success: true, payload: nextRun });
-    } catch (err) {
-        res.status(500).json({ success: false, error: "RUN_SETTINGS_UPDATE_FAILED", message: err.message });
+        res.json({
+            success: true,
+            payload: { ...nextRun, disabledModes: capabilities.disabledModes }
+        });
+    } catch {
+        res.status(500).json({ success: false, error: "RUN_SETTINGS_UPDATE_FAILED" });
     }
 });
 

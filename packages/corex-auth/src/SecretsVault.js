@@ -56,13 +56,20 @@ function _normalizeKey(raw) {
     try {
         const lowered = v.toLowerCase();
         if (lowered.startsWith("hex:")) {
-            bytes = Buffer.from(v.slice(4), "hex");
+            const encoded = v.slice(4);
+            if (!/^[0-9a-f]{64}$/i.test(encoded)) return null;
+            bytes = Buffer.from(encoded, "hex");
         } else if (lowered.startsWith("base64:")) {
-            bytes = Buffer.from(v.slice(7), "base64");
+            const encoded = v.slice(7);
+            if (!/^[a-z0-9+/]{43}=$/i.test(encoded)) return null;
+            bytes = Buffer.from(encoded, "base64");
+            if (bytes.toString("base64") !== encoded) return null;
         } else if (/^[0-9a-f]{64}$/i.test(v)) {
             bytes = Buffer.from(v, "hex");
         } else {
+            if (!/^[a-z0-9+/]{43}=$/i.test(v)) return null;
             bytes = Buffer.from(v, "base64");
+            if (bytes.toString("base64") !== v) return null;
         }
     } catch {
         return null;
@@ -116,17 +123,35 @@ function reloadKeys() {
  * @param {boolean} [opts.requireKey=true]  — throw if no key is set
  * @param {boolean} [opts.warn=true]        — warn if only a legacy key alias is set
  */
-function validateKeyConfig({ requireKey = true, warn = true } = {}) {
-    const keys = _getKeys();
+function validateKeyConfig({
+    requireKey = true,
+    warn = true,
+    currentKey,
+    previousKey
+} = {}) {
+    const currentRaw = currentKey !== undefined
+        ? currentKey
+        : (process.env.COREX_SECRETS_KEY || process.env.COREX_MASTER_KEY || "");
+    const previousRaw = previousKey !== undefined
+        ? previousKey
+        : (process.env.COREX_SECRETS_KEY_OLD || "");
+    const current = _normalizeKey(currentRaw);
+    const previous = _normalizeKey(previousRaw);
 
-    if (requireKey && !keys.current) {
+    if (String(currentRaw || "").trim() && !current) {
+        throw new Error("[secretsManager] COREX_SECRETS_KEY is malformed; expected 32 bytes as hex or canonical base64.");
+    }
+    if (String(previousRaw || "").trim() && !previous) {
+        throw new Error("[secretsManager] COREX_SECRETS_KEY_OLD is malformed; expected 32 bytes as hex or canonical base64.");
+    }
+    if (requireKey && !current) {
         throw new Error(
-            "[secretsManager] No encryption key configured. " +
-            "Set COREX_SECRETS_KEY to a 32-byte hex or base64 value."
+            "[secretsManager] No valid encryption key configured. " +
+            "Set COREX_SECRETS_KEY to a 32-byte hex or canonical base64 value."
         );
     }
 
-    if (warn && !keys.current && process.env.COREX_MASTER_KEY) {
+    if (warn && !String(process.env.COREX_SECRETS_KEY || "").trim() && process.env.COREX_MASTER_KEY) {
         // COREX_MASTER_KEY is a legacy alias — nudge towards the canonical name.
         console.warn(
             "[secretsManager] COREX_MASTER_KEY is deprecated. " +
@@ -134,6 +159,10 @@ function validateKeyConfig({ requireKey = true, warn = true } = {}) {
         );
     }
 
+    // Synchronize the runtime cache with the exact keys that were validated.
+    // This prevents a module loaded before startup validation from retaining a
+    // stale missing/invalid key after dotenv or deployment config is applied.
+    _keyCache = { current, previous, loaded: true };
     return true;
 }
 
@@ -146,13 +175,12 @@ function isEncryptedString(value) {
 /**
  * Encrypt a plaintext string.
  *
- * - Returns the plaintext unchanged if no key is configured (with a warning)
- *   so the system degrades gracefully when encryption is not set up.
+ * - Fails closed if no valid key is configured; plaintext is never returned as a fallback.
  * - Returns the input unchanged if it is already encrypted.
  * - Never encrypts an empty string — logs a warning instead.
  *
  * @param   {string} plaintext
- * @returns {string} `enc:v1:<iv>:<ciphertext>:<tag>` or original plaintext
+ * @returns {string} `enc:v1:<iv>:<ciphertext>:<tag>`
  */
 function encryptString(plaintext) {
     const { current: key } = _getKeys();
@@ -165,14 +193,19 @@ function encryptString(plaintext) {
         return clear;
     }
 
-    if (isEncryptedString(clear)) return clear;
+    if (isEncryptedString(clear)) {
+        try {
+            // Do not trust the prefix alone: a caller can supply a fake
+            // enc:v1 value that would otherwise bypass encryption.
+            decryptString(clear);
+            return clear;
+        } catch {
+            throw new Error("SECRETS_ENCRYPTED_VALUE_INVALID");
+        }
+    }
 
     if (!key) {
-        console.warn(
-            "[secretsManager] No key configured — storing plaintext. " +
-            "Set COREX_SECRETS_KEY to enable encryption."
-        );
-        return clear;
+        throw new Error("SECRETS_ENCRYPTION_KEY_UNAVAILABLE");
     }
 
     const iv      = crypto.randomBytes(IV_BYTES);

@@ -1,9 +1,10 @@
 "use strict";
 
 const { ERROR_CODES, fail } = require("./errors");
-const { Decimal, assertDecimalString } = require("./decimal");
+const { Decimal, assertDecimalString, assertPositiveDecimal } = require("./decimal");
 const { resolveCurrency } = require("./currency");
 const { assertIdentity } = require("./identity");
+const { assertPostedJournal } = require("./lifecycle");
 const {
     assertPlainObject,
     assertNonEmptyString,
@@ -66,12 +67,10 @@ function createLot(input) {
     }
     const currency = resolveCurrency(input.currency, "lot.currency").code;
     const acquiredAt = normalizeTimestamp(input.acquiredAt, "lot.acquiredAt");
+    // A negative net fee amount represents a rebate allocated to this lot.
     const feeAmount = input.feeAmount === undefined || input.feeAmount === null
         ? null
-        : quantityString(input.feeAmount, "lot.feeAmount");
-    if (feeAmount !== null && new Decimal(feeAmount).isNegative()) {
-        fail(ERROR_CODES.LOT_INVALID, "lot.feeAmount must not be negative.", { lotId });
-    }
+        : quantityString(input.feeAmount, "lot.feeAmount", { allowNegative: true });
 
     const status = new Decimal(remainingQuantity).isZero() ? "CLOSED" : "OPEN";
 
@@ -136,6 +135,183 @@ function sumRemainingQuantity(lots) {
         .toFixed();
 }
 
+/**
+ * Reduce a lot's remaining quantity by `consumeQuantity`, immutably.
+ *
+ * Returns a new lot contract. When the remaining quantity reaches zero the
+ * lot's status becomes `CLOSED`. The original lot is never mutated.
+ *
+ * Cost basis (`unitCost`) and `feeAmount` are preserved on partial closes:
+ * only `remainingQuantity` changes.
+ */
+function reduceLot(lot, consumeQuantity) {
+    const existing = assertLot(lot);
+    const quantity = assertPositiveDecimal(consumeQuantity, { field: "consumeQuantity", scale: 18 });
+    if (new Decimal(quantity).greaterThan(new Decimal(existing.remainingQuantity))) {
+        fail(ERROR_CODES.LOT_INVALID, "consumeQuantity exceeds the lot's remaining quantity.", {
+            lotId: existing.lotId,
+            remainingQuantity: existing.remainingQuantity,
+            consumeQuantity: quantity,
+        });
+    }
+
+    const remaining = new Decimal(existing.remainingQuantity).minus(new Decimal(quantity)).toFixed();
+    const status = new Decimal(remaining).isZero() ? "CLOSED" : existing.status;
+
+    return deepFreeze({
+        ...existing,
+        remainingQuantity: remaining,
+        status,
+    });
+}
+
+/**
+ * Select open lots to consume for a reducing fill, in the deterministic order
+ * fixed by `selectOpenLots` (FIFO / LIFO / SPECIFIC).
+ *
+ * Walks the ordered open lots, consuming from each until the requested
+ * quantity is fully covered. Throws `LOT_INVALID` when the open lots cannot
+ * cover the quantity (no short-position support in A5).
+ *
+ * Returns a frozen result:
+ *   { consumed: [{ lot, consumeQuantity, remainingAfter, lotCostBasis }], totalConsumed }
+ */
+function matchLots({ lots, method, lotId, quantity } = {}) {
+    if (!Array.isArray(lots)) {
+        fail(ERROR_CODES.LOT_INVALID, "lots must be an array.");
+    }
+    const consumeQuantity = quantityString(quantity, "quantity");
+    if (new Decimal(consumeQuantity).isZero()) {
+        fail(ERROR_CODES.AMOUNT_NOT_POSITIVE, "quantity must be greater than zero.");
+    }
+
+    const normalizedMethod = normalizeLotMethod(method);
+    const ordered = selectOpenLots({ lots, method: normalizedMethod, lotId });
+
+    let remaining = new Decimal(consumeQuantity);
+    const consumed = [];
+    for (const lot of ordered) {
+        if (remaining.isZero()) break;
+        const available = new Decimal(lot.remainingQuantity);
+        const take = remaining.lessThan(available) ? remaining : available;
+        const takeStr = take.toFixed();
+        consumed.push({
+            lot,
+            consumeQuantity: takeStr,
+            remainingAfter: available.minus(take).toFixed(),
+            lotCostBasis: lot.unitCost,
+        });
+        remaining = remaining.minus(take);
+    }
+
+    if (!remaining.isZero()) {
+        fail(ERROR_CODES.LOT_INVALID, "Insufficient open lots to cover the requested quantity.", {
+            requested: consumeQuantity,
+            available: sumRemainingQuantity(lots),
+        });
+    }
+
+    return deepFreeze({
+        consumed,
+        totalConsumed: consumeQuantity,
+    });
+}
+
+/**
+ * Derive lot state from posted journals.
+ *
+ * Lot state is a projection over immutable journal lines: every inventory
+ * line that carries a `lotId` contributes to that lot's position. DEBIT lines
+ * increase the lot (opening / scaling in); CREDIT lines decrease it (reduction
+ * / closure). A lot's cost basis is the weighted average of its acquisition
+ * (DEBIT) prices. Partial closes preserve the lot's unit cost.
+ *
+ * This is rebuildable after restart: replaying the same journals produces the
+ * same lots. It is not a separate mutable ledger.
+ *
+ * Returns a frozen array of lot contracts (open and closed).
+ */
+function deriveLotsFromJournals({ journals, inventoryAccountId } = {}) {
+    if (!Array.isArray(journals)) {
+        fail(ERROR_CODES.VALIDATION_FAILED, "journals must be an array.");
+    }
+    const accountId = assertIdentity(inventoryAccountId, "ledgerAccountId");
+
+    const lotData = new Map();
+    for (const journal of journals) {
+        assertPostedJournal(journal);
+        for (const line of journal.lines) {
+            if (line.ledgerAccountId !== accountId) continue;
+            const lotId = line.lotId;
+            if (!lotId) continue;
+
+            const qty = line.quantity === null || line.quantity === undefined
+                ? new Decimal(0)
+                : new Decimal(line.quantity);
+
+            let entry = lotData.get(lotId);
+            if (!entry) {
+                entry = {
+                    lotId,
+                    ledgerAccountId: line.ledgerAccountId,
+                    instrumentId: line.instrumentId || "crypto:BTCUSD",
+                    currency: line.currency || "USD",
+                    debitedQty: new Decimal(0),
+                    creditedQty: new Decimal(0),
+                    totalCost: new Decimal(0),
+                    feeAmount: new Decimal(0),
+                    acquiredAt: journal.eventTime,
+                };
+                lotData.set(lotId, entry);
+            }
+
+            if (line.direction === "DEBIT") {
+                entry.debitedQty = entry.debitedQty.plus(qty);
+                if (line.unitPrice !== null && line.unitPrice !== undefined) {
+                    const price = assertPositiveDecimal(line.unitPrice, { field: "journalLine.unitPrice", scale: 18 });
+                    if (qty.greaterThan(0)) {
+                        entry.totalCost = entry.totalCost.plus(qty.times(new Decimal(price)));
+                    }
+                }
+                if (journal.eventTime < entry.acquiredAt) {
+                    entry.acquiredAt = journal.eventTime;
+                }
+            } else {
+                entry.creditedQty = entry.creditedQty.plus(qty);
+            }
+        }
+    }
+
+    const lots = [];
+    for (const entry of lotData.values()) {
+        if (entry.debitedQty.isZero()) continue;
+        const remaining = entry.debitedQty.minus(entry.creditedQty);
+        if (remaining.isNegative()) {
+            fail(ERROR_CODES.LOT_INVALID, `Lot ${entry.lotId} is overdrawn from journals.`, {
+                lotId: entry.lotId,
+                debited: entry.debitedQty.toFixed(),
+                credited: entry.creditedQty.toFixed(),
+            });
+        }
+        const unitCost = entry.debitedQty.isZero()
+            ? new Decimal(0)
+            : entry.totalCost.dividedBy(entry.debitedQty);
+
+        lots.push(createLot({
+            lotId: entry.lotId,
+            ledgerAccountId: entry.ledgerAccountId,
+            instrumentId: entry.instrumentId,
+            quantity: entry.debitedQty.toFixed(),
+            remainingQuantity: remaining.toFixed(),
+            unitCost: unitCost.toFixed(),
+            currency: entry.currency,
+            acquiredAt: entry.acquiredAt,
+        }));
+    }
+
+    return deepFreeze(lots);
+}
+
 module.exports = {
     LOT_METHODS,
     normalizeLotMethod,
@@ -143,4 +319,7 @@ module.exports = {
     assertLot,
     selectOpenLots,
     sumRemainingQuantity,
+    reduceLot,
+    matchLots,
+    deriveLotsFromJournals,
 };

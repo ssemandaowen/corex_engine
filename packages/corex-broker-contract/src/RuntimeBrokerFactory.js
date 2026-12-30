@@ -16,6 +16,18 @@ class RuntimeBrokerFactory {
     constructor() {
         this._sessions = new Map();
         this._executionFillHandler = null;
+        this._accountingStateProvider = null;
+    }
+
+    setAccountingStateProvider(provider) {
+        if (provider !== null && (!provider
+            || typeof provider.ensurePaperAccount !== "function"
+            || typeof provider.getAccountSnapshot !== "function"
+            || typeof provider.evaluateOrderMargin !== "function"
+            || typeof provider.updatePriceObservation !== "function")) {
+            throw new TypeError("Accounting state provider must expose ensurePaperAccount(), getAccountSnapshot(), evaluateOrderMargin() and updatePriceObservation().");
+        }
+        this._accountingStateProvider = provider;
     }
 
     setExecutionFillHandler(handler) {
@@ -71,6 +83,7 @@ class RuntimeBrokerFactory {
             broker = new CoreXPaperDriver({
                 runtimeId: opts.runtimeId,
                 symbol: assetSymbol,
+                accountingStateProvider: opts.accountingStateProvider || this._accountingStateProvider,
                 onExecutionFill: opts.onExecutionFill || this._executionFillHandler,
                 userId: opts.userId || "system_fallback",
                 accountId: opts.accountId || opts.brokerConfig?.accountId || null,

@@ -7,14 +7,19 @@ Purpose: concise navigation summary. `plans/ROADMAP.md` and the linked task file
 
 - Repository: `ssemandaowen/corex_engine`
 - Main checkout: `C:\\Users\\SBUM\\Desktop\\corex`
-- Current branch: `engine/s0-safety-net`
-- Base / last verified commit: `de33ad847fb9f6e3e694d57c983f48db795925e3`.
-- The checkout is heavily modified and contains unrelated user/agent work. Preserve all pre-existing changes; do not reset, clean, stash-overwrite or stage broadly.
+- Current branch: `r2/runtime-correctness-and-security`
+- Base / last verified commit: `7b08f1545e8d5a0479d4b0d01c58b25545547149`.
+- The checkout contains uncommitted Socket_X integration changes shipped from `C:\\Users\\SBUM\\Desktop\\corex_socketx` (`socket-x/full-implementation`), reconciled against `7b08f15`. Preserve all pre-existing changes; do not reset, clean, stash-overwrite or stage broadly.
 - Active roadmap: `plans/ROADMAP.md`.
 - `plans/STATUS.md` is superseded; `plans/COREX_DEVELOPMENT_PLAN.md` and `plans/to_do.md` are historical. Do not use them as the active task queue.
-- Current task: B12 runtime-owned live candles and browser chart delivery; see `plans/tasks/B12-live-runtime-candles.md` and `plans/KNOWN_ISSUES.md` §55.
-- Local code and focused tests are complete, but the engine process already listening on port 3000 has not been restarted because that may interrupt active runtimes. Frontend dev server is running on port 5173; browser inspection reached only the sign-in screen. Live authenticated chart verification is pending.
+- Active side tasks:
+  - `B12`: runtime-owned live candles and browser chart delivery (`plans/tasks/B12-live-runtime-candles.md`, `plans/KNOWN_ISSUES.md` §55).
+  - `B13` (tracked as `B12` in `corex_socketx`): Socket_X foundations, authenticated read-only discovery, and execution convergence (`plans/tasks/SOCKET-X-FULL-IMPLEMENTATION.md`, `plans/KNOWN_ISSUES.md` §3). Shipped into `corex` and reconciled with `7b08f15`. As of 2026-12-12 the durable inbox → `socketx.command` job → worker IPC → `SocketXCommandExecutor` → `ExecutionAuthority` chain is composed, LIVE is denied in code, restart-safe dedupe and stale-command reconciliation are verified against real PostgreSQL, and `/socketx` is mounted for PAPER (owner-approved) through the engine-owned transport. Gateway **7 suites / 106 tests PASS**; focused root+engine **9 suites / 40 tests PASS**; real-DB durability **3 tests PASS** (skipped without `COREX_JOB_TEST_DATABASE_URL`); accounting **3 suites / 39 tests PASS** (2 real-DB suites skipped). Remaining: real-credential PAPER observation and broker conformance.
+  - Accounting `A4` implemented / acceptance-blocked (`plans/tasks/ACCOUNTING-A4.md`, `plans/KNOWN_ISSUES.md` §57).
+  - Accounting `A5` implemented in the pure package domain and settlement core / persistence and engine integration remain in sequenced follow-on scope (`plans/tasks/ACCOUNTING-A5.md`). Focused A5: 2 suites / 63 tests PASS; full accounting package: 10 suites / 153 tests PASS; all reviewed A5 files pass `node --check`.
 - Do not restart the existing engine until Owen confirms it is safe to interrupt active PAPER/LIVE runtimes.
+- Frontend tracker: `plans/FRONTEND-VERIFICATION.txt` replaces the CSV as the active plain-text source. The CSV remains historical until explicitly retired.
+- Frontend implementation update: account snapshot API/placeholder replacement and strategy manifest consumption are implemented; typecheck PASS, frontend tests 56/56 PASS, and high-memory Vite build PASS (3209 modules, dist/ produced). Authenticated visual verification remains open because ports 3000/5173/5174 were offline.
 - `plans/tasks/` stores the scope, evidence, acceptance criteria and completion records for individual workstreams. Follow the IDs, statuses and task-file links in `plans/ROADMAP.md`.
 
 ## P1 — complete

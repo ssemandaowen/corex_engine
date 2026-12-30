@@ -66,6 +66,27 @@ describe("BaseBroker", () => {
         expect(broker.pipScale).toBe(4);
     });
 
+    test("strategy account snapshot exposes only immutable balance and equity", () => {
+        const broker = new TestBroker({ runtimeId: "r1" });
+        broker.getAccount = () => ({
+            balance: "1250.50",
+            equity: "1300.75",
+            currency: "USD",
+            accountId: "private-account",
+            apiKey: "must-not-cross"
+        });
+
+        const snapshot = broker.getStrategyAccountSnapshot();
+
+        expect(snapshot).toEqual({ balance: 1250.5, equity: 1300.75 });
+        expect(Object.isFrozen(snapshot)).toBe(true);
+        expect(snapshot).not.toHaveProperty("accountId");
+        expect(snapshot).not.toHaveProperty("apiKey");
+
+        broker.getAccount = () => ({ balance: null, equity: undefined });
+        expect(broker.getStrategyAccountSnapshot()).toEqual({ balance: null, equity: null });
+    });
+
     test("handle() dispatches EXIT via submit with opposite side", async () => {
         const broker = new TestBroker({ runtimeId: "r1", symbol: "EURUSD", initialCash: 100000 });
         broker._ready = true;

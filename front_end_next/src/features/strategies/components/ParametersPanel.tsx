@@ -61,18 +61,21 @@ function ParamField({
   const notes = constraints(spec);
 
   return (
-    <div className={`param-field ${error ? "invalid" : ""}`}>
-      <div className="param-field-heading">
-        <label htmlFor={id}>
-          <span>{paramLabel(name, spec)}</span>
-          <code>{name}</code>
+    <div className={`p-3 rounded-lg border grid gap-2 ${error ? "border-[var(--cx-bad)]/50 bg-[var(--cx-bad-soft)]" : "border-[var(--cx-border)] bg-[var(--cx-bg-elevated)]"}`}>
+      <div className="flex items-start justify-between gap-2">
+        <label htmlFor={id} className="grid gap-0.5 min-w-0 cursor-pointer">
+          <span className="text-[12px] font-medium text-[var(--cx-text)]">{paramLabel(name, spec)}</span>
+          <code className="text-[10.5px] text-[var(--cx-text-muted)]">{name}</code>
         </label>
-        <span className={`param-type ${type}`}>{type}</span>
+        <span className="cx-status-badge text-[10px] font-mono shrink-0">{type}</span>
       </div>
-      {spec.description && <p className="param-description">{spec.description}</p>}
+
+      {spec.description && (
+        <p className="text-[11px] text-[var(--cx-text-muted)] m-0">{spec.description}</p>
+      )}
 
       {type === "boolean" ? (
-        <label className="param-checkbox" htmlFor={id}>
+        <label className="flex items-center gap-2 text-[12px] text-[var(--cx-text)] cursor-pointer" htmlFor={id}>
           <input
             id={id}
             type="checkbox"
@@ -82,7 +85,12 @@ function ParamField({
           <span>{value ? "Enabled" : "Disabled"}</span>
         </label>
       ) : spec.enum?.length ? (
-        <select id={id} value={value === undefined || value === null ? "" : String(value)} onChange={(event) => onChange(event.target.value)}>
+        <select
+          id={id}
+          className="cx-select"
+          value={value === undefined || value === null ? "" : String(value)}
+          onChange={(event) => onChange(event.target.value)}
+        >
           <option value="" disabled>Select a value</option>
           {spec.enum.map((option) => (
             <option key={String(option)} value={String(option)}>{String(option)}</option>
@@ -91,6 +99,7 @@ function ParamField({
       ) : type === "array" || type === "object" ? (
         <textarea
           id={id}
+          className="cx-textarea font-mono text-[11.5px]"
           rows={3}
           spellCheck={false}
           value={typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value, null, 2)}
@@ -100,6 +109,7 @@ function ParamField({
       ) : type === "integer" || type === "number" ? (
         <input
           id={id}
+          className="cx-input font-mono"
           type="number"
           min={spec.min}
           max={spec.max}
@@ -110,6 +120,7 @@ function ParamField({
       ) : (
         <input
           id={id}
+          className="cx-input"
           type="text"
           minLength={spec.minLength}
           maxLength={spec.maxLength}
@@ -118,20 +129,15 @@ function ParamField({
         />
       )}
 
-      <div className="param-field-meta">
-        <span>Default: <b>{previewValue(spec.default)}</b></span>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-[var(--cx-text-muted)]">
+        <span>Default: <b className="text-[var(--cx-text-secondary)] font-mono">{previewValue(spec.default)}</b></span>
         {notes.map((note) => <span key={note}>{note}</span>)}
       </div>
-      {error && <p className="param-error" role="alert">{error}</p>}
+      {error && <p className="text-[11px] text-[var(--cx-bad)] m-0" role="alert">{error}</p>}
     </div>
   );
 }
 
-/**
- * Renders the parameter contract the engine actually published for this
- * strategy. Values are coerced and checked locally for fast feedback, then the
- * authoritative ParamSchema on the server validates and persists the patch.
- */
 export function ParametersPanel({
   doc,
   runtimeCount,
@@ -148,53 +154,56 @@ export function ParametersPanel({
   const errorCount = Object.keys(errors).length;
   const dirty = isDirty(doc);
 
+  const schemaTone = doc.schemaStatus === "COMPILE_ERROR" ? "bad" : doc.schemaStatus === "OK" ? "good" : "neutral";
+
   return (
-    <div className="parameters-panel">
-      <div className="panel-heading">
+    <div className="p-3.5 grid gap-3.5">
+      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--cx-border)]">
         <div>
-          <p className="eyebrow">DEFINITION</p>
-          <h3><SlidersHorizontal size={14} /> Parameters</h3>
+          <p className="text-[9.5px] font-semibold uppercase tracking-widest text-[var(--cx-text-muted)] m-0">Definition</p>
+          <h3 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--cx-text)] m-0 mt-0.5">
+            <SlidersHorizontal size={14} className="text-[var(--cx-accent)]" /> Parameters
+          </h3>
         </div>
-        <span className={`status-tag ${doc.schemaStatus === "COMPILE_ERROR" ? "bad" : doc.schemaStatus === "OK" ? "good" : "neutral"}`}>
+        <span className="cx-status-badge" data-tone={schemaTone}>
           {doc.schemaStatus || "UNKNOWN"}
         </span>
       </div>
 
       {dirty && (
-        <p className="panel-hint warn">
-          This schema belongs to the last validated source. Validate the editor
-          to refresh parameter definitions before tuning.
+        <p className="p-2.5 rounded-md border border-[var(--cx-warn)]/35 bg-[var(--cx-warn-soft)] text-[11px] text-[var(--cx-warn)] m-0">
+          This schema belongs to the last validated source. Validate or save the editor to refresh parameter definitions.
         </p>
       )}
 
       {!entries.length ? (
-        <div className="panel-empty">
-          <Braces size={20} />
-          <strong>
+        <div className="p-5 rounded-lg border border-dashed border-[var(--cx-border)] text-center grid gap-2">
+          <Braces size={20} className="mx-auto text-[var(--cx-text-muted)]" />
+          <strong className="text-[12.5px] text-[var(--cx-text)]">
             {doc.schemaStatus === "NO_PARAMS"
               ? "No configurable parameters"
               : doc.schemaStatus === "COMPILE_ERROR"
                 ? "Schema unavailable"
                 : "No parameter schema loaded"}
           </strong>
-          <p>
+          <p className="text-[11.5px] text-[var(--cx-text-muted)] m-0">
             {doc.schemaStatus === "NO_PARAMS"
-              ? "This strategy's defineSchema() published no parameters. That is the real contract reported by the engine."
+              ? "This strategy's defineSchema() published no parameters."
               : doc.schemaStatus === "COMPILE_ERROR"
-                ? "The stored source failed to compile or defineSchema() threw, so no parameter contract can be shown. Fix and validate the source."
-                : "No schema has been published for this strategy yet. Validate the source to compile it."}
+                ? "The stored source failed to compile or defineSchema() threw. Fix and validate the source."
+                : "Validate or save the source to compile its parameter schema."}
           </p>
         </div>
       ) : (
         <form
-          className="parameters-form"
+          className="grid gap-3"
           onSubmit={(event) => {
             event.preventDefault();
             if (errorCount || applying || resetting) return;
             onApply(values);
           }}
         >
-          <div className="param-list">
+          <div className="grid gap-2.5">
             {entries.map(([name, spec]) => (
               <ParamField
                 key={name}
@@ -207,22 +216,22 @@ export function ParametersPanel({
             ))}
           </div>
 
-          <div className="parameters-footer">
-            <p className="panel-hint">
+          <div className="pt-3 border-t border-[var(--cx-border)] grid gap-2.5">
+            <p className="text-[11px] text-[var(--cx-text-muted)] m-0">
               {runtimeCount
                 ? `Applying hot-swaps ${runtimeCount} running instance${runtimeCount === 1 ? "" : "s"} and persists for the next start.`
                 : "No instance is running. Values are persisted by the engine for the next start."}
             </p>
             {errorCount > 0 && (
-              <p className="form-error" role="alert">
+              <p className="text-[11.5px] text-[var(--cx-bad)] m-0" role="alert">
                 Fix {errorCount} invalid parameter{errorCount === 1 ? "" : "s"} before applying.
               </p>
             )}
-            <div className="parameters-actions">
-              <button className="quiet-button" type="button" onClick={onReset} disabled={applying || resetting}>
-                <RotateCcw size={13} /> {resetting ? "Restoring…" : "Restore defaults"}
+            <div className="flex items-center justify-between gap-2">
+              <button className="cx-btn-ghost text-[11px]" type="button" onClick={onReset} disabled={applying || resetting}>
+                <RotateCcw size={12} /> {resetting ? "Restoring…" : "Restore defaults"}
               </button>
-              <button className="primary-button compact" type="submit" disabled={applying || resetting || errorCount > 0}>
+              <button className="cx-btn-primary text-[11.5px] py-1.5 px-3" type="submit" disabled={applying || resetting || errorCount > 0}>
                 {applying ? "Applying…" : runtimeCount ? "Apply to runtime" : "Save parameters"}
               </button>
             </div>

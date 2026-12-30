@@ -27,6 +27,9 @@ jest.mock("../../packages/corex-gateway/src/account/TradingAccountRepository", (
     }))
 }));
 jest.mock("@core/services/tradeHistoryService", () => ({}));
+jest.mock("@core/services/accountingExecutionService", () => ({
+    getAccountSnapshot: jest.fn(async () => ({ equity: "100000" }))
+}));
 jest.mock("@core/core/engine", () => ({ getFeedMetrics: jest.fn(() => ({})) }));
 jest.mock("@core/core/runtime/RuntimeRegistry", () => ({
     all: jest.fn(() => []),
@@ -124,5 +127,18 @@ describe("POST /start/:id ownership", () => {
             dataConnectionId: "data-connection-b",
             params: { quantity: 1 }
         }));
+    });
+
+    test("rejects LIVE before attempting account valuation or runtime startup", async () => {
+        const response = await fetch(`${baseUrl}/start/Alpha`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ mode: "LIVE", symbol: "EURUSD" })
+        });
+        const body = await response.json();
+
+        expect(response.status).toBe(409);
+        expect(body.error).toBe("LIVE_EXECUTION_NOT_READY");
+        expect(runtimeService.startStrategy).not.toHaveBeenCalled();
     });
 });

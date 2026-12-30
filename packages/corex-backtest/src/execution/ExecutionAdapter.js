@@ -26,6 +26,7 @@ class ExecutionAdapter {
         // Opt-in contract: a partial EXIT reduces the open quantity. The
         // default preserves the documented legacy SIM-08 behavior.
         this.preservePartialExits = config.preservePartialExits === true;
+        this.onFill = typeof config.onFill === "function" ? config.onFill : null;
         this.position = null;
         this.lastBar = null;
         // Realised PnL is a monotonic sum over closed trades. Rescanning the
@@ -46,16 +47,53 @@ class ExecutionAdapter {
         const exitPrice = this._checkProtections(this.position, bar);
         if (exitPrice === null) return;
 
-        this.driver.execute(
-            { intent: "EXIT", symbol: this.symbol, quantity: this.position.quantity },
+        const closingPosition = this.position;
+        const exitFill = this.driver.execute(
+            { intent: "EXIT", symbol: this.symbol, quantity: closingPosition.quantity },
             { ...bar, close: exitPrice }
         );
         this._realizedDirty = true;
         this.position = null;
+        if (this.onFill && exitFill) {
+            await this._notifyFill(exitFill, {
+                kind: "EXIT",
+                side: String(closingPosition.side).toLowerCase() === "long" ? "SELL" : "BUY",
+                bar
+            });
+        }
+    }
+
+    async _notifyFill(result, { kind, side, bar } = {}) {
+        if (!this.onFill || !result) return result;
+        const quantity = result.filled ?? result.quantity;
+        const price = result.avgFillPrice ?? result.entryPrice ?? result.price ?? result.exitPrice;
+        if (!Number.isFinite(Number(quantity)) || Number(quantity) <= 0 ||
+            !Number.isFinite(Number(price)) || Number(price) <= 0) {
+            throw new Error("BACKTEST_FILL_EVENT_INVALID");
+        }
+        await this.onFill({
+            kind,
+            symbol: result.symbol || this.symbol,
+            side,
+            quantity: String(quantity),
+            price: String(price),
+            commission: String(result.commission ?? result.commissionPaid ?? 0),
+            timestamp: result.timestamp ?? result.entryTime ?? result.exitTime ?? bar?.time ?? null,
+            orderId: result.orderId || null
+        });
+        return result;
+    }
+
+    async _executeWithAccounting(intent, bar) {
+        const kind = String(intent.intent || "").toUpperCase();
+        if (kind === "ENTER") return this._enterWithAccounting(intent, bar);
+        if (kind === "EXIT") return this._exitWithAccounting(intent, bar);
+        return null;
     }
 
     execute(intent, bar) {
         if (!intent || typeof intent !== "object") return null;
+        if (this.onFill) return this._executeWithAccounting(intent, bar);
         const kind = String(intent.intent || "").toUpperCase();
         if (kind === "ENTER") return this._enter(intent, bar);
         if (kind === "EXIT") return this._exit(intent, bar);
@@ -89,6 +127,65 @@ class ExecutionAdapter {
             lwm: entry.entryPrice
         };
         return entry;
+    }
+
+    async _enterWithAccounting(intent, bar) {
+        if (this.position) {
+            if (intent.flatOnly || this.position.side === intent.side) return null;
+            const closingPosition = this.position;
+            const closed = this.driver.execute(
+                { intent: "EXIT", symbol: this.symbol, quantity: closingPosition.quantity },
+                bar
+            );
+            if (closed) {
+                this._realizedDirty = true;
+                await this._notifyFill(closed, {
+                    kind: "EXIT",
+                    side: String(closingPosition.side).toLowerCase() === "long" ? "SELL" : "BUY",
+                    bar
+                });
+            }
+            this.position = null;
+        }
+
+        const entry = this.driver.execute({ ...intent, symbol: this.symbol }, bar);
+        if (!entry) return null;
+        this.position = {
+            ...entry,
+            side: String(intent.side || entry.side || "long").toLowerCase(),
+            sl: intent.sl ?? entry.sl ?? 0,
+            tp: intent.tp ?? entry.tp ?? 0,
+            trailPct: Number(intent.raw?.trailPct ?? intent.trailPct ?? 0),
+            hwm: entry.entryPrice,
+            lwm: entry.entryPrice
+        };
+        await this._notifyFill(entry, {
+            kind: "ENTRY",
+            side: String(intent.side || entry.side || "long").toLowerCase() === "long" ? "BUY" : "SELL",
+            bar
+        });
+        return entry;
+    }
+
+    async _exitWithAccounting(intent, bar) {
+        if (!this.position) return null;
+        const closingPosition = this.position;
+        const result = this.driver.execute({ ...intent, symbol: this.symbol }, bar);
+        if (result) {
+            this._realizedDirty = true;
+            await this._notifyFill(result, {
+                kind: "EXIT",
+                side: String(closingPosition.side).toLowerCase() === "long" ? "SELL" : "BUY",
+                bar
+            });
+        }
+        if (this.preservePartialExits) {
+            const remaining = Number(this.driver.positions?.get(this.symbol)?.quantity || 0);
+            this.position = remaining > 0 ? { ...this.position, quantity: remaining } : null;
+        } else {
+            this.position = null;
+        }
+        return result;
     }
 
     _exit(intent, bar) {

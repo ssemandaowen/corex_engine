@@ -10,6 +10,7 @@ const readline = require("readline");
 const db = require("@core/services/postgres");
 const { hashPassword } = require("@core/services/authService");
 const logger = require("@utils/logger");
+const { listMigrationFiles, normalizeMigrationSql } = require("./migrationSql");
 
 const ROOT = process.cwd();
 const MIGRATION_DIR = path.join(ROOT, "db", "migrations");
@@ -171,18 +172,42 @@ async function applyMigrations() {
             applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )`
     );
-    const files = fs.readdirSync(MIGRATION_DIR).filter((f) => f.endsWith(".sql")).sort();
+
+    const files = listMigrationFiles(fs.readdirSync(MIGRATION_DIR));
     for (const file of files) {
         const version = file.replace(/\.sql$/i, "");
-        const exists = await db.query("SELECT 1 FROM public.schema_migrations WHERE version = $1", [version]);
-        if (exists.rowCount > 0) continue;
+        const rawSql = fs.readFileSync(path.join(MIGRATION_DIR, file), "utf8");
+        const sql = normalizeMigrationSql(rawSql);
+        if (!sql.trim()) {
+            throw new Error(`MIGRATION_SQL_EMPTY: ${version}`);
+        }
 
-        const sql = fs.readFileSync(path.join(MIGRATION_DIR, file), "utf8");
-        await db.withTransaction(async (tx) => {
+        const applied = await db.withTransaction(async (tx) => {
+            // One runner at a time across all CoreX processes. The ledger check
+            // must happen after acquiring this transaction-scoped lock.
+            await tx.query(
+                "SELECT pg_advisory_xact_lock(hashtext($1))",
+                ["corex:schema-migrations"]
+            );
+
+            const exists = await tx.query(
+                "SELECT 1 FROM public.schema_migrations WHERE version = $1",
+                [version]
+            );
+            if (exists.rowCount > 0) return false;
+
+            // Transaction controls authored inside migration files have been
+            // removed by normalizeMigrationSql(); this transaction owns both
+            // schema/data changes and the matching ledger row.
             await tx.query(sql);
-            await tx.query("INSERT INTO public.schema_migrations (version) VALUES ($1)", [version]);
+            await tx.query(
+                "INSERT INTO public.schema_migrations (version) VALUES ($1)",
+                [version]
+            );
+            return true;
         });
-        logger.info(`[DB] Applied migration: ${version}`);
+
+        if (applied) logger.info(`[DB] Applied migration: ${version}`);
     }
 }
 
@@ -458,5 +483,6 @@ if (require.main === module) {
 
 module.exports = {
     run,
+    applyMigrations,
     getDbWaitState
 };

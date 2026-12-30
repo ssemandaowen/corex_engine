@@ -36,6 +36,57 @@ describe("TradingAccountRepository", () => {
         expect(mockQuery).toHaveBeenCalledTimes(1);
     });
 
+    test("archive refuses accounts with persisted non-terminal runtimes", async () => {
+        const client = {
+            query: jest.fn(async (sql) => {
+                if (sql.includes("SELECT account_id, user_id, type, is_default")) {
+                    return { rows: [{ account_id: "cx_pap_active", user_id: "user-123", type: "paper", is_default: true }] };
+                }
+                if (sql.includes("SELECT runtime_id")) {
+                    return { rows: [{ runtime_id: "user-123::Alpha::EURUSD::PAPER" }] };
+                }
+                return { rows: [] };
+            }),
+            release: jest.fn(),
+        };
+        mockConnect.mockResolvedValue(client);
+        const repository = new TradingAccountRepository();
+
+        await expect(repository.archive("cx_pap_active")).resolves.toMatchObject({
+            ok: false,
+            reasonCode: "ACCOUNT_HAS_ACTIVE_RUNTIMES",
+            runtimeIds: ["user-123::Alpha::EURUSD::PAPER"],
+        });
+        expect(client.query).toHaveBeenCalledWith("ROLLBACK");
+        expect(client.query.mock.calls.some(([sql]) => sql.includes("UPDATE trading_accounts"))).toBe(false);
+        expect(client.release).toHaveBeenCalledTimes(1);
+    });
+
+    test("archive proceeds when no persisted non-terminal runtimes remain", async () => {
+        const client = {
+            query: jest.fn(async (sql) => {
+                if (sql.includes("SELECT account_id, user_id, type, is_default")) {
+                    return { rows: [{ account_id: "cx_pap_idle", user_id: "user-123", type: "paper", is_default: false }] };
+                }
+                if (sql.includes("SELECT runtime_id")) return { rows: [] };
+                if (sql.includes("UPDATE trading_accounts") && sql.includes("status = 'archived'")) {
+                    return { rows: [{ account_id: "cx_pap_idle", user_id: "user-123", type: "paper", label: "Idle", broker_binding: null, is_default: false, status: "archived" }] };
+                }
+                return { rows: [] };
+            }),
+            release: jest.fn(),
+        };
+        mockConnect.mockResolvedValue(client);
+        const repository = new TradingAccountRepository();
+
+        await expect(repository.archive("cx_pap_idle")).resolves.toMatchObject({
+            ok: true,
+            account: { accountId: "cx_pap_idle", status: "archived" },
+        });
+        expect(client.query).toHaveBeenCalledWith("COMMIT");
+        expect(client.release).toHaveBeenCalledTimes(1);
+    });
+
     test("restore reactivates an archived account and assigns it as default when none exists", async () => {
         const client = {
             query: jest.fn(async (sql) => {

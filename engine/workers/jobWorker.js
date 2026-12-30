@@ -11,6 +11,7 @@ const jobQueue = require("@core/services/jobQueue");
 const { isNonRetryableError, shouldScheduleRetry } = require("@core/services/jobErrorPolicy");
 const { StrategyCompiler } = require("@core/services/strategyCompiler");
 const { handlers: JOB_HANDLERS } = require("./jobs");
+const { SocketXExecutionClient } = require("./socketXExecutionClient");
 
 const log = logger.createModuleLogger("JOB_WORKER", { 
     category: "worker", 
@@ -27,6 +28,18 @@ const STALE_REQUEUE_INTERVAL_MS = Math.max(5000, Number(process.env.COREX_JOB_ST
 
 let stopping = false;
 const compiler = new StrategyCompiler();
+const socketXExecutionClient = new SocketXExecutionClient({
+    send: (message, callback) => {
+        if (typeof process.send !== "function") {
+            callback?.(new Error("SOCKETX_PARENT_IPC_UNAVAILABLE"));
+            return;
+        }
+        process.send(message, callback);
+    },
+    timeoutMs: Number(process.env.COREX_SOCKETX_EXECUTION_TIMEOUT_MS || 30_000),
+});
+
+process.on("message", (message) => socketXExecutionClient.handleMessage(message));
 
 function sanitizeText(value) {
     return String(value || "")
@@ -157,16 +170,19 @@ async function handleJob(job) {
                 compiler,
                 emitProgress,
                 isAbortRequested,
-                signal: abortController.signal
+                signal: abortController.signal,
+                executeSocketXCommand: (command) => socketXExecutionClient.execute(command),
             });
         } catch (err) {
             const msg = err.message || String(err);
             const isCancel = msg === "JOB_CANCELLED" || err?.code === "JOB_CANCELLED";
-            await emitProgress({ 
-                stage: isCancel ? "CANCELLED" : "ERROR", 
-                message: isCancel ? "Job cancelled by user" : `Execution failed: ${msg}`,
-                pct: 100 
-            });
+            if (jobType !== "socketx.command") {
+                await emitProgress({
+                    stage: isCancel ? "CANCELLED" : "ERROR",
+                    message: isCancel ? "Job cancelled by user" : `Execution failed: ${msg}`,
+                    pct: 100
+                });
+            }
             throw err;
         }
 

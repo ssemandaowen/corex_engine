@@ -19,8 +19,11 @@ function bar(time, close = 100) {
 }
 
 function runtimeBroker() {
+    let accountSnapshot = { balance: 1000, equity: 1000 };
     return {
-        getPositionSnapshot: () => ({ positions: {}, openCount: 0, totalUnrealized: 0 })
+        getPositionSnapshot: () => ({ positions: {}, openCount: 0, totalUnrealized: 0 }),
+        getStrategyAccountSnapshot: () => Object.freeze({ ...accountSnapshot }),
+        setAccountSnapshot(next) { accountSnapshot = { ...next }; }
     };
 }
 
@@ -103,7 +106,7 @@ function spec() {
 }
 
 describe("package strategy port (BT-2 S3)", () => {
-    test("attaches the runtime broker, relays logs and tears down exactly once", async () => {
+    test("attaches only a safe account snapshot, relays logs and tears down exactly once", async () => {
         const instance = new LoggingStrategy();
         const originalLog = instance.log;
         const broker = runtimeBroker();
@@ -124,9 +127,12 @@ describe("package strategy port (BT-2 S3)", () => {
             runtimeId: "bt2-s3-runtime",
             symbol: "EURUSD"
         });
-        expect(instance._brokerRef).toBe(broker);
+        expect(instance).not.toHaveProperty("_brokerRef");
+        expect(instance.getAccountSnapshot()).toEqual({ balance: 1000, equity: 1000 });
 
+        broker.setAccountSnapshot({ balance: 1000, equity: 1200 });
         const intent = adapter.evaluateBar(bar(1000));
+        expect(instance.getAccountSnapshot()).toEqual({ balance: 1000, equity: 1200 });
         expect(intent).toMatchObject({ intent: "ENTER", side: "long", quantity: 1, symbol: "EURUSD" });
         expect(instance.startCount).toBe(1);
         expect(instance.stopCount).toBe(0);

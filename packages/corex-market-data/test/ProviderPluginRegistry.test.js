@@ -110,7 +110,7 @@ describe("ProviderPluginRegistry evidence gates", () => {
 
     test("rejects a declaration above the evidence record's current state", () => {
         const value = descriptor();
-        value.capabilities.historical.evidence.state = "observed";
+        value.capabilities.historical.evidence.state = "conformance-tested";
         expect(() => registry.register(value, () => provider())).toThrow(/exceeds provider Verdict/);
     });
 

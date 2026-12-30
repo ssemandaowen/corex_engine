@@ -3,6 +3,7 @@
 const crypto = require("crypto");
 
 const SCHEMA_VERSION = "1.0";
+const SUPPORTED_SCHEMA_VERSIONS = ["1.0", "2.0"];
 
 const COMMAND_TYPES = ["BUY", "SELL", "MODIFY", "CANCEL", "HELLO", "CLOSE", "PAUSE", "RESUME"];
 
@@ -34,9 +35,14 @@ function _isIso8601(v) {
 }
 
 class MessageEnvelope {
-    constructor({ messageId, runtimeId, mode, type, payload = {}, timestamp }) {
-        this.schemaVersion = SCHEMA_VERSION;
+    constructor({ messageId, runtimeId, mode, type, payload = {}, timestamp, schemaVersion = SCHEMA_VERSION, correlationId = null, operation = null, scope = null, kind = null, expiresAt = null }) {
+        this.schemaVersion = schemaVersion;
         this.messageId = messageId || crypto.randomUUID();
+        this.correlationId = correlationId;
+        this.operation = operation || (payload && payload.action ? String(payload.action).toUpperCase() : null);
+        this.scope = scope;
+        this.kind = kind || type;
+        this.expiresAt = expiresAt;
         this.runtimeId = runtimeId;
         this.mode = mode;
         this.type = type;
@@ -45,7 +51,7 @@ class MessageEnvelope {
     }
 
     toJSON() {
-        return {
+        const json = {
             schemaVersion: this.schemaVersion,
             messageId: this.messageId,
             runtimeId: this.runtimeId,
@@ -54,6 +60,14 @@ class MessageEnvelope {
             type: this.type,
             payload: this.payload,
         };
+        if (this.schemaVersion === "2.0") {
+            json.kind = this.kind;
+            json.operation = this.operation;
+            json.correlationId = this.correlationId;
+            json.scope = this.scope;
+            json.expiresAt = this.expiresAt;
+        }
+        return json;
     }
 
     static parse(raw) {
@@ -82,13 +96,19 @@ class MessageEnvelope {
                 type: data.type,
                 payload: data.payload,
                 timestamp: data.timestamp,
+                schemaVersion: data.schemaVersion,
+                correlationId: data.correlationId || null,
+                operation: data.operation || null,
+                scope: data.scope || null,
+                kind: data.kind || null,
+                expiresAt: data.expiresAt || null,
             }),
         };
     }
 
     static validate(data) {
         if (!data || typeof data !== "object") return "Message must be an object";
-        if (data.schemaVersion !== SCHEMA_VERSION) return `Unsupported schemaVersion: ${data.schemaVersion}`;
+        if (!SUPPORTED_SCHEMA_VERSIONS.includes(String(data.schemaVersion))) return `Unsupported schemaVersion: ${data.schemaVersion}`;
         if (!_isNonEmptyString(data.messageId)) return "messageId is required";
         if (!_isNonEmptyString(data.runtimeId)) return "runtimeId is required";
         if (!["paper", "live"].includes(String(data.mode).toLowerCase())) return `Invalid mode: ${data.mode}`;
@@ -164,7 +184,7 @@ class MessageEnvelope {
         });
     }
 
-    static ack({ runtimeId, mode, originalMessageId }) {
+    static ack({ runtimeId, mode, originalMessageId, operationId = null, status = "RECEIVED" }) {
         return new MessageEnvelope({
             messageId: crypto.randomUUID(),
             runtimeId,
@@ -173,7 +193,8 @@ class MessageEnvelope {
             payload: {
                 eventType: "ACK",
                 originalMessageId,
-                status: "RECEIVED",
+                status,
+                ...(operationId ? { operationId: String(operationId) } : {}),
             },
         });
     }

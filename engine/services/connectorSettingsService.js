@@ -41,6 +41,10 @@ class Shim {
         return connectionsService.revokeConnection(connectionId, accountId);
     }
 
+    async deleteConnection(connectionId, accountId) {
+        return connectionsService.deleteConnection(connectionId, accountId);
+    }
+
     toPublicConnection(raw) {
         if (!raw) return null;
         const schema = getConnectorSchema(raw.connectorType);

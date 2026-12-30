@@ -28,7 +28,11 @@ class RuntimeDesiredStateRepository {
                 params,
                 to_jsonb(runtime_row)->>'data_connection_id' AS data_connection_id,
                 NULLIF(to_jsonb(runtime_row)->>'data_connection_settings_version', '') AS data_connection_settings_version,
-                to_jsonb(runtime_row)->>'data_connection_mode' AS data_connection_mode
+                to_jsonb(runtime_row)->>'data_connection_mode' AS data_connection_mode,
+                NULLIF(to_jsonb(runtime_row)->>'risk_schema_version', '') AS risk_schema_version,
+                NULLIF(to_jsonb(runtime_row)->>'risk_settings_version', '') AS risk_settings_version,
+                NULLIF(to_jsonb(runtime_row)->>'risk_max_drawdown_pct', '') AS risk_max_drawdown_pct,
+                NULLIF(to_jsonb(runtime_row)->>'risk_initial_allocation', '') AS risk_initial_allocation
              FROM strategy_runtimes AS runtime_row
              WHERE actual_state = 'ACTIVE'
              ORDER BY strategy_name ASC`
@@ -39,7 +43,11 @@ class RuntimeDesiredStateRepository {
             data_connection_settings_version: row.data_connection_settings_version == null
                 ? null
                 : Number(row.data_connection_settings_version),
-            data_connection_mode: row.data_connection_mode || null
+            data_connection_mode: row.data_connection_mode || null,
+            risk_schema_version: Number(row.risk_schema_version || 1),
+            risk_settings_version: Number(row.risk_settings_version || 0),
+            risk_max_drawdown_pct: Number(row.risk_max_drawdown_pct || 10),
+            risk_initial_allocation: Number(row.risk_initial_allocation || 100000)
         }));
     }
 
@@ -52,7 +60,9 @@ class RuntimeDesiredStateRepository {
         mode,
         params,
         dataConnectionId = null,
-        dataConnectionSettingsVersion = null
+        dataConnectionSettingsVersion = null,
+        riskSettingsSnapshot = null,
+        riskInitialAllocation = 100000
     }) {
         if (typeof this.db.hasDbConfig === "function" && !this.db.hasDbConfig()) {
             if (dataConnectionId) throw codedError("RUNTIME_PERSISTENCE_REQUIRED");
@@ -68,6 +78,16 @@ class RuntimeDesiredStateRepository {
             mode,
             JSON.stringify(params || {})
         ];
+        const riskSchemaVersion = Number(riskSettingsSnapshot?.schemaVersion || 1);
+        const riskSettingsVersion = Number(riskSettingsSnapshot?.settingsVersion || 0);
+        const riskMaxDrawdownPct = Number(riskSettingsSnapshot?.maxDrawdownPct ?? 10);
+        const normalizedRiskInitialAllocation = Number(riskInitialAllocation);
+        if (!Number.isSafeInteger(riskSchemaVersion) || riskSchemaVersion < 1
+            || !Number.isSafeInteger(riskSettingsVersion) || riskSettingsVersion < 0
+            || !Number.isFinite(riskMaxDrawdownPct) || riskMaxDrawdownPct <= 0 || riskMaxDrawdownPct > 100
+            || !Number.isFinite(normalizedRiskInitialAllocation) || normalizedRiskInitialAllocation <= 0) {
+            throw codedError("RUNTIME_RISK_SETTINGS_SNAPSHOT_INVALID");
+        }
 
         if (dataConnectionId) {
             const version = Number(dataConnectionSettingsVersion);
@@ -80,9 +100,10 @@ class RuntimeDesiredStateRepository {
                     `INSERT INTO strategy_runtimes (
                         runtime_id, user_id, account_id, strategy_name, symbol,
                         runtime_mode, actual_state, params, data_connection_id,
-                        data_connection_settings_version, data_connection_mode, updated_at
+                        data_connection_settings_version, data_connection_mode,
+                        risk_schema_version, risk_settings_version, risk_max_drawdown_pct, risk_initial_allocation, updated_at
                      )
-                     VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, $8, $9, 'PINNED', NOW())
+                     VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, $8, $9, 'PINNED', $10, $11, $12, $13, NOW())
                      ON CONFLICT (runtime_id) DO UPDATE
                      SET account_id = EXCLUDED.account_id,
                          actual_state = 'ACTIVE',
@@ -90,10 +111,17 @@ class RuntimeDesiredStateRepository {
                          data_connection_id = EXCLUDED.data_connection_id,
                          data_connection_settings_version = EXCLUDED.data_connection_settings_version,
                          data_connection_mode = 'PINNED',
+                         risk_schema_version = EXCLUDED.risk_schema_version,
+                         risk_settings_version = EXCLUDED.risk_settings_version,
+                         risk_max_drawdown_pct = EXCLUDED.risk_max_drawdown_pct,
+                         risk_initial_allocation = EXCLUDED.risk_initial_allocation,
                          updated_at = NOW()`,
-                    [...values, dataConnectionId, version]
+                    [...values, dataConnectionId, version, riskSchemaVersion, riskSettingsVersion, riskMaxDrawdownPct, normalizedRiskInitialAllocation]
                 );
             } catch (error) {
+                if (/risk_(schema_version|settings_version|max_drawdown_pct|initial_allocation)/i.test(error?.message || "")) {
+                    throw codedError("RUNTIME_RISK_SETTINGS_SCHEMA_REQUIRED", error);
+                }
                 if (error?.code === "42703" || /data_connection_(id|settings_version)/i.test(error?.message || "")) {
                     throw codedError("RUNTIME_CONNECTION_PERSISTENCE_SCHEMA_REQUIRED", error);
                 }
@@ -107,9 +135,10 @@ class RuntimeDesiredStateRepository {
                 `INSERT INTO strategy_runtimes (
                     runtime_id, user_id, account_id, strategy_name, symbol,
                     runtime_mode, actual_state, params, data_connection_id,
-                    data_connection_settings_version, data_connection_mode, updated_at
+                    data_connection_settings_version, data_connection_mode,
+                    risk_schema_version, risk_settings_version, risk_max_drawdown_pct, risk_initial_allocation, updated_at
                  )
-                 VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, NULL, NULL, 'LEGACY', NOW())
+                 VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', $7, NULL, NULL, 'LEGACY', $8, $9, $10, $11, NOW())
                  ON CONFLICT (runtime_id) DO UPDATE
                  SET account_id = EXCLUDED.account_id,
                      actual_state = 'ACTIVE',
@@ -117,10 +146,17 @@ class RuntimeDesiredStateRepository {
                      data_connection_id = NULL,
                      data_connection_settings_version = NULL,
                      data_connection_mode = 'LEGACY',
+                     risk_schema_version = EXCLUDED.risk_schema_version,
+                     risk_settings_version = EXCLUDED.risk_settings_version,
+                     risk_max_drawdown_pct = EXCLUDED.risk_max_drawdown_pct,
+                     risk_initial_allocation = EXCLUDED.risk_initial_allocation,
                      updated_at = NOW()`,
-                values
+                [...values, riskSchemaVersion, riskSettingsVersion, riskMaxDrawdownPct, normalizedRiskInitialAllocation]
             );
         } catch (error) {
+            if (/risk_(schema_version|settings_version|max_drawdown_pct|initial_allocation)/i.test(error?.message || "")) {
+                throw codedError("RUNTIME_RISK_SETTINGS_SCHEMA_REQUIRED", error);
+            }
             if (error?.code !== "42703" && !/data_connection_(id|settings_version|mode)/i.test(error?.message || "")) {
                 throw error;
             }
@@ -142,6 +178,32 @@ class RuntimeDesiredStateRepository {
             "UPDATE strategy_runtimes SET actual_state = 'STOPPED', updated_at = NOW() WHERE runtime_id = $1",
             [runtimeId]
         );
+    }
+
+    async markStoppedMany(runtimeIds) {
+        const ids = Array.from(new Set((Array.isArray(runtimeIds) ? runtimeIds : [])
+            .map((value) => String(value || "").trim())
+            .filter(Boolean)));
+        if (!ids.length) return;
+        if (typeof this.db.hasDbConfig === "function" && !this.db.hasDbConfig()) return;
+        await this.db.query(
+            "UPDATE strategy_runtimes SET actual_state = 'STOPPED', updated_at = NOW() WHERE runtime_id = ANY($1::text[])",
+            [ids]
+        );
+    }
+
+    async markStoppedManyForUser(runtimeIds, userId) {
+        const ids = Array.from(new Set((Array.isArray(runtimeIds) ? runtimeIds : [])
+            .map((value) => String(value || "").trim())
+            .filter(Boolean)));
+        const owner = String(userId || "").trim();
+        if (!ids.length || !owner) return 0;
+        if (typeof this.db.hasDbConfig === "function" && !this.db.hasDbConfig()) return 0;
+        const { rowCount = 0 } = await this.db.query(
+            "UPDATE strategy_runtimes SET actual_state = 'STOPPED', updated_at = NOW() WHERE runtime_id = ANY($1::text[]) AND user_id = $2",
+            [ids, owner]
+        );
+        return rowCount;
     }
 
     async markUnpinnedActiveStopped(runtimeId, dataConnectionMode) {

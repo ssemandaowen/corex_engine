@@ -12,6 +12,7 @@ import {
   type ValidateResult,
 } from "../contracts/strategies";
 import { http } from "./http";
+import { StrategyManifestResponseSchema } from "../contracts/strategyManifest";
 
 export type { StrategySummary } from "../contracts/strategies";
 
@@ -28,6 +29,11 @@ function mutationId(data: unknown, fallback: string) {
 }
 
 export const strategiesApi = {
+  async manifest() {
+    const response = await http.get("/api/strategies/manifest", { headers: { "Cache-Control": "no-cache" } });
+    return StrategyManifestResponseSchema.parse(response.data).payload;
+  },
+
   async list(): Promise<StrategySummary[]> {
     const response = await http.get("/api/strategies");
     return StrategyListSchema.parse(response.data).payload;

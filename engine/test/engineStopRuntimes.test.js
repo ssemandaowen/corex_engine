@@ -13,7 +13,7 @@ jest.mock("@data", () => ({
 }));
 
 jest.mock("../../packages/corex-gateway/index.js", () => ({
-    RiskGateway: { setRiskEngine: jest.fn() },
+    RiskGateway: { setRiskEngine: jest.fn(), setExecutionAuthority: jest.fn() },
     SocketXServer: { setAuthVerifier: jest.fn() }
 }));
 

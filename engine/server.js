@@ -19,13 +19,60 @@ const authRoutes = require("@core/routes/authController");
 const authGuard = require("@core/middleware/authGuard");
 const rateLimit = require("@core/middleware/rateLimit");
 const settingsRoutes = require("@core/routes/settingsController");
-const { accountConnectorRouter } = require("@core/routes/settingsController");
+const { accountConnectorRouter, accountRepository } = require("@core/routes/settingsController");
+const pluginInstallationRepository = require("@core/services/pluginInstallationService");
 const dataRoutes     = require("@core/routes/dataController");
 
 // 2. Services
 const broadcaster = require("@core/services/broadcaster");
 const accountingExecutionService = require("@core/services/accountingExecutionService");
+const socketXExecutionService = require("@core/services/socketXExecutionService");
+const socketXTransport = require("@core/services/socketXTransport");
 const { RuntimeBrokerFactory } = require("corex-broker-contract");
+const {
+    PluginManager,
+    CapabilityRegistry,
+    createIntegrationRouter,
+    createCapabilityRouter,
+    createPluginRouter,
+    createConnectionRouter,
+    createOperationRouter,
+    SocketXInbox,
+} = require("../packages/corex-gateway/index.js");
+const { providerPluginRegistry, ProviderManifest } = require("@data");
+const { connectionsService, listConnectorSchemas } = require("corex-accounts");
+const jobQueue = require("@core/services/jobQueue");
+
+function createProviderCatalogue() {
+    const executionConnectorIds = new Set(listConnectorSchemas()
+        .filter((item) => item.axis === "execution" && item.connectorType !== "paper")
+        .map((item) => item.connectorType));
+    const executionDescriptors = ProviderManifest.listManifestsByAxis("execution")
+        .filter((manifest) => executionConnectorIds.has(manifest.id))
+        .map((manifest) => ({
+            id: manifest.id,
+            name: manifest.id,
+            axis: "execution",
+            version: manifest.version,
+            capabilities: {},
+            credentialKeys: manifest.credentialKeys || [],
+            verified: manifest.verified === true
+        }));
+    const descriptors = new Map([
+        ...providerPluginRegistry.list().map((descriptor) => [descriptor.id, descriptor]),
+        ...executionDescriptors.map((descriptor) => [descriptor.id, descriptor])
+    ]);
+    return {
+        list: () => Array.from(descriptors.values()),
+        getDescriptor: (id) => descriptors.get(String(id || "")) || null
+    };
+}
+
+const integrationPluginManager = new PluginManager({ providerRegistry: createProviderCatalogue(), defaultAxis: "data" });
+const capabilityRegistry = new CapabilityRegistry({ pluginManager: integrationPluginManager });
+const socketXInbox = new SocketXInbox({ jobQueue });
+
+let upgradeHandler = null;
 
 const app = express();
 const server = http.createServer(app);
@@ -36,9 +83,19 @@ let routesConfigured = false;
 function applyRuntimeConfig() {
     if (runtimeConfigured) return;
     const get = typeof configService.getSync === "function" ? configService.getSync : () => undefined;
-    const corsOrigin = get("server.corsOrigin", process.env.CORS_ORIGIN || "http://localhost:5173") || "http://localhost:5173";
+    const corsOriginConfig = get("server.corsOrigin", process.env.CORS_ORIGIN || "http://localhost:5173")
+        || process.env.CORS_ORIGIN
+        || "http://localhost:5173";
+    // Accept an explicit comma-separated allowlist for deployed frontends while
+    // keeping each allowed origin exact. Never replace this with a wildcard for
+    // authenticated account and trading APIs.
+    const corsOrigins = (Array.isArray(corsOriginConfig)
+        ? corsOriginConfig
+        : String(corsOriginConfig).split(","))
+        .map((origin) => String(origin).trim())
+        .filter(Boolean);
     app.use(cors({
-        origin: corsOrigin,
+        origin: corsOrigins.length > 1 ? corsOrigins : (corsOrigins[0] || "http://localhost:5173"),
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
         allowedHeaders: ["Content-Type", "x-admin-key", "Authorization"]
     }));
@@ -62,6 +119,15 @@ function registerRoutes() {
         max: Math.max(50, Number(process.env.COREX_API_RATE_LIMIT_MAX || 600))
     });
 
+    app.use("/api/integrations", authGuard, userLimiter,
+        createIntegrationRouter({
+            pluginManager: integrationPluginManager,
+            capabilityRegistry,
+            installationRepository: pluginInstallationRepository
+        }));
+    app.use("/api/capabilities", authGuard, userLimiter,
+        createCapabilityRouter({ capabilityRegistry, installationRepository: pluginInstallationRepository }));
+
     app.use("/api/strategies", authGuard, userLimiter, strategyRoutes);
     app.use("/api/run", authGuard, userLimiter, executionRoutes);
     app.use("/api/backtest", authGuard, userLimiter, backtestRoutes);
@@ -69,6 +135,22 @@ function registerRoutes() {
     app.use("/api/settings", authGuard, userLimiter, settingsRoutes);
     app.use("/api/accounts", authGuard, userLimiter, accountConnectorRouter);
     app.use("/api/data",     authGuard, userLimiter, dataRoutes);
+
+    app.use("/api/plugins", authGuard, userLimiter,
+        createPluginRouter({
+            pluginManager: integrationPluginManager,
+            capabilityRegistry,
+            installationRepository: pluginInstallationRepository
+        }));
+    app.use("/api/connections", authGuard, userLimiter,
+        createConnectionRouter({
+            connectionsService,
+            pluginManager: integrationPluginManager,
+            accountRepository,
+            installationRepository: pluginInstallationRepository,
+        }));
+    app.use("/api/operations", authGuard, userLimiter,
+        createOperationRouter({ inbox: socketXInbox }));
 
     // Health check (Public)
     app.get("/ping", (req, res) => res.send("PONG"));
@@ -88,14 +170,22 @@ function start() {
         applyRuntimeConfig();
         registerRoutes();
         RuntimeBrokerFactory.setExecutionFillHandler(accountingExecutionService.handleFill);
+        RuntimeBrokerFactory.setAccountingStateProvider(accountingExecutionService);
         accountingExecutionService.start();
         const authenticateUpgrade = createWsUpgradeAuthenticator({
             ticketService: wsTicketService,
             validateToken: (token) => authGuard.validateTokenForWs(token),
         });
 
+        // Mount the Socket_X transport at /socketx. Authentication and identity
+        // are enforced by the protocol handshake (HELLO + SocketXIdentityResolver);
+        // LIVE orders are denied by ExecutionAuthority, not by the transport.
+        socketXTransport.initServer({
+            getServer: () => socketXExecutionService.getServer(),
+        });
+
         // Traffic controller for WebSocket upgrades
-        server.on("upgrade", async (request, socket, head) => {
+        upgradeHandler = async (request, socket, head) => {
             try {
                 const { pathname } = new URL(request.url, `http://${request.headers.host}`);
                 if (pathname === "/ws") {
@@ -108,17 +198,24 @@ function start() {
                     });
                     return;
                 }
+                if (pathname === "/socketx") {
+                    if (socketXTransport.handleUpgrade(request, socket, head)) return;
+                    return socket.destroy();
+                }
                 socket.destroy();
             } catch {
                 socket.destroy();
             }
-        });
-        server.once("error", reject);
+        };
+        server.on("upgrade", upgradeHandler);
+        const onStartupError = (error) => reject(error);
+        server.once("error", onStartupError);
         const port = getPort();
 
         broadcaster.initServer(server);
 
         server.listen(port, () => {
+            server.removeListener("error", onStartupError);
             logger.info(`CoreX Hub READY on port ${port}`);
             logger.info("System Bootstrapped Successfully.");
             resolve(server);
@@ -127,8 +224,14 @@ function start() {
 }
 
 async function stop() {
+    if (upgradeHandler) {
+        server.removeListener("upgrade", upgradeHandler);
+        upgradeHandler = null;
+    }
+    socketXTransport.close();
     await accountingExecutionService.stop();
     RuntimeBrokerFactory.setExecutionFillHandler(null);
+    RuntimeBrokerFactory.setAccountingStateProvider(null);
     if (!server.listening) return;
     broadcaster.stop();
     await new Promise((resolve) => server.close(() => resolve()));
@@ -138,5 +241,6 @@ module.exports = {
     app,
     server,
     start,
-    stop
+    stop,
+    registerRoutes
 };

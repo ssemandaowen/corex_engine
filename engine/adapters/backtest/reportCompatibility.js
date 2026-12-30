@@ -207,6 +207,7 @@ function createLegacyReportBuilder({ format, truncationLimit = DEFAULT_TRUNCATIO
         // for new consumers; legacy fields above stay compatible for old ones.
         report.metrics = { ...summary };
         report.metricsVersion = summary.metricsVersion || null;
+        if (summary.accountingSnapshot) report.accounting = summary.accountingSnapshot;
 
         if (context.logs && context.logs.length) {
             report.logs = context.logs.slice();

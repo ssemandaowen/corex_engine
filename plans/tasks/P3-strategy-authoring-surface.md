@@ -1,14 +1,15 @@
 # P3 — Strategy Authoring Surface
 
-**Status:** IMPLEMENTATION IN PROGRESS — template aligned to current Strategy API; final contract tests pending  
-**Implementation:** Kilo Code initial migration; ChatGPT template/controller refinement  
-**Branch:** `main` (changes maintained in the main checkout as directed by Owen)  
-**Active checkout:** `C:\Users\SBUM\Desktop\corex` (`main`)  
-**Started:** 2026-11-22  
-**Completed:** 2026-11-22  
+**Status:** IMPLEMENTATION COMPLETE — package template and script migration are in place; dedicated template contract suite verified 7/7 on 2026-12-20. P3 remains IN PROGRESS as a roadmap workstream until its P3-only PR is reviewed and merged; D4 cleanup remains separately gated.
+**Implementation:** Kilo Code initial migration; ChatGPT template/controller refinement
+**Implementation commit evidence:** Template/controller/script ownership last changed in `f6e8f2d`; dedicated template contract suite is present in the repository baseline.
+**Current checkout:** `C:\Users\SBUM\Desktop\corex\.worktrees\p3-authoring` on `fix/p3-strategy-authoring-surface-20261220`; clean isolated worktree based on current main snapshot `a4083cefa8f181d537bf5bcdef8ba0e28cee2305`.
+**P3 PR:** Not created. P3-only branch is prepared; no commit or push performed. The mixed R2/R3 checkout remains untouched.
+**Started:** 2026-11-22
+**Implementation completed:** 2026-11-23; **verified:** 2026-12-20
 **Dependencies:** P2 DONE (PR #82, merged `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b`), P1 DONE, B3 DONE  
 **Roadmap:** `plans/ROADMAP.md`, P3  
-**Checkout:** `C:\Users\SBUM\Desktop\corex` on `main`; existing uncommitted work is preserved in place.
+**Checkout:** `C:\Users\SBUM\Desktop\corex\.worktrees\p3-authoring` on `fix/p3-strategy-authoring-surface-20261220`; isolated from the preserved R2/R3 working checkout.
 
 ## Implementation Summary
 
@@ -42,7 +43,9 @@
 | Suite | Command | Result |
 |-------|---------|--------|
 | `test/strategyCompiler.moduleResolution.test.js` + `packages/corex-strategy-engine/test/Strategy.test.js` | `jest --runInBand` | 12/12 tests passed after the template API refinement |
-| Generated-template smoke validation | In-memory template substitution + public `StrategyValidator.validate()` | Pass — package inheritance, schema/indicators and all five lifecycle hooks verified |
+| `packages/corex-strategy-engine/test/StrategyTemplate.test.js` | `npm test -- --runInBand test/StrategyTemplate.test.js` | **PASS — 1 suite / 7 tests on 2026-12-20**; covers generated class, metadata, five hooks, warm-up, EMA crossover/crossunder, state, plots and marks |
+| `test/strategyCompiler.moduleResolution.test.js` | `node ../../node_modules/jest/bin/jest.js --runInBand test/strategyCompiler.moduleResolution.test.js` | **PASS — 1 suite / 5 tests on 2026-12-20**; includes compile-through-package-template compatibility; excludes the unrelated BaseStrategy allowlist assertion |
+| Generated-template smoke validation | In-memory template substitution + public `StrategyValidator.validate()` | Pass — package inheritance, schema/indicators and all five lifecycle hooks verified (historical run) |
 | `packages/corex-strategy-engine` | `jest packages/corex-strategy-engine` | 12 suites / 125 tests passed |
 | `node --check` on all modified `.js` files | — | Pass |
 | `git diff --check` | — | Pass (no whitespace issues) |
@@ -56,11 +59,11 @@
 | 3 | `strategyController.js` resolves the package template independently of process cwd and fails closed if missing | ✅ Module-relative path; no non-Strategy fallback |
 | 4 | `validate-strategy.js` imports `StrategyValidator` from `corex-strategy-engine` | ✅ Import repointed |
 | 5 | `sync-strategy-manifest.js` imports `StrategyManifest` from `corex-strategy-engine` | ✅ Import repointed |
-| 6 | Template compiles and strategy package regression tests pass | ✅ 12/12 focused tests passed after template refinement; dedicated template contract test pending |
+| 6 | Template compiles and strategy package regression tests pass | ✅ Compiler/template compatibility 5/5 plus dedicated template contract/behavior suite 7/7 on 2026-12-20 |
 | 7 | `node --check` passes on all modified JS files | ✅ Pass |
 | 8 | `git diff --check` passes | ✅ Pass |
 | 9 | No duplicate template ownership | ✅ `utils/template.txt` removed |
-| 10 | Generated template validates against package Strategy and current lifecycle | ✅ In-memory generated-class smoke validation passed; dedicated behavior test pending |
+| 10 | Generated template validates against package Strategy and current lifecycle | ✅ Dedicated behavior suite verifies lifecycle hooks, warm-up, EMA entry/exit, state, plots and marks; 7/7 pass on 2026-12-20 |
 
 ## Scope Compliance
 
@@ -91,13 +94,13 @@
 | Task file | `plans/tasks/P3-strategy-authoring-surface.md` — COMPLETE |
 | Roadmap P2 row | Updated to DONE with PR #82 and merge SHA `f71fdfcfd7f2241c1d7ac337caff7916e7523c9b` |
 | Roadmap ENGINE-02B-P0-1 row | Updated to DONE with PR #66 and merge SHA `da7dfd63f1c94c2d7657945ef91635f8808b9639` |
-| Roadmap P3 row | Set to IN PROGRESS with branch `p3-strategy-authoring-surface` |
+| Roadmap P3 row | IN PROGRESS; isolated branch `fix/p3-strategy-authoring-surface-20261220`; PR pending; compiler suite 5/5 and template suite 7/7 PASS |
 | Completed workstreams table | P2 and ENGINE-02B-P0-1 added with merge SHAs |
 | Next workstream | P4 — repatriate `utils/strategy`; P5 remains the subsequent legacy deletion stage |
 
 ## Remaining Limitations
 
-- P3 PR not yet created/submitted — implementation has been migrated into the main checkout and awaits review/PR creation
+- P3-only clean branch is prepared and focused tests pass; PR not yet created because no commit/push has been authorized
 - `::demo` deletion blocked on D4 approval
 - `utils/BaseStrategy.js` deletion deferred to P5
 - `utils/strategy/*` repatriation deferred to P4

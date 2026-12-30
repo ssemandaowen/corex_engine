@@ -47,6 +47,8 @@ export const StrategyDetailSchema = z.object({
     description: z.string().nullable().optional(),
     schema: ParamSchemaMap.default({}),
     params: z.record(z.string(), z.unknown()).default({}),
+    symbols: z.array(z.string()).optional(),
+    schemaStatus: z.string().optional(),
     scriptHash: z.string().nullable().optional(),
     createdAt: z.number().nullable().optional(),
     updatedAt: z.number().nullable().optional(),
@@ -85,6 +87,8 @@ export const StrategySaveResponseSchema = z.object({
     description: z.string().nullable().optional(),
     schema: ParamSchemaMap.default({}),
     params: z.record(z.string(), z.unknown()).default({}),
+    symbols: z.array(z.string()).optional(),
+    schemaStatus: z.string().optional(),
     updatedAt: z.number().nullable().optional(),
   }),
 });
@@ -94,6 +98,7 @@ export const StrategySchemaStateResponseSchema = z.object({
   payload: z.object({
     status: z.string(),
     schema: ParamSchemaMap.default({}),
+    symbols: z.array(z.string()).optional(),
     error: z.string().optional(),
   }),
 });

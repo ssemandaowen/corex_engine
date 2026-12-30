@@ -54,7 +54,8 @@ function buildResolver(row = connection(), historicalVersions = {}) {
         resolver: new ConnectionRuntimeResolver({
             settingsService,
             providerManifest: manifests,
-            connectorSchemas: schemas
+            connectorSchemas: schemas,
+            installationRepository: { isInstalledForAccount: jest.fn(async () => true) }
         }),
         settingsService
     };
@@ -166,6 +167,16 @@ describe("ConnectionRuntimeResolver", () => {
             connectionId: "conn-a",
             purpose: "data"
         })).rejects.toMatchObject({ code: "CONNECTION_NOT_ACTIVE" });
+    });
+
+    test("rejects a connector that is no longer installed by the account owner", async () => {
+        const { resolver } = buildResolver();
+        resolver.installationRepository.isInstalledForAccount.mockResolvedValue(false);
+        await expect(resolver.resolve({
+            accountId: "account-a",
+            connectionId: "conn-a",
+            purpose: "data"
+        })).rejects.toMatchObject({ code: "CONNECTION_PLUGIN_NOT_INSTALLED" });
     });
 
     test("rejects selecting an execution connector for market data", async () => {

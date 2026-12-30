@@ -48,17 +48,14 @@ const WS_MAX_BUFFER_MISSES = Math.max(
 );
 
 /**
- * FIX (Owen, Jul 2026): Unaddressed SYSTEM_LOG / SYSTEM_ERROR events were being
- * dropped for every client whose role wasn't exactly "admin". On a single-operator
- * deployment this silently hid ALL general system/startup logs from the only user,
- * leaving just the two hardcoded placeholder lines seeded in the frontend store.
- * Default is now OFF (visible to every authenticated client). Set
- * COREX_WS_SYSTEM_LOGS_ADMIN_ONLY=true to restore the old admin-only behavior
- * (e.g. for a real multi-tenant deployment where you don't want every user
- * seeing server-wide diagnostic noise).
+ * Unscoped SYSTEM_LOG / SYSTEM_ERROR events can contain process-wide provider,
+ * worker, filesystem and infrastructure details. They are admin-only by default.
+ * Events carrying an authenticated userId remain scoped to that user. A single-
+ * operator deployment may explicitly opt into global logs with
+ * COREX_WS_SYSTEM_LOGS_ADMIN_ONLY=false.
  */
-const WS_SYSTEM_LOGS_ADMIN_ONLY = ["1", "true", "yes", "on"].includes(
-    String(process.env.COREX_WS_SYSTEM_LOGS_ADMIN_ONLY || "false").trim().toLowerCase()
+const WS_SYSTEM_LOGS_ADMIN_ONLY = !["0", "false", "no", "off"].includes(
+    String(process.env.COREX_WS_SYSTEM_LOGS_ADMIN_ONLY || "true").trim().toLowerCase()
 );
 
 const WS_GLOBAL_EVENT_TYPES = new Set([
@@ -637,7 +634,6 @@ class Broadcaster {
             const usedMem  = totalMem - freeMem;
             const ramPct   = totalMem > 0 ? (usedMem / totalMem) * 100 : 0;
 
-            const marketStatus  = getMarketStatus();
             const rawStrategies = typeof loader.listStrategies === "function"
                 ? loader.listStrategies()
                 : [];
@@ -661,11 +657,7 @@ class Broadcaster {
                     ramTotalMb: (totalMem / 1024 / 1024).toFixed(0),
                     ramPct:     ramPct.toFixed(1)
                 },
-                connectivity: {
-                    marketData:       marketConnectivityLabel(marketStatus),
-                    marketDataDetail: marketStatus,
-                    latency:      marketStatus.lastLatency || 0
-                }
+                connectivity: null
             };
 
             // Group strategies by user once per tick — avoids repeated filtering per client.
@@ -685,6 +677,15 @@ class Broadcaster {
                 if (payloadCache.has(userId)) return payloadCache.get(userId);
 
                 const uid  = String(userId || "").trim();
+                const userMarketStatus = getMarketStatus(uid ? { userId: uid } : {});
+                const systemStatus = {
+                    ...sharedSystemStatus,
+                    connectivity: {
+                        marketData: marketConnectivityLabel(userMarketStatus),
+                        marketDataDetail: userMarketStatus,
+                        latency: userMarketStatus.lastLatency || 0
+                    }
+                };
                 const list = uid ? (strategiesByUser.get(uid) || []) : rawStrategies;
                 const strategies = uid
                     ? list.map((s) => ({
@@ -694,7 +695,7 @@ class Broadcaster {
                     }))
                     : list;
 
-                const payload = { systemStatus: sharedSystemStatus, pulse: sharedSystemStatus, strategies, accounts: null };
+                const payload = { systemStatus, pulse: systemStatus, strategies, accounts: null };
                 const msg = this._stringifyWsMessage(
                     WS_EVENT_TYPES.STATUS_UPDATE,
                     payload,
@@ -723,21 +724,6 @@ class Broadcaster {
         if (!this.wss?.clients) return;
 
         try {
-            const marketStatus = getMarketStatus();
-            const brokerInfo   = {
-                provider: marketStatus.provider || "No active runtime provider",
-                source: marketStatus.source || "runtime-provider-instances",
-                connected:            !!marketStatus.connected,
-                websocketEnabled:     !!marketStatus.websocketEnabled,
-                state:                marketConnectivityLabel(marketStatus),
-                lastLatency:          Number(marketStatus.lastLatency          || 0),
-                reconnectAttempts:    Number(marketStatus.reconnectAttempts    || 0),
-                nextReconnectAt:      Number(marketStatus.nextReconnectAt      || 0),
-                lastDisconnectAt:     Number(marketStatus.lastDisconnectAt     || 0),
-                lastDisconnectReason: marketStatus.lastDisconnectReason        || null,
-                symbols:              Array.isArray(marketStatus.symbols) ? marketStatus.symbols : []
-            };
-
             // Guard: engine may be undefined during early shutdown or tests
             if (!engine || typeof engine.getFeedMetrics !== "function") {
                 logger.debug("[WS] FEED_METRICS skipped: engine.getFeedMetrics unavailable");
@@ -746,11 +732,45 @@ class Broadcaster {
 
             const engineMetrics = engine.getFeedMetrics();
             const buildMessage = (userId) => {
+                const marketStatus = getMarketStatus(userId ? { userId } : {});
+                const brokerInfo = {
+                    provider: marketStatus.provider || "No active runtime provider",
+                    source: marketStatus.source || "runtime-provider-instances",
+                    connected: !!marketStatus.connected,
+                    websocketEnabled: !!marketStatus.websocketEnabled,
+                    state: marketConnectivityLabel(marketStatus),
+                    lastLatency: Number(marketStatus.lastLatency || 0),
+                    reconnectAttempts: Number(marketStatus.reconnectAttempts || 0),
+                    nextReconnectAt: Number(marketStatus.nextReconnectAt || 0),
+                    lastDisconnectAt: Number(marketStatus.lastDisconnectAt || 0),
+                    lastDisconnectReason: marketStatus.lastDisconnectReason || null,
+                    symbols: Array.isArray(marketStatus.symbols) ? marketStatus.symbols : []
+                };
                 // Feed health is global, but runtime rows are account-owned.
                 // Never fan another user's runtime/account identifiers to this client.
+                const strategies = (engineMetrics.strategies || []).filter((runtime) => runtime.userId === userId);
+                const runtimePrefix = userId ? `${userId}::` : "__NO_USER_SCOPE__";
+                const deliveryRuntimes = (engineMetrics.delivery?.runtimes || []).filter((runtime) =>
+                    String(runtime.runtimeId || "").startsWith(runtimePrefix)
+                );
+                const sumRuntimeMetric = (key) => deliveryRuntimes.reduce(
+                    (sum, runtime) => sum + Math.max(0, Number(runtime[key] || 0)),
+                    0
+                );
+                // Do not spread engineMetrics: it contains global provider,
+                // symbol, tick-delivery and execution counters from every tenant.
                 const scopedEngineMetrics = {
-                    ...engineMetrics,
-                    strategies: (engineMetrics.strategies || []).filter((runtime) => runtime.userId === userId),
+                    status: engineMetrics.status,
+                    startedAt: engineMetrics.startedAt,
+                    uptimeMs: engineMetrics.uptimeMs,
+                    strategies,
+                    delivery: {
+                        matchedRuntimeTicks: sumRuntimeMetric("receivedTicks"),
+                        processedRuntimeTicks: sumRuntimeMetric("processedTicks"),
+                        failedRuntimeTicks: sumRuntimeMetric("failedTicks"),
+                        activeSubscriptions: strategies.length,
+                        runtimes: deliveryRuntimes
+                    }
                 };
                 return this._stringifyWsMessage(
                     WS_EVENT_TYPES.FEED_METRICS,

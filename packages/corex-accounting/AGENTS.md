@@ -20,10 +20,13 @@ Package: `corex-accounting` — the authoritative accounting domain contract.
 
 ## Phase boundary
 - A1 (complete): value objects, exact arithmetic, book/instrument/currency contracts, journal command validation, lifecycle and idempotency.
-- A2 (implemented, review pending): pure posting/reversal use-cases, ledger-account/chart contracts, rebuildable balance projections, lot ordering contracts and price/FX observation contracts.
-- A3-A8: PostgreSQL adapter, execution adapters, lot consumption/settlement, valuation snapshots/margin, backtest adapter, reconciliation and cutover. Do not add those concerns here without the owning phase task.
-- Do not add write APIs, migrations or UI figures before the corresponding phase is authorized.
-- A2 defines lot and valuation *contracts only*; cost basis, lot consumption, fees, settlement and margin calculations belong to A5/A6.
+- A2 (implemented): pure posting/reversal use-cases, ledger-account/chart contracts, rebuildable balance projections, lot ordering contracts and price/FX observation contracts.
+- A3 (implemented): PostgreSQL persistence, atomic journal/idempotency/outbox writes and incremental/rebuildable balance projections.
+- A4 (active): normalized LIVE/PAPER execution ingestion, PAPER account initialization, journal-derived account snapshots and exact initial-margin gating. The account snapshot is a read model; it does not create financial facts.
+- A5/A6 remain sequenced work: persisted lots/cost basis/fees/settlement, then complete multi-currency valuation, realized/unrealized P&L, exposure and asset-specific margin. Do not claim those capabilities from the A4 read model.
+- A7 integrates BACKTEST through isolated run-scoped books; A8 covers broker reconciliation and cutover.
+- Do not add migrations or API/UI figures outside the owning phase task.
+- The package remains pure: no database, clock, filesystem, network or environment access.
 
 ## Boundaries
 - No network, database, clock, randomness or environment access inside this package.

@@ -14,11 +14,11 @@ Package: `corex-broker-contract` — BrokerContract interface, drivers (Backtest
 This package defines the abstract broker interface and its concrete implementations:
 
 ```
-Strategy code → BrokerContract (interface)
-                    ↓
-            RuntimeBrokerFactory
-                    ↓
-    BacktestDriver | CoreXPaperDriver | MetaApiDriver
+User strategy code → normalized intent
+                     ↓
+       ExecutionAuthority (trusted engine)
+                     ↓
+          BrokerContract / driver
 ```
 
 ### Components
@@ -27,7 +27,7 @@ Strategy code → BrokerContract (interface)
 - `src/base/UnsupportedOperationError.js` — Typed error for unsupported operations
 - `src/RuntimeBrokerFactory` — Creates broker instances per (mode, symbol)
 - `src/drivers/BacktestDriver.js` — Historical simulation
-- `src/drivers/CoreXPaperDriver.js` — Virtual ledger paper trading
+- `src/drivers/CoreXPaperDriver.js` — PAPER fill simulation and execution adapter; reads all financial state from CoreX Accounting
 - `src/drivers/MetaApiDriver.js` — Live trading via MetaAPI/MT5
 - `src/connectors/MetaApiConnector.js` — MetaAPI connection
 - `src/connectors/MT5MQL5Connector.js` — MT5/MQL5 connection
@@ -38,8 +38,12 @@ Strategy code → BrokerContract (interface)
 
 ## Boundaries (do not violate without asking Owen)
 - BrokerContract interface: `submit`/`modify`/`cancel`/`query_status` are the primary async methods. `placeOrder`/`getPosition`/`getAccount` are deprecated delegates.
-- `CoreXPaperDriver` owns its local virtual ledger — never route paper through MetaAPI.
-- `MetaApiDriver`: Live mode — broker owns the ledger. `setCash`/`setInitialCash`/`resetAccount` return `false` (no-op).
+- **No driver owns a financial ledger.** CoreX Accounting is the sole financial authority for PAPER, LIVE and BACKTEST.
+- `CoreXPaperDriver` owns fill simulation and ephemeral execution metadata only. It must use the accounting state provider for account initialization, snapshots and margin decisions; it must await a POSTED journal before reporting a simulated fill as completed. It must not keep cash, positions, equity, P&L or trade-history ledgers.
+- `MetaApiDriver` reports identified broker executions and external account observations. Broker custody remains external, but CoreX financial state is journaled by CoreX Accounting. `setCash`/`setInitialCash`/`resetAccount` return `false`.
+- **Integration plugins and connections are distinct:** plugin installation/version/capabilities belong to Plugin Manager; URLs, API keys, broker accounts, local bridge endpoints and connection health belong to Connection Manager. Runtime pins an account + connection + plugin/settings version.
+- Broker plugins and local terminal bridges submit normalized execution events through the central accounting ingestion contract. They never mutate accounting journals or projections directly.
+- Never pass a broker/driver reference into user-authored strategy code. Strategy instances receive only immutable, minimal account/position snapshots; all strategy intents return to the trusted engine and are submitted through ExecutionAuthority. Direct driver submit is not a strategy API.
 - `SymbolNormalizer`: every driver AND every data source normalizes at its boundary before anything reaches the internal event bus.
 - `SharedFillSim`: single fill-simulation module shared by BacktestDriver and CoreXPaperDriver — never duplicate fill logic.
 - `RuntimeBrokerFactory`: same-symbol-one-driver rule enforced at session creation, not at order time.

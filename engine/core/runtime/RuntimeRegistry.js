@@ -119,6 +119,8 @@ class RuntimeRegistry {
             strategyName: entry.strategyName || runtimeId,
             actualState:  entry.actualState  || "ACTIVE",
             params:       entry.params       || {},
+            riskSettingsSnapshot: entry.riskSettingsSnapshot || null,
+            riskInitialAllocation: Number(entry.riskInitialAllocation ?? entry.broker.initialCash ?? 100000),
             startedAt:    entry.startedAt    || Date.now(),
         };
 
@@ -139,6 +141,7 @@ class RuntimeRegistry {
                         bus.emit(EVENTS.STRATEGY.PLOT_UPDATE, {
                             runtimeId,
                             series: delta.series || {},
+                            seriesMetadata: delta.seriesMetadata || {},
                             marks: delta.marks || [],
                             ts: Date.now()
                         }, { userId: runtimeEntry.userId, accountId: runtimeEntry.accountId, runtimeId, ts: Date.now() });

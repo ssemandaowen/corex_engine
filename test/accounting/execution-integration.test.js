@@ -134,6 +134,36 @@ describePostgres("ACCOUNTING-A4 real PostgreSQL execution ingestion", () => {
             source_system: "PAPER",
             source_event_id: event.executionId,
         });
+
+        const unvalued = await adapter.getAccountSnapshot({
+            userId,
+            tradingAccountId: paperAccountId,
+            mode: "PAPER",
+            leverage: "100",
+        });
+        expect(unvalued.balance).toBe("8914.75");
+        expect(unvalued.equity).toBeNull();
+        expect(unvalued.valuationStatus).toBe("MISSING");
+
+        const valued = await adapter.updatePriceObservation({
+            userId,
+            tradingAccountId: paperAccountId,
+            mode: "PAPER",
+            instrumentId: "fx:EURUSD",
+            price: "1.085",
+            currency: "USD",
+            observedAt: "2026-12-12T08:02:00.000Z",
+            source: "a4-integration-feed",
+            leverage: "100",
+        });
+        expect(valued.positions.EURUSD).toMatchObject({
+            side: "long",
+            quantity: "1000",
+            marketValue: "1085",
+        });
+        expect(valued.equity).toBe("9999.75");
+        expect(valued.usedMargin).toBe("10.85");
+        expect(valued.valuationStatus).toBe("FRESH");
     });
 
     test("duplicate delivery returns the same inbox row; conflicting content is rejected", async () => {

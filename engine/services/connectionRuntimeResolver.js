@@ -59,10 +59,11 @@ function codedError(code) {
  * never serialize, log, emit, or attach them to a job payload.
  */
 class ConnectionRuntimeResolver {
-    constructor({ settingsService, providerManifest, connectorSchemas } = {}) {
+    constructor({ settingsService, providerManifest, connectorSchemas, installationRepository } = {}) {
         this.settingsService = settingsService || require("@core/services/connectorSettingsService");
         this.providerManifest = providerManifest || require("../../packages/corex-market-data/src/ProviderManifest");
         this.connectorSchemas = connectorSchemas || this.settingsService.CONNECTOR_SCHEMAS || {};
+        this.installationRepository = installationRepository || require("@core/services/pluginInstallationService");
     }
 
     async resolve({ accountId, connectionId, purpose, expectedSettingsVersion } = {}) {
@@ -91,6 +92,9 @@ class ConnectionRuntimeResolver {
         const manifest = this.providerManifest.getManifest(connection.connectorType);
         if (!manifest) throw codedError("CONNECTION_PROVIDER_UNREGISTERED");
         if (manifest.axis !== axis) throw codedError("CONNECTION_PROVIDER_PURPOSE_MISMATCH");
+        if (!await this.installationRepository.isInstalledForAccount(account, connection.connectorType)) {
+            throw codedError("CONNECTION_PLUGIN_NOT_INSTALLED");
+        }
 
         const schema = this.connectorSchemas[connection.connectorType];
         if (!schema) throw codedError("CONNECTION_SCHEMA_UNAVAILABLE");

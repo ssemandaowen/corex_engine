@@ -1,8 +1,9 @@
 import { create } from "zustand";
-import type { ParamSpecMap, StrategyDiagnostic } from "../../../core/contracts/strategies";
+import type { ParamSpecMap, StrategyDiagnostic, StrategySummary } from "../../../core/contracts/strategies";
+import { disposeAllStrategyModels, disposeStrategyModel } from "../lib/modelDisposalRegistry";
 
 export type InspectorTab = "parameters" | "properties";
-export type DockTab = "diagnostics" | "runtime" | "activity";
+export type DockTab = "diagnostics" | "runtime" | "activity" | "history";
 export type DiagnosticsSource = "unsaved" | "saved";
 export type ValidationStatus = "unknown" | "valid" | "invalid";
 
@@ -74,6 +75,7 @@ interface WorkspaceState {
     params?: Record<string, unknown>;
     description?: string;
     symbols?: string[];
+    schemaStatus?: string;
   }) => void;
   setDiagnostics: (
     id: string,
@@ -82,13 +84,14 @@ interface WorkspaceState {
     status: ValidationStatus,
     schema?: ParamSpecMap,
     symbols?: string[],
+    schemaStatus?: string,
   ) => void;
   setStale: (id: string, staleAt: number | null) => void;
   updateParams: (id: string, params: Record<string, unknown>) => void;
   updateDescription: (id: string, description: string) => void;
-  /** Description saves bump the row's updated_at on the server. */
   applyMetadata: (id: string, description: string, updatedAt: number | null) => void;
   setSchema: (id: string, schema: ParamSpecMap, schemaStatus?: string) => void;
+  syncSummaryMetadata: (summaries: StrategySummary[]) => void;
   renameDoc: (oldId: string, newId: string, updatedAt?: number | null) => void;
   reloadedDoc: (id: string, patch: {
     code: string;
@@ -150,7 +153,6 @@ export const useStrategyWorkspace = create<WorkspaceState>((set) => ({
 
   openDoc: (doc) => set((state) => {
     if (state.docs[doc.id]) {
-      // Re-opening an already-open document must never clobber unsaved edits.
       return { activeId: doc.id };
     }
     return {
@@ -162,19 +164,22 @@ export const useStrategyWorkspace = create<WorkspaceState>((set) => ({
 
   setActive: (id) => set({ activeId: id }),
 
-  closeDoc: (id) => set((state) => {
-    const order = state.order.filter((item) => item !== id);
-    const docs = { ...state.docs };
-    delete docs[id];
-    const editorStates = { ...state.editorStates };
-    delete editorStates[id];
-    let activeId = state.activeId;
-    if (activeId === id) {
-      const index = state.order.indexOf(id);
-      activeId = order[index] || order[index - 1] || null;
-    }
-    return { docs, order, activeId, editorStates };
-  }),
+  closeDoc: (id) => {
+    disposeStrategyModel(id);
+    set((state) => {
+      const order = state.order.filter((item) => item !== id);
+      const docs = { ...state.docs };
+      delete docs[id];
+      const editorStates = { ...state.editorStates };
+      delete editorStates[id];
+      let activeId = state.activeId;
+      if (activeId === id) {
+        const index = state.order.indexOf(id);
+        activeId = order[index] || order[index - 1] || null;
+      }
+      return { docs, order, activeId, editorStates };
+    });
+  },
 
   updateCode: (id, code) => set((state) => {
     const doc = state.docs[id];
@@ -199,6 +204,7 @@ export const useStrategyWorkspace = create<WorkspaceState>((set) => ({
           params: patch.params ?? doc.params,
           description: patch.description ?? doc.description,
           symbols: patch.symbols ?? doc.symbols,
+          schemaStatus: patch.schemaStatus ?? doc.schemaStatus,
           diagnostics: [],
           diagnosticsSource: "saved",
           diagnosticsAt: Date.now(),
@@ -209,7 +215,7 @@ export const useStrategyWorkspace = create<WorkspaceState>((set) => ({
     };
   }),
 
-  setDiagnostics: (id, diagnostics, source, status, schema, symbols) => set((state) => {
+  setDiagnostics: (id, diagnostics, source, status, schema, symbols, schemaStatus) => set((state) => {
     const doc = state.docs[id];
     if (!doc) return {};
     return {
@@ -221,12 +227,9 @@ export const useStrategyWorkspace = create<WorkspaceState>((set) => ({
           diagnosticsSource: source,
           diagnosticsAt: Date.now(),
           validationStatus: status,
-          // An explicitly supplied schema always wins, including an empty one:
-          // "the compiler returned no parameters" must not leave an old schema
-          // from a previous revision on screen. A validation verdict describes
-          // the buffer, not the row revision, so it never clears staleAt.
           schema: schema !== undefined ? schema : doc.schema,
-          symbols: symbols ?? doc.symbols,
+          symbols: symbols !== undefined ? symbols : doc.symbols,
+          ...(schemaStatus ? { schemaStatus } : {}),
         },
       },
     };
@@ -245,30 +248,60 @@ export const useStrategyWorkspace = create<WorkspaceState>((set) => ({
     ...(schemaStatus ? { schemaStatus } : {}),
   })),
 
-  renameDoc: (oldId, newId, updatedAt) => set((state) => {
-    const doc = state.docs[oldId];
-    if (!doc) return {};
-    const renamed: OpenStrategyDoc = {
-      ...doc,
-      id: newId,
-      name: newId,
-      ...(updatedAt !== undefined ? { updatedAt } : {}),
-    };
-    const docs = { ...state.docs };
-    delete docs[oldId];
-    docs[newId] = renamed;
-    const editorStates = { ...state.editorStates };
-    if (editorStates[oldId]) {
-      editorStates[newId] = editorStates[oldId];
-      delete editorStates[oldId];
+  syncSummaryMetadata: (summaries) => set((state) => {
+    if (!state.order.length || !summaries.length) return {};
+    const byId = new Map(summaries.map((s) => [s.id, s]));
+    let changed = false;
+    const nextDocs = { ...state.docs };
+    for (const id of state.order) {
+      const doc = nextDocs[id];
+      const summary = byId.get(id);
+      if (!doc || !summary) continue;
+      // Only overwrite open doc summary metadata if buffer is clean, or when server symbols/schemaStatus changed
+      const dirty = doc.code !== doc.savedCode;
+      const symbolsChanged = JSON.stringify(doc.symbols) !== JSON.stringify(summary.symbols);
+      const statusChanged = summary.schemaStatus && summary.schemaStatus !== doc.schemaStatus;
+      if (!dirty && (symbolsChanged || statusChanged)) {
+        nextDocs[id] = {
+          ...doc,
+          symbols: summary.symbols,
+          schemaStatus: summary.schemaStatus || doc.schemaStatus,
+          schema: Object.keys(summary.schema).length ? summary.schema : doc.schema,
+          params: Object.keys(summary.params).length ? summary.params : doc.params,
+        };
+        changed = true;
+      }
     }
-    return {
-      docs,
-      editorStates,
-      order: state.order.map((item) => (item === oldId ? newId : item)),
-      activeId: state.activeId === oldId ? newId : state.activeId,
-    };
+    return changed ? { docs: nextDocs } : {};
   }),
+
+  renameDoc: (oldId, newId, updatedAt) => {
+    disposeStrategyModel(oldId);
+    set((state) => {
+      const doc = state.docs[oldId];
+      if (!doc) return {};
+      const renamed: OpenStrategyDoc = {
+        ...doc,
+        id: newId,
+        name: newId,
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
+      };
+      const docs = { ...state.docs };
+      delete docs[oldId];
+      docs[newId] = renamed;
+      const editorStates = { ...state.editorStates };
+      if (editorStates[oldId]) {
+        editorStates[newId] = editorStates[oldId];
+        delete editorStates[oldId];
+      }
+      return {
+        docs,
+        editorStates,
+        order: state.order.map((item) => (item === oldId ? newId : item)),
+        activeId: state.activeId === oldId ? newId : state.activeId,
+      };
+    });
+  },
 
   reloadedDoc: (id, patch) => set((state) => {
     const doc = state.docs[id];
@@ -303,16 +336,19 @@ export const useStrategyWorkspace = create<WorkspaceState>((set) => ({
   toggleExplorer: () => set((state) => ({ explorerOpen: !state.explorerOpen })),
   toggleInspector: () => set((state) => ({ inspectorOpen: !state.inspectorOpen })),
 
-  clearWorkspace: () => set({
-    docs: {},
-    order: [],
-    activeId: null,
-    inspectorTab: "parameters",
-    dockTab: "diagnostics",
-    dockOpen: true,
-    explorerOpen: true,
-    inspectorOpen: true,
-    editorStates: {},
-    editorPreferences: DEFAULT_EDITOR_PREFERENCES,
-  }),
+  clearWorkspace: () => {
+    disposeAllStrategyModels();
+    set({
+      docs: {},
+      order: [],
+      activeId: null,
+      inspectorTab: "parameters",
+      dockTab: "diagnostics",
+      dockOpen: true,
+      explorerOpen: true,
+      inspectorOpen: true,
+      editorStates: {},
+      editorPreferences: DEFAULT_EDITOR_PREFERENCES,
+    });
+  },
 }));

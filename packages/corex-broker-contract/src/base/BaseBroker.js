@@ -165,6 +165,20 @@ class BaseBroker extends EventEmitter {
         };
     }
 
+    /**
+     * Minimal immutable account view that is safe to pass to strategy code.
+     * Never expose broker configuration, credentials, identifiers or methods.
+     */
+    getStrategyAccountSnapshot() {
+        const account = this.getAccount();
+        const balance = account?.balance == null ? null : Number(account.balance);
+        const equity = account?.equity == null ? null : Number(account.equity);
+        return Object.freeze({
+            balance: Number.isFinite(balance) ? balance : null,
+            equity: Number.isFinite(equity) ? equity : null
+        });
+    }
+
     getMarginStatus() {
         const leverage = Number(this.config?.leverage) > 0 ? Number(this.config.leverage) : 1;
         const posSnap = this.getPositionSnapshot() || {};

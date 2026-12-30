@@ -92,6 +92,23 @@ describe("MarketFeed runtime dispatch (R2)", () => {
         expect(entry.instance.onFill).not.toHaveBeenCalled();
     });
 
+    test("syncs only the safe account snapshot before invoking strategy code", async () => {
+        const syncAccountSnapshot = jest.fn();
+        const onMarketData = jest.fn(() => null);
+        const safeSnapshot = Object.freeze({ balance: 1000, equity: 1100 });
+        const entry = makeEntry({
+            instance: { onMarketData, _syncAccountSnapshot: syncAccountSnapshot },
+            broker: { getStrategyAccountSnapshot: jest.fn(() => safeSnapshot) }
+        });
+        const feed = makeFeed();
+
+        await feed._feedRuntime(entry, TICK);
+
+        expect(entry.broker.getStrategyAccountSnapshot).toHaveBeenCalledTimes(1);
+        expect(syncAccountSnapshot).toHaveBeenCalledWith(safeSnapshot);
+        expect(syncAccountSnapshot.mock.invocationCallOrder[0]).toBeLessThan(onMarketData.mock.invocationCallOrder[0]);
+    });
+
     test("isolates onFill exceptions", async () => {
         const entry = makeEntry();
         entry.instance.onFill.mockImplementation(() => { throw new Error("fill blew up"); });

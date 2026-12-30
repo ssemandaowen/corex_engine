@@ -3,7 +3,6 @@
 const crypto = require("crypto");
 const { MessageEnvelope, REASON_CODES } = require("./MessageEnvelope");
 const { SocketXConnection } = require("./SocketXConnection");
-const { RiskGateway } = require("./RiskGateway");
 const { parseAccountId } = require("../account/AccountId");
 const { Account } = require("../account/Account");
 
@@ -14,11 +13,12 @@ class SocketXServer {
         SocketXServer._authVerifier = verifier;
     }
 
-    constructor({ transport, onConnection, onCommand, accountResolver } = {}) {
+    constructor({ transport, onConnection, onCommand, accountResolver, identityResolver } = {}) {
         this.transport = transport;
         this.onConnection = onConnection || (() => {});
-        this.onCommand = onCommand || (() => {});
+        this.onCommand = typeof onCommand === "function" ? onCommand : null;
         this.accountResolver = accountResolver || null;
+        this.identityResolver = identityResolver || null;
         this.connections = new Map();
         this.runtimeIdClaims = new Map();
         this.runtimeIdDedup = new Map();
@@ -83,6 +83,22 @@ class SocketXServer {
 
             if (envelope.type === "event" && envelope.payload.eventType === "PONG") {
                 connection.resetPongCount();
+                return;
+            }
+
+            const commandAccountId = envelope.scope?.accountId || envelope.payload.accountId;
+            const commandRuntimeId = envelope.scope?.runtimeId || envelope.payload.runtimeId || envelope.runtimeId;
+            const accountMismatch = commandAccountId && commandAccountId !== connection.accountId;
+            const runtimeMismatch = commandRuntimeId !== connection.runtimeId && commandRuntimeId !== connection.accountId;
+            if (accountMismatch || runtimeMismatch) {
+                const reject = MessageEnvelope.reject({
+                    runtimeId: connection.runtimeId,
+                    mode: connection.mode,
+                    originalMessageId: envelope.messageId,
+                    reasonCode: "UNAUTHORIZED",
+                    reasonMessage: "Command identity does not match the authenticated connection",
+                });
+                sendEnvelope(reject);
                 return;
             }
 
@@ -173,50 +189,28 @@ class SocketXServer {
                 return;
             }
 
-            this.recordMessageProcessed(connection.runtimeId, envelope.messageId);
-
-            const ack = MessageEnvelope.ack({
-                runtimeId: connection.runtimeId,
-                mode: connection.mode,
-                originalMessageId: envelope.messageId,
-            });
-            sendEnvelope(ack);
-
             try {
-                const result = await RiskGateway.submit({ connection, command: envelope });
-
-                if (result.status === "FILLED") {
-                    const fill = MessageEnvelope.fill({
-                        runtimeId: connection.runtimeId,
-                        mode: connection.mode,
-                        originalMessageId: envelope.messageId,
-                        orderId: result.orderId,
-                        positionId: result.orderId,
-                        symbol: envelope.payload.symbol,
-                        side: envelope.payload.action,
-                        quantity: envelope.payload.quantity,
-                        fillPrice: result.avgFillPrice,
-                    });
-                    sendEnvelope(fill);
-                } else if (result.status === "REJECTED") {
-                    const reject = MessageEnvelope.reject({
-                        runtimeId: connection.runtimeId,
-                        mode: connection.mode,
-                        originalMessageId: envelope.messageId,
-                        reasonCode: result.reasonCode || "BROKER_ERROR",
-                        reasonMessage: result.reason || "Command rejected",
-                    });
-                    sendEnvelope(reject);
+                if (!this.onCommand) {
+                    throw Object.assign(new Error("SOCKETX_INBOX_NOT_CONFIGURED"), { reasonCode: "BROKER_ERROR" });
                 }
+                const submitted = await this.onCommand(connection, envelope);
+                const operation = submitted?.operation || submitted;
+                this.recordMessageProcessed(connection.runtimeId, envelope.messageId);
 
-                await this.onCommand(connection, envelope, result);
+                sendEnvelope(MessageEnvelope.ack({
+                    runtimeId: connection.runtimeId,
+                    mode: connection.mode,
+                    originalMessageId: envelope.messageId,
+                    operationId: operation?.operationId || submitted?.job?.id || null,
+                    status: operation?.status || "QUEUED",
+                }));
             } catch (err) {
                 const reject = MessageEnvelope.reject({
                     runtimeId: connection.runtimeId,
                     mode: connection.mode,
                     originalMessageId: envelope.messageId,
-                    reasonCode: "BROKER_ERROR",
-                    reasonMessage: err.message,
+                    reasonCode: err?.reasonCode || "BROKER_ERROR",
+                    reasonMessage: err?.message || "Command could not be durably accepted",
                 });
                 sendEnvelope(reject);
             }
@@ -238,7 +232,9 @@ class SocketXServer {
     }
 
     async _handleHello(connection, envelope, sendEnvelope) {
-        const accountId = envelope.payload.accountId || envelope.runtimeId;
+        const accountId = envelope.payload.accountId || envelope.scope?.accountId || null;
+        const runtimeInEnvelope = envelope.payload.runtimeId || envelope.scope?.runtimeId;
+        const requestedRuntimeId = runtimeInEnvelope || (parseAccountId(String(envelope.runtimeId || "")).valid ? null : envelope.runtimeId);
         const role = envelope.payload.role || "controller";
         const mode = (envelope.mode || "paper").toLowerCase();
         const authToken = envelope.payload.authToken || null;
@@ -273,59 +269,93 @@ class SocketXServer {
 
         let accountType = parsed.type;
         let accountUserId = null;
-        if (this.accountResolver) {
-            const resolved = await this.accountResolver(accountId);
-            if (!resolved) {
+        let authResult = null;
+        let resolvedIdentity = null;
+
+        if (this.identityResolver) {
+            try {
+                resolvedIdentity = await this.identityResolver.resolve({
+                    authToken,
+                    accountId,
+                    runtimeId: requestedRuntimeId,
+                });
+                if (String(resolvedIdentity?.accountId || "") !== String(accountId)
+                    || String(resolvedIdentity?.runtimeId || "") !== String(requestedRuntimeId || "")) {
+                    throw Object.assign(new Error("RESOLVED_IDENTITY_MISMATCH"), { reasonCode: "UNAUTHORIZED" });
+                }
+                accountType = resolvedIdentity.account?.type || accountType;
+                accountUserId = resolvedIdentity.userId || null;
+            } catch (err) {
                 const reject = MessageEnvelope.reject({
-                    runtimeId: accountId,
+                    runtimeId: requestedRuntimeId || accountId || "unknown",
                     mode,
                     originalMessageId: envelope.messageId,
-                    reasonCode: "NOT_FOUND",
-                    reasonMessage: "Account not found",
+                    reasonCode: err.reasonCode || "UNAUTHORIZED",
+                    reasonMessage: err.message,
                 });
                 sendEnvelope(reject);
                 this._closeSocket(connection);
                 return;
             }
-            accountType = resolved.type;
-            accountUserId = resolved.userId || null;
-        }
-
-        const authResult = SocketXServer._verifyToken(authToken);
-        if (!authResult.ok) {
-            const reject = MessageEnvelope.reject({
-                runtimeId: accountId,
-                mode,
-                originalMessageId: envelope.messageId,
-                reasonCode: "UNAUTHORIZED",
-                reasonMessage: `Authentication required: ${authResult.error}`,
-            });
-            sendEnvelope(reject);
-            this._closeSocket(connection);
-            return;
-        }
-
-        if (accountUserId && accountUserId !== authResult.userId) {
-            const reject = MessageEnvelope.reject({
-                runtimeId: accountId,
-                mode,
-                originalMessageId: envelope.messageId,
-                reasonCode: "UNAUTHORIZED",
-                reasonMessage: "Account does not belong to authenticated user",
-            });
-            sendEnvelope(reject);
-            this._closeSocket(connection);
-            return;
-        }
-
-        const resolvedMode = accountType === "live" ? "live" : "paper";
-
-        if (role === "controller") {
-            if (this.runtimeIdClaims.has(accountId)) {
-                const existingConnId = this.runtimeIdClaims.get(accountId);
-                if (existingConnId !== connection.id && this.connections.has(existingConnId)) {
+        } else {
+            if (this.accountResolver) {
+                const resolved = await this.accountResolver(accountId);
+                if (!resolved) {
                     const reject = MessageEnvelope.reject({
                         runtimeId: accountId,
+                        mode,
+                        originalMessageId: envelope.messageId,
+                        reasonCode: "NOT_FOUND",
+                        reasonMessage: "Account not found",
+                    });
+                    sendEnvelope(reject);
+                    this._closeSocket(connection);
+                    return;
+                }
+                accountType = resolved.type;
+                accountUserId = resolved.userId || null;
+            }
+
+            const verification = SocketXServer._verifyToken(authToken);
+            authResult = verification && typeof verification.then === "function"
+                ? await verification
+                : verification;
+            if (!authResult.ok) {
+                const reject = MessageEnvelope.reject({
+                    runtimeId: accountId,
+                    mode,
+                    originalMessageId: envelope.messageId,
+                    reasonCode: "UNAUTHORIZED",
+                    reasonMessage: `Authentication required: ${authResult.error}`,
+                });
+                sendEnvelope(reject);
+                this._closeSocket(connection);
+                return;
+            }
+
+            if (accountUserId && accountUserId !== authResult.userId) {
+                const reject = MessageEnvelope.reject({
+                    runtimeId: requestedRuntimeId || accountId || "unknown",
+                    mode,
+                    originalMessageId: envelope.messageId,
+                    reasonCode: "UNAUTHORIZED",
+                    reasonMessage: "Account does not belong to authenticated user",
+                });
+                sendEnvelope(reject);
+                this._closeSocket(connection);
+                return;
+            }
+        }
+
+        const resolvedMode = String(resolvedIdentity?.mode || (accountType === "live" ? "LIVE" : "PAPER")).toLowerCase();
+
+        if (role === "controller") {
+            const claimedAccountId = resolvedIdentity?.accountId || accountId;
+            if (this.runtimeIdClaims.has(claimedAccountId)) {
+                const existingConnId = this.runtimeIdClaims.get(claimedAccountId);
+                if (existingConnId !== connection.id && this.connections.has(existingConnId)) {
+                    const reject = MessageEnvelope.reject({
+                        runtimeId: resolvedIdentity?.runtimeId || requestedRuntimeId || claimedAccountId,
                         mode: resolvedMode,
                         originalMessageId: envelope.messageId,
                         reasonCode: "SESSION_CONFLICT",
@@ -336,7 +366,7 @@ class SocketXServer {
                     return;
                 }
             }
-            this.runtimeIdClaims.set(accountId, connection.id);
+            this.runtimeIdClaims.set(claimedAccountId, connection.id);
         } else {
             const observers = this.accountObservers.get(accountId) || new Set();
             const maxObservers = (Account && Account.DEFAULT_LIMITS && Account.DEFAULT_LIMITS.observersPerAccount) || 5;
@@ -356,18 +386,20 @@ class SocketXServer {
             this.accountObservers.set(accountId, observers);
         }
 
-        connection.runtimeId = accountId;
+        connection.accountId = resolvedIdentity?.accountId || accountId;
+        connection.userId = resolvedIdentity?.userId || authResult?.userId || accountUserId;
+        connection.runtimeId = resolvedIdentity?.runtimeId || requestedRuntimeId || accountId;
         connection.mode = resolvedMode;
         connection.role = role;
         connection.isClaimed = true;
 
         connection.startHeartbeat();
 
-        const ack = MessageEnvelope.helloAck({ runtimeId: accountId, mode: resolvedMode });
+        const ack = MessageEnvelope.helloAck({ runtimeId: connection.runtimeId, mode: resolvedMode });
         sendEnvelope(ack);
 
         const snapshot = MessageEnvelope.snapshot({
-            runtimeId: accountId,
+            runtimeId: connection.runtimeId,
             mode: resolvedMode,
             positions: [],
             orders: [],
@@ -376,6 +408,65 @@ class SocketXServer {
         sendEnvelope(snapshot);
 
         this.onConnection(connection);
+    }
+
+    publishOperation(operation = {}) {
+        const accountId = String(operation.accountId || "");
+        const runtimeId = String(operation.runtimeId || "");
+        const messageId = String(operation.messageId || "");
+        const result = operation.result && typeof operation.result === "object" ? operation.result : {};
+        const status = String(operation.status || operation.operationStatus || "UNKNOWN").toUpperCase();
+        const delivered = [];
+
+        for (const connection of this.connections.values()) {
+            if (!connection.isClaimed || connection.role === "observer" && !connection.accountId) continue;
+            if (accountId && String(connection.accountId || "") !== accountId) continue;
+            if (runtimeId && String(connection.runtimeId || "") !== runtimeId) continue;
+
+            let envelope;
+            if (status === "REJECTED" || status === "FAILED") {
+                envelope = MessageEnvelope.reject({
+                    runtimeId: connection.runtimeId,
+                    mode: connection.mode,
+                    originalMessageId: messageId,
+                    reasonCode: result.reasonCode || operation.reasonCode || operation.error || "BROKER_ERROR",
+                    reasonMessage: result.reason || operation.error || status,
+                });
+            } else if (String(result.status || "").toUpperCase() === "FILLED") {
+                envelope = MessageEnvelope.fill({
+                    runtimeId: connection.runtimeId,
+                    mode: connection.mode,
+                    originalMessageId: messageId,
+                    orderId: result.orderId,
+                    positionId: result.orderId,
+                    symbol: result.symbol || operation.envelope?.payload?.symbol,
+                    side: result.side || operation.envelope?.payload?.action,
+                    quantity: result.quantity || operation.envelope?.payload?.quantity,
+                    fillPrice: result.avgFillPrice,
+                });
+            } else {
+                envelope = MessageEnvelope.createEvent({
+                    runtimeId: connection.runtimeId,
+                    mode: connection.mode,
+                    eventType: "OPERATION_STATUS",
+                    payload: {
+                        originalMessageId: messageId,
+                        operationId: operation.operationId || null,
+                        status,
+                        reasonCode: operation.reasonCode || result.reasonCode || null,
+                    },
+                });
+            }
+
+            try {
+                connection.socket.send(JSON.stringify(envelope.toJSON()));
+                delivered.push(connection.id);
+            } catch {
+                // A disconnected socket cannot receive the event; durable status remains queryable.
+            }
+        }
+
+        return delivered;
     }
 
     _validateRole(role) {
@@ -418,12 +509,12 @@ class SocketXServer {
     }
 
     _removeObserver(connection) {
-        if (connection.role !== "observer" || !connection.runtimeId) return;
-        const observers = this.accountObservers.get(connection.runtimeId);
+        if (connection.role !== "observer" || !connection.accountId) return;
+        const observers = this.accountObservers.get(connection.accountId);
         if (observers) {
             observers.delete(connection.id);
             if (observers.size === 0) {
-                this.accountObservers.delete(connection.runtimeId);
+                this.accountObservers.delete(connection.accountId);
             }
         }
     }
@@ -436,10 +527,10 @@ class SocketXServer {
 
     _releaseClaim(connectionId) {
         const conn = this.connections.get(connectionId);
-        if (conn && conn.runtimeId) {
-            const claimant = this.runtimeIdClaims.get(conn.runtimeId);
+        if (conn && conn.accountId) {
+            const claimant = this.runtimeIdClaims.get(conn.accountId);
             if (claimant === connectionId) {
-                this.runtimeIdClaims.delete(conn.runtimeId);
+                this.runtimeIdClaims.delete(conn.accountId);
             }
         }
     }

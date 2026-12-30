@@ -176,7 +176,7 @@ class Strategy {
         );
         this.tfMs = this._getTFMs(this.timeframe);
 
-        this._brokerRef = null;
+        this._accountSnapshot = null;
         this._posSnapshot = { positions: {}, openCount: 0, totalUnrealized: 0 };
 
         this.env = Object.freeze({
@@ -243,8 +243,8 @@ class Strategy {
         this.__corexApi = Object.freeze(getStrategyApi(this));
     }
 
-    _attachRuntime({ broker, mode, runtimeId, symbol, instrument }) {
-        this._brokerRef = broker || null;
+    _attachRuntime({ accountSnapshot, positionSnapshot, mode, runtimeId, symbol, instrument }) {
+        this._syncAccountSnapshot(accountSnapshot);
         const m = String(mode || "UNKNOWN").toUpperCase();
         const resolved = instrument || this._corexInstrument || null;
         this.env = Object.freeze({
@@ -258,10 +258,28 @@ class Strategy {
                 ? { instrument: resolved, pipScale: resolved.pipScale, assetClass: resolved.assetClass }
                 : {}),
         });
-        if (broker && typeof broker.getPositionSnapshot === "function") {
-            this._posSnapshot = broker.getPositionSnapshot() ||
-                { positions: {}, openCount: 0, totalUnrealized: 0 };
+        if (positionSnapshot && typeof positionSnapshot === "object") {
+            this._syncPositionSnapshot(positionSnapshot);
         }
+    }
+
+    _syncAccountSnapshot(snapshot) {
+        if (!snapshot || typeof snapshot !== "object") {
+            this._accountSnapshot = null;
+            return;
+        }
+        // BrokerContract supplies a frozen, minimal view; reuse it on the hot
+        // path rather than allocating a second snapshot for every market tick.
+        if (Object.isFrozen(snapshot)) {
+            this._accountSnapshot = snapshot;
+            return;
+        }
+        const balance = snapshot.balance == null ? null : Number(snapshot.balance);
+        const equity = snapshot.equity == null ? null : Number(snapshot.equity);
+        this._accountSnapshot = Object.freeze({
+            balance: Number.isFinite(balance) ? balance : null,
+            equity: Number.isFinite(equity) ? equity : null
+        });
     }
 
     _syncPositionSnapshot(snapshot) {
@@ -286,12 +304,18 @@ class Strategy {
     }
 
     _captureAndShadowHooks() {
-        const hooks = ["onStart", "onBar", "onTick", "onFill", "onStop"];
+        const hooks = ["onStart", "onBar", "onTick", "onFill", "onStop", "onPlot"];
         for (const hook of hooks) {
             const fn = this[hook];
             if (typeof fn === "function" && fn !== Strategy.prototype[hook]) {
-                this._userHooks[hook] = fn.bind(this);
-                if (hook === "onBar") {
+                // onPlot is deliberately not bound to the Strategy instance.
+                // It is invoked with an undefined receiver so it cannot reach
+                // trading methods or private runtime state through `this`.
+                this._userHooks[hook] = hook === "onPlot" ? fn : fn.bind(this);
+                if (hook === "onPlot") {
+                    // Plot-only hook is never dispatched from _processData.
+                    // It is invoked explicitly by historical/live plot evaluators.
+                } else if (hook === "onBar") {
                     this.onBar = (packet) => this._processData(packet, { source: "bar" });
                 } else if (hook === "onTick") {
                     this.onTick = (packet) => this._processData(packet, { source: "tick" });
@@ -335,6 +359,39 @@ class Strategy {
         return this.dataManager.getActiveCandle(symbol);
     }
 
+    _evaluatePlotHistorical(frames) {
+        if (!Array.isArray(frames) || frames.length === 0) return { ok: false, points: 0 };
+        this._ensureInitialized();
+        if (typeof this._userHooks.onPlot !== "function") return { ok: true, points: 0, implemented: false };
+
+        let pointsBefore = this.plotBuffer ? this.plotBuffer.snapshotPointCount() : 0;
+        for (const frame of frames) {
+            if (!frame || typeof frame !== "object") continue;
+            const packet = frame.toPacket ? frame.toPacket() : frame;
+            // Indicators have already advanced once for this frame in the
+            // market-data/warmup pipeline. Plot-context construction is read-only.
+            const ctx = this._ctxBuilder.buildPlotContext(packet, true);
+            const result = Reflect.apply(this._userHooks.onPlot, undefined, [ctx, packet]);
+            if (result && typeof result.then === "function") {
+                this.log?.warn?.(`[${this.id}] onPlot returned Promise; plotting hooks must be synchronous`);
+            }
+        }
+        const pointsAfter = this.plotBuffer ? this.plotBuffer.snapshotPointCount() : 0;
+        return { ok: true, points: pointsAfter - pointsBefore, implemented: true };
+    }
+
+    _evaluatePlotLive(packet, isBar = true, indicatorFrame = null) {
+        this._ensureInitialized();
+        if (typeof this._userHooks.onPlot !== "function") return false;
+        const normalized = packet instanceof Frame ? packet.toPacket() : packet;
+        const ctx = this._ctxBuilder.buildPlotContext(normalized, isBar);
+        const result = Reflect.apply(this._userHooks.onPlot, undefined, [ctx, normalized]);
+        if (result && typeof result.then === "function") {
+            this.log?.warn?.(`[${this.id}] onPlot returned Promise; plotting hooks must be synchronous`);
+        }
+        return true;
+    }
+
     getLatestCandle(symbol = this.symbols[0]) {
         return this.dataManager.getLatest(symbol);
     }
@@ -342,6 +399,7 @@ class Strategy {
     getPlotDelta() {
         return this.plotBuffer ? this.plotBuffer.getPlotDelta() : { series: {}, marks: [] };
     }
+
 
     resetState() {
         this.dataManager?.data?.clear?.();
@@ -441,6 +499,9 @@ class Strategy {
         // One normalisation at Frame.load(); indicators advance only on closed bars.
         // ctx.price remains the current tick for intrabar risk/stop logic.
         const ctx = this._ctxBuilder.buildContext(hookPacket, hookIsBar, indicatorFrame);
+        if (hookIsBar && typeof this._evaluatePlotLive === "function") {
+            this._evaluatePlotLive(hookPacket, true, indicatorFrame);
+        }
         if (!this._started) {
             // Mark started before invoking onStart so a re-entrant packet or a
             // throwing hook can never fire onStart twice.
@@ -626,6 +687,7 @@ class Strategy {
     }
 
     onStart(ctx) {}
+    onPlot(ctx, bar) {}
     onStop(ctx) {}
     onFill(ctx, fill) {}
 }

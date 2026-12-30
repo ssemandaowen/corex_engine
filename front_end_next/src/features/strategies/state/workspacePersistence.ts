@@ -12,7 +12,7 @@ const WorkspaceSnapshotSchema = z.object({
   openStrategyIds: z.array(z.string().min(1).max(128)).max(100),
   activeStrategyId: z.string().min(1).max(128).nullable(),
   inspectorTab: z.enum(["parameters", "properties"]),
-  dockTab: z.enum(["diagnostics", "runtime", "activity"]),
+  dockTab: z.enum(["diagnostics", "runtime", "activity", "history"]),
   dockOpen: z.boolean(),
   explorerOpen: z.boolean(),
   inspectorOpen: z.boolean(),

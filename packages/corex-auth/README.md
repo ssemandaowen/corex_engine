@@ -130,9 +130,12 @@ retrieve → decryptString() → plaintext (or throws DecryptionError)
 
 | Behavior | Purpose |
 |----------|---------|
-| Already-encrypted values are not double-encrypted | Prevents corruption |
+| Already-encrypted values are passed through only after successful decryption | Prevents corruption and fake-prefix bypass |
 | Empty strings are not encrypted (warns instead) | Avoids false security |
-| Plaintext passthrough for non-prefixed values | Graceful degradation |
+| Encryption fails closed when current key is missing or malformed | Prevents plaintext credential writes |
+| Strict 32-byte hex / canonical base64 key validation | Rejects malformed non-empty keys |
+| Previous rotation key is validated when configured | Prevents silent fallback to invalid key material |
+| Plaintext passthrough for non-prefixed values during decryption only | Backward compatibility for legacy stored values; not an encryption fallback |
 | Typed `DecryptionError` on failure | Callers handle explicitly |
 | AAD-bound cipher context | Prevents ciphertext reuse across contexts |
 
@@ -142,11 +145,12 @@ retrieve → decryptString() → plaintext (or throws DecryptionError)
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `JWT_SECRET` | Yes (production) | HMAC signing key for JWTs |
+| `JWT_SECRET` | Required when default JWT signing/verification is used | Independent HMAC signing key. Production requires at least 32 bytes and 12 unique characters. No fallback is used. |
+| `ADMIN_SECRET` | Yes (production bootstrap) | Separate first-admin bootstrap key; never used for JWT signing. Production requires at least 32 bytes, 12 unique characters and a value distinct from JWT_SECRET and AUTH_KEY_PEPPER. |
+| `AUTH_KEY_PEPPER` | Yes (production) | Independent authentication-key pepper. Production requires at least 32 bytes and a value distinct from JWT_SECRET and ADMIN_SECRET. |
 | `COREX_SECRETS_KEY` | Yes (production) | AES-256 encryption key (32 bytes as hex or base64) |
 | `COREX_SECRETS_KEY_OLD` | No | Previous key for rotation reads |
-| `AUTH_TOKEN_TTL_SEC` | No | JWT lifetime in seconds (default: 2592000 = 30 days) |
-| `ADMIN_SECRET` | No | Fallback for `JWT_SECRET` in development |
+| `AUTH_TOKEN_TTL_SEC` | No | JWT lifetime in seconds (default: 2592000 = 30 days; retained intentionally) |
 
 ### Key Format
 

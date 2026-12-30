@@ -103,4 +103,23 @@ describe("PlotBuffer & Charting Primitives", () => {
 
         strat.destroy();
     });
+
+    test("ctx.plot accepts optional display metadata and PlotBuffer returns full snapshot", () => {
+        const buffer = new PlotBuffer({ maxSeriesCount: 10, maxPointsPerSeries: 100 });
+        buffer.plot("ema", 1.12, 1000);
+        buffer.plot("rsi", 42, 1000, { pane: "oscillator", min: 0, max: 100, color: "#6aaeff" });
+        buffer.plot("hist", 3, 1000, { pane: "histogram", type: "histogram", group: "macd" });
+
+        const delta = buffer.getPlotDelta();
+        expect(delta.series.ema).toEqual([{ time: 1000, value: 1.12 }]);
+        expect(delta.series.rsi).toEqual([{ time: 1000, value: 42 }]);
+        expect(delta.series.hist).toEqual([{ time: 1000, value: 3 }]);
+        expect(delta.seriesMetadata.ema.pane).toBe("overlay");
+        expect(delta.seriesMetadata.rsi).toMatchObject({ pane: "oscillator", min: 0, max: 100 });
+        expect(delta.seriesMetadata.hist).toMatchObject({ pane: "histogram", type: "histogram", group: "macd" });
+
+        const snapshot = buffer.getPlotSnapshot();
+        expect(snapshot.series.ema).toEqual([{ time: 1000, value: 1.12 }]);
+        expect(snapshot.seriesMetadata.rsi.pane).toBe("oscillator");
+    });
 });

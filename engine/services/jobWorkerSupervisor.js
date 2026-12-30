@@ -13,6 +13,53 @@ class JobWorkerSupervisor {
         this.stopping = false;
         this.restartTimer = null;
         this.restarts = 0;
+        this.socketXExecutionHandler = null;
+        this.socketXTerminalHandler = null;
+    }
+
+    setSocketXExecutionHandler(handler) {
+        this.socketXExecutionHandler = typeof handler === "function" ? handler : null;
+    }
+
+    setSocketXTerminalHandler(handler) {
+        this.socketXTerminalHandler = typeof handler === "function" ? handler : null;
+    }
+
+    async _handleSocketXExecutionRequest(child, message) {
+        const requestId = String(message?.requestId || "");
+        if (!requestId) return;
+
+        let payload;
+        try {
+            if (!this.socketXExecutionHandler) throw Object.assign(new Error("SOCKETX_EXECUTION_BRIDGE_NOT_CONFIGURED"), { code: "SOCKETX_EXECUTION_BRIDGE_NOT_CONFIGURED", retryable: true });
+            const result = await this.socketXExecutionHandler(message.payload || {});
+            payload = { result };
+        } catch (error) {
+            payload = {
+                error: {
+                    code: String(error?.code || error?.reasonCode || "SOCKETX_EXECUTION_FAILED"),
+                    message: String(error?.message || "Socket_X execution failed"),
+                    retryable: error?.retryable === true,
+                },
+                outcomeUnknown: error?.code === "SOCKETX_EXECUTION_OUTCOME_UNKNOWN",
+            };
+        }
+
+        try {
+            child.send({ type: "SOCKETX_EXECUTION_RESULT", requestId, payload });
+        } catch (error) {
+            log.warn(`Failed to return Socket_X execution response: ${error?.message || error}`);
+        }
+    }
+
+    _handleSocketXTerminal(message) {
+        const operation = message?.payload?.operation;
+        if (!operation || typeof operation !== "object") return;
+        try {
+            this.socketXTerminalHandler?.(operation);
+        } catch (error) {
+            log.warn(`Socket_X terminal event delivery failed: ${error?.message || error}`);
+        }
     }
 
     isRunning() {
@@ -49,6 +96,16 @@ class JobWorkerSupervisor {
 
         child.on("message", (msg) => {
             const type = String(msg?.type || "").trim().toUpperCase();
+            if (type === "SOCKETX_EXECUTION_REQUEST") {
+                this._handleSocketXExecutionRequest(child, msg).catch((error) => {
+                    log.error(`Socket_X execution IPC failed: ${error?.message || error}`);
+                });
+                return;
+            }
+            if (type === "SOCKETX_COMMAND_TERMINAL") {
+                this._handleSocketXTerminal(msg);
+                return;
+            }
             if (type !== "BACKTEST_PROGRESS") return;
             const payload = msg?.payload && typeof msg.payload === "object" ? msg.payload : {};
             const userId = String(payload.userId || "").trim();

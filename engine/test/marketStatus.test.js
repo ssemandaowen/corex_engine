@@ -62,6 +62,22 @@ describe("market-data health aggregation", () => {
         expect(marketConnectivityLabel(status)).toBe("RECONNECTING");
     });
 
+    test("does not include other users' global tick symbols in a scoped status", () => {
+        MarketFeed.getMetrics.mockReturnValue({ symbols: [{ symbol: "BTCUSD" }] });
+        MarketFeed.getProviderStatuses.mockReturnValue([{
+            provider: "Twelve Data",
+            connected: true,
+            state: "CONNECTED",
+            symbols: ["EURUSD"],
+            runtimes: [{ runtimeId: "user-a::Alpha", symbol: "EURUSD" }]
+        }]);
+
+        const status = getMarketStatus({ userId: "user-a" });
+
+        expect(status.symbols).toEqual(["EURUSD"]);
+        expect(status.runtimeStatuses.map((runtime) => runtime.runtimeId)).toEqual(["user-a::Alpha"]);
+    });
+
     test("reports a mixed provider fleet as degraded instead of disconnected", () => {
         MarketFeed.getProviderStatuses.mockReturnValue([
             { provider: "A", connected: true, state: "CONNECTED", runtimes: [] },

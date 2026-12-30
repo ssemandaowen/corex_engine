@@ -26,6 +26,13 @@ jest.mock("@data", () => {
     };
 });
 
+jest.mock("@core/services/accountingExecutionService", () => ({
+    handleFill: jest.fn(async () => ({ accepted: true, status: "POSTED" })),
+    ensureBacktestRun: jest.fn(async () => ({ bookId: "cancel-test-book" })),
+    updateBacktestPriceObservation: jest.fn(async () => ({ equity: "10000" })),
+    getBacktestSnapshot: jest.fn(async () => ({ equity: "10000" }))
+}));
+
 const { runEngineBacktest } = require("@core/services/backtestRunner");
 
 const PROVIDER_PIN = Object.freeze({

@@ -1,6 +1,6 @@
 "use strict";
 
-const { signToken, verifyToken, hashPassword, verifyPassword } = require("../src/AuthService");
+const { signToken, verifyToken, hashPassword, verifyPassword, validateProductionSecrets } = require("../src/AuthService");
 
 describe("AuthService", () => {
     const SECRET = "test-secret-key-for-unit-tests-only";
@@ -35,17 +35,41 @@ describe("AuthService", () => {
             expect(() => verifyToken("", SECRET)).toThrow("TOKEN_MISSING");
         });
 
-        test("uses default secret when none provided", () => {
+        test("uses the current JWT_SECRET when no explicit secret is provided", () => {
             const original = process.env.JWT_SECRET;
-            process.env.JWT_SECRET = "default-test-secret";
-            const token = signToken({ sub: "user1" });
-            const payload = verifyToken(token);
-            expect(payload.sub).toBe("user1");
-            if (original) {
-                process.env.JWT_SECRET = original;
-            } else {
-                delete process.env.JWT_SECRET;
+            try {
+                process.env.JWT_SECRET = "default-test-secret";
+                const token = signToken({ sub: "user1" });
+                const payload = verifyToken(token);
+                expect(payload.sub).toBe("user1");
+            } finally {
+                if (original === undefined) delete process.env.JWT_SECRET;
+                else process.env.JWT_SECRET = original;
             }
+        });
+
+        test("does not fall back to ADMIN_SECRET or a public hardcoded secret", () => {
+            const originalJwt = process.env.JWT_SECRET;
+            const originalAdmin = process.env.ADMIN_SECRET;
+            try {
+                delete process.env.JWT_SECRET;
+                process.env.ADMIN_SECRET = "separate-admin-secret";
+                expect(() => signToken({ sub: "user1" })).toThrow("JWT_SECRET_MISSING");
+            } finally {
+                if (originalJwt === undefined) delete process.env.JWT_SECRET;
+                else process.env.JWT_SECRET = originalJwt;
+                if (originalAdmin === undefined) delete process.env.ADMIN_SECRET;
+                else process.env.ADMIN_SECRET = originalAdmin;
+            }
+        });
+
+        test("rejects tokens declaring an unsupported signing algorithm", () => {
+            const token = signToken({ sub: "user1" }, SECRET, 3600);
+            const unsupportedHeader = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" }))
+                .toString("base64url");
+            const [, payload, signature] = token.split(".");
+            expect(() => verifyToken(`${unsupportedHeader}.${payload}.${signature}`, SECRET))
+                .toThrow("TOKEN_ALGORITHM_INVALID");
         });
     });
 
@@ -77,6 +101,40 @@ describe("AuthService", () => {
 
             expect(await verifyPassword("same-password", hash1)).toBe(true);
             expect(await verifyPassword("same-password", hash2)).toBe(true);
+        });
+    });
+
+    describe("validateProductionSecrets", () => {
+        const validSecrets = {
+            jwtSecret: "jwt-secret-0123456789-abcdefghijkl",
+            adminSecret: "admin-secret-9876543210-zyxwvutsrq",
+            authKeyPepper: "pepper-secret-abcdef0123456789-XYZ"
+        };
+
+        test("accepts distinct strong secrets", () => {
+            expect(validateProductionSecrets(validSecrets)).toEqual([]);
+        });
+
+        test("rejects short and low-diversity secrets", () => {
+            expect(validateProductionSecrets({
+                jwtSecret: "weak",
+                adminSecret: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                authKeyPepper: validSecrets.authKeyPepper
+            })).toEqual(expect.arrayContaining(["JWT_SECRET", "ADMIN_SECRET"]));
+        });
+
+        test("rejects reuse across secret purposes", () => {
+            expect(validateProductionSecrets({
+                jwtSecret: validSecrets.jwtSecret,
+                adminSecret: validSecrets.jwtSecret,
+                authKeyPepper: validSecrets.authKeyPepper
+            })).toEqual(expect.arrayContaining(["JWT_SECRET", "ADMIN_SECRET"]));
+        });
+
+        test("reports missing required secrets", () => {
+            expect(validateProductionSecrets({})).toEqual(
+                expect.arrayContaining(["JWT_SECRET", "ADMIN_SECRET", "AUTH_KEY_PEPPER"])
+            );
         });
     });
 });

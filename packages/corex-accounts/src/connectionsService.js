@@ -170,11 +170,11 @@ class ConnectionsService {
         return this._mapConnectionRow(rows?.[0]);
     }
 
-    async listConnections(accountId, { includeRevoked = false } = {}) {
+    async listConnections(accountId, { includeRevoked = false, includeDisabled = true } = {}) {
         if (!accountId) throw new Error("accountId is required");
         const { rows } = await this._pool.query(
             `SELECT connection_id, account_id, connector_type, status, credentials, config_json, settings_version
-             FROM connections WHERE account_id = $1 ${includeRevoked ? "" : "AND status = 'active'"}
+             FROM connections WHERE account_id = $1 ${includeRevoked ? "" : (includeDisabled ? "AND status IN ('active', 'disabled')" : "AND status = 'active'")}
              ORDER BY created_at ASC, connection_id ASC`,
             [accountId]
         );
@@ -203,6 +203,69 @@ class ConnectionsService {
         }));
     }
 
+    async updateConnectionConfig(connectionId, accountId, config = {}) {
+        if (!connectionId || !accountId) throw new Error("connectionId and accountId are required");
+        const client = await this._pool.connect();
+        try {
+            await client.query("BEGIN");
+            const currentResult = await client.query(
+                `SELECT connector_type, credentials, settings_version
+                 FROM connections
+                 WHERE connection_id = $1 AND account_id = $2
+                 FOR UPDATE`,
+                [connectionId, accountId]
+            );
+            const current = currentResult.rows?.[0];
+            if (!current) throw new Error("CONNECTION_NOT_FOUND");
+            const normalizedConfig = this._normalizeConfig(current.connector_type, config);
+            const storedCredentials = typeof current.credentials === "string"
+                ? JSON.parse(current.credentials)
+                : (current.credentials || {});
+            const allEncrypted = Object.values(storedCredentials).every((value) =>
+                typeof value === "string" && secretsVault.isEncryptedString(value)
+            );
+            if (!allEncrypted) throw new Error("CONNECTION_CREDENTIALS_NOT_ENCRYPTED");
+
+            const updated = await client.query(
+                `UPDATE connections
+                 SET config_json = $3::jsonb, settings_version = settings_version + 1
+                 WHERE connection_id = $1 AND account_id = $2
+                 RETURNING connection_id, settings_version`,
+                [connectionId, accountId, JSON.stringify(normalizedConfig)]
+            );
+            const result = updated.rows?.[0];
+            if (!result) throw new Error("CONNECTION_NOT_FOUND");
+            await client.query(
+                `INSERT INTO connection_settings_versions
+                    (connection_id, settings_version, config_json, credentials)
+                 VALUES ($1, $2, $3::jsonb, $4::jsonb)`,
+                [connectionId, Number(result.settings_version), JSON.stringify(normalizedConfig), JSON.stringify(storedCredentials)]
+            );
+            await client.query("COMMIT");
+            return { connectionId, settingsVersion: Number(result.settings_version) };
+        } catch (error) {
+            try { await client.query("ROLLBACK"); } catch (_) {}
+            throw error;
+        } finally {
+            client.release();
+        }
+    }
+
+    async updateConnectionStatus(connectionId, accountId, status) {
+        if (!connectionId || !accountId) throw new Error("connectionId and accountId are required");
+        const nextStatus = String(status || "").trim().toLowerCase();
+        if (!["active", "disabled"].includes(nextStatus)) throw new Error("CONNECTION_STATUS_INVALID");
+        const { rows } = await this._pool.query(
+            `UPDATE connections
+             SET status = $3
+             WHERE connection_id = $1 AND account_id = $2 AND status <> 'revoked'
+             RETURNING connection_id, status`,
+            [connectionId, accountId, nextStatus]
+        );
+        if (!rows?.[0]) throw new Error("CONNECTION_NOT_FOUND");
+        return { connectionId, status: rows[0].status };
+    }
+
     async revokeConnection(connectionId, accountId) {
         if (!connectionId || !accountId) throw new Error("connectionId and accountId are required");
         const { rowCount } = await this._pool.query(
@@ -211,6 +274,92 @@ class ConnectionsService {
             [connectionId, accountId]
         );
         return rowCount > 0;
+    }
+
+    /**
+     * Permanently delete an account-owned connection and all encrypted settings
+     * revisions. Non-stopped runtime pins block deletion; stopped runtime pins
+     * are detached only after a non-secret audit record is written.
+     */
+    async deleteConnection(connectionId, accountId) {
+        if (!connectionId || !accountId) throw new Error("connectionId and accountId are required");
+        const client = await this._pool.connect();
+        try {
+            await client.query("BEGIN");
+            const connectionResult = await client.query(
+                `SELECT connection_id, account_id, connector_type
+                 FROM connections
+                 WHERE connection_id = $1 AND account_id = $2
+                 FOR UPDATE`,
+                [connectionId, accountId]
+            );
+            const connection = connectionResult.rows?.[0];
+            if (!connection) {
+                await client.query("COMMIT");
+                return false;
+            }
+
+            const runtimeResult = await client.query(
+                `SELECT runtime_id, actual_state, data_connection_settings_version
+                 FROM strategy_runtimes
+                 WHERE data_connection_id = $1 AND account_id = $2
+                 FOR UPDATE`,
+                [connectionId, accountId]
+            );
+            const runtimes = runtimeResult.rows || [];
+            const dependentRuntimeIds = runtimes
+                .filter((runtime) => String(runtime.actual_state || "").toUpperCase() !== "STOPPED")
+                .map((runtime) => runtime.runtime_id);
+            if (dependentRuntimeIds.length) {
+                const error = new Error("CONNECTION_HAS_DEPENDENT_RUNTIMES");
+                error.code = "CONNECTION_HAS_DEPENDENT_RUNTIMES";
+                error.runtimeIds = dependentRuntimeIds;
+                throw error;
+            }
+
+            if (runtimes.length) {
+                await client.query(
+                    `INSERT INTO connection_deletion_runtime_audit
+                        (connection_id, account_id, connector_type, runtime_id,
+                         settings_version, runtime_state, deletion_reason)
+                     SELECT $1, $2, $3, runtime_id, data_connection_settings_version,
+                            actual_state, 'USER_REQUEST'
+                     FROM strategy_runtimes
+                     WHERE data_connection_id = $1 AND account_id = $2
+                     ON CONFLICT (connection_id, runtime_id) DO NOTHING`,
+                    [connectionId, accountId, connection.connector_type]
+                );
+                await client.query(
+                    `UPDATE strategy_runtimes
+                     SET data_connection_mode = 'UNRESOLVED',
+                         data_connection_id = NULL,
+                         data_connection_settings_version = NULL,
+                         updated_at = NOW()
+                     WHERE data_connection_id = $1 AND account_id = $2`,
+                    [connectionId, accountId]
+                );
+            }
+
+            await client.query(
+                "SELECT set_config('corex.allow_connection_settings_version_delete', 'on', true)"
+            );
+            await client.query(
+                "DELETE FROM connection_settings_versions WHERE connection_id = $1",
+                [connectionId]
+            );
+            const deleted = await client.query(
+                "DELETE FROM connections WHERE connection_id = $1 AND account_id = $2",
+                [connectionId, accountId]
+            );
+            if (!deleted.rowCount) throw new Error("CONNECTION_DELETE_RACE");
+            await client.query("COMMIT");
+            return { connectionId, deleted: true, detachedRuntimeCount: runtimes.length };
+        } catch (error) {
+            try { await client.query("ROLLBACK"); } catch (_) {}
+            throw error;
+        } finally {
+            client.release();
+        }
     }
 
     _normalizeConfig(connectorType, config = {}) {

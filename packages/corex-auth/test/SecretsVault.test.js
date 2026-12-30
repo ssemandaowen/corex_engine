@@ -57,9 +57,14 @@ describe("SecretsVault", () => {
             expect(decryptString("plain-text-value")).toBe("plain-text-value");
         });
 
-        test("does not double-encrypt", () => {
+        test("does not double-encrypt a valid ciphertext", () => {
             const encrypted = encryptString("secret");
             expect(encryptString(encrypted)).toBe(encrypted);
+        });
+
+        test("does not trust an encrypted prefix without a valid ciphertext", () => {
+            expect(() => encryptString(`${PREFIX}not-a-valid-ciphertext`))
+                .toThrow("SECRETS_ENCRYPTED_VALUE_INVALID");
         });
 
         test("detects encrypted strings", () => {
@@ -79,6 +84,35 @@ describe("SecretsVault", () => {
             expect(encryptString("")).toBe("");
             expect(warnSpy).toHaveBeenCalled();
             warnSpy.mockRestore();
+        });
+
+        test("fails closed instead of returning plaintext when the key is missing", () => {
+            delete process.env.COREX_SECRETS_KEY;
+            reloadKeys();
+
+            expect(() => encryptString("sensitive-connector-token"))
+                .toThrow("SECRETS_ENCRYPTION_KEY_UNAVAILABLE");
+            expect(() => encryptObjectSecrets({ apiKey: "sensitive-connector-token" }, ["apiKey"]))
+                .toThrow("SECRETS_ENCRYPTION_KEY_UNAVAILABLE");
+        });
+
+        test("fails closed when a non-empty key is malformed", () => {
+            process.env.COREX_SECRETS_KEY = "not-a-valid-key";
+            reloadKeys();
+
+            expect(() => encryptString("sensitive-connector-token"))
+                .toThrow("SECRETS_ENCRYPTION_KEY_UNAVAILABLE");
+            expect(() => validateKeyConfig({ requireKey: true }))
+                .toThrow("COREX_SECRETS_KEY is malformed");
+        });
+
+        test("accepts canonical base64 keys", () => {
+            const base64Key = Buffer.alloc(32, 0x5a).toString("base64");
+            process.env.COREX_SECRETS_KEY = base64Key;
+            reloadKeys();
+
+            const encrypted = encryptString("base64-key-secret");
+            expect(decryptString(encrypted)).toBe("base64-key-secret");
         });
     });
 
@@ -139,6 +173,22 @@ describe("SecretsVault", () => {
             delete process.env.COREX_SECRETS_KEY;
             reloadKeys();
             expect(() => validateKeyConfig({ requireKey: true })).toThrow();
+        });
+
+        test("rejects malformed previous rotation keys", () => {
+            process.env.COREX_SECRETS_KEY_OLD = "malformed-old-key";
+            reloadKeys();
+            expect(() => validateKeyConfig({ requireKey: true }))
+                .toThrow("COREX_SECRETS_KEY_OLD is malformed");
+        });
+
+        test("synchronizes the validated key into a previously stale runtime cache", () => {
+            delete process.env.COREX_SECRETS_KEY;
+            reloadKeys();
+            process.env.COREX_SECRETS_KEY = Buffer.alloc(32, 0x6b).toString("hex");
+
+            expect(validateKeyConfig({ requireKey: true })).toBe(true);
+            expect(() => encryptString("cache-refresh-secret")).not.toThrow();
         });
     });
 });

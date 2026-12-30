@@ -86,7 +86,8 @@ global.__corexTestCreateBroker = (mode, config) => {
             if (control.destroyError) throw control.destroyError;
         },
         getPerformanceMetrics: () => ({ trades: [], finalEquity: 0 }),
-        getPositionSnapshot: () => ({ positions: {}, openCount: 0, totalUnrealized: 0 })
+        getPositionSnapshot: () => ({ positions: {}, openCount: 0, totalUnrealized: 0 }),
+        getStrategyAccountSnapshot: () => Object.freeze({ balance: 1000, equity: 1000 })
     };
     control.brokers.push(broker);
     return broker;
@@ -173,6 +174,48 @@ function deleteStatements() {
 function boot(strategy, overrides = {}) {
     const lifecycle = new RuntimeLifecycle();
     const cfg = profile(strategy.id.split("::").pop(), overrides);
+    return lifecycle.boot({ runtimeId: cfg.runtimeId, strategyInstance: strategy, profile: cfg });
+}
+
+function bootWithProvider(strategy, overrides = {}) {
+    const lifecycle = new RuntimeLifecycle({
+        connectionResolver: {
+            async resolve({ accountId, connectionId }) {
+                return {
+                    snapshot: {
+                        accountId,
+                        connectionId,
+                        connectorType: "test-provider",
+                        settingsVersion: 1,
+                        config: {}
+                    },
+                    credentials: {}
+                };
+            }
+        },
+        pluginRegistry: {
+            getDescriptor: () => ({ capabilities: { realtime: { supported: true } } }),
+            async create() {
+                return {
+                    async fetchHistory({ outputsize }) {
+                        return Array.from({ length: outputsize }, (_, index) => ({
+                            time: index + 1,
+                            open: 1,
+                            high: 1,
+                            low: 1,
+                            close: 1,
+                            volume: 1
+                        }));
+                    }
+                };
+            }
+        }
+    });
+    const cfg = profile(strategy.id.split("::").pop(), {
+        dataConnectionId: "test-data-connection",
+        dataConnectionSettingsVersion: 1,
+        ...overrides
+    });
     return lifecycle.boot({ runtimeId: cfg.runtimeId, strategyInstance: strategy, profile: cfg });
 }
 
@@ -854,9 +897,28 @@ describe("ENGINE-01 Stage 2 — runtime ownership", () => {
 
         // A later start is no longer blocked.
         control.initializeError = null;
-        await expect(boot(makeStrategy("ParkA"))).resolves.toBe(true);
+        await expect(bootWithProvider(makeStrategy("ParkA"))).resolves.toBe(true);
         await new RuntimeLifecycle().terminate(runtimeId);
     }, 15000);
+
+    test("stopStrategy without runtimeId is a no-op for an unknown strategy", async () => {
+        await expect(strategyLoader.stopStrategy("u1::Missing", {})).resolves.toBe(false);
+    });
+
+    test("runtime attachment passes a safe snapshot, never the broker object", async () => {
+        const strategy = makeStrategy("BrokerBoundary");
+        let received = null;
+        strategy._attachRuntime = (bindings) => { received = bindings; };
+
+        await expect(bootWithProvider(strategy)).resolves.toBe(true);
+
+        expect(received).toMatchObject({
+            accountSnapshot: { balance: 1000, equity: 1000 },
+            positionSnapshot: { positions: {}, openCount: 0, totalUnrealized: 0 }
+        });
+        expect(received).not.toHaveProperty("broker");
+        await new RuntimeLifecycle().terminate("u1::BrokerBoundary::EURUSD::PAPER");
+    });
 
     // 3a. commitReservation keeps the claim when set() throws ──────────────────
     test("29. a commit rejected by set() restores the claim, so the boot can still roll back", async () => {
@@ -1439,16 +1501,11 @@ describe("explicit runtime stop ownership", () => {
     test("rejects a foreign user's or another strategy's explicit runtimeId", async () => {
         const runtimeId = "user-a::Alpha::EURUSD::PAPER";
         const strategy = makeStrategy("Alpha");
-        const lifecycle = new RuntimeLifecycle();
-        await expect(lifecycle.boot({
+        await expect(bootWithProvider(strategy, {
             runtimeId,
-            strategyInstance: strategy,
-            profile: profile("Alpha", {
-                runtimeId,
-                userId: "user-a",
-                accountId: "paper-a",
-                strategyName: "user-a::Alpha",
-            }),
+            userId: "user-a",
+            accountId: "paper-a",
+            strategyName: "user-a::Alpha",
         })).resolves.toBe(true);
 
         await expect(strategyLoader.stopStrategy("user-b::Alpha", { runtimeId })).resolves.toBe(false);

@@ -119,7 +119,6 @@ class IndicatorManager {
 
         const frameIndicators = this._frameIndicators;
         for (const indicator of frameIndicators) indicator.update(frame);
-        if (this._legacyEntries.length === 0) return true;
 
         const h = frame.h;
         const l = frame.l;
@@ -144,6 +143,7 @@ class IndicatorManager {
             else if (mode === "mfi") instance.update(typical, typical * v, v);
             else instance.update(value);
         }
+
         return true;
     }
 

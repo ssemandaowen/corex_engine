@@ -1,31 +1,63 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
-import { Activity, Bell, BookOpen, Boxes, ChartNoAxesCombined, LayoutDashboard, LogOut, PanelLeftClose, Server, ServerOff, Settings, ShieldCheck, Workflow, Wifi, WifiOff } from "lucide-react";
+import {
+  Activity,
+  Bell,
+  BookOpen,
+  Boxes,
+  ChartNoAxesCombined,
+  LayoutDashboard,
+  LogOut,
+  PanelLeftClose,
+  Server,
+  ServerOff,
+  Settings,
+  ShieldCheck,
+  Workflow,
+} from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { authApi } from "../core/api/auth";
 import { realtimeApi } from "../core/api/realtime";
 import { overviewApi } from "../core/api/overview";
-import { toApiError } from "../core/api/http";
 import { useSession } from "../core/auth/session";
 import { useAccountSelection } from "../core/account/selection";
 import { useStrategyWorkspace } from "../features/strategies/state/workspace";
+import { SignInPage } from "../features/auth/SignInPage";
 import { PageErrorBoundary } from "./PageErrorBoundary";
 import { PageLoading } from "../core/ui/PageLoading";
-import { CoreXRealtimeClient } from "../core/realtime/client";
+import { NetworkSignal } from "../core/ui/NetworkSignal";
+import { CoreXRealtimeClient, type RealtimeMessage } from "../core/realtime/client";
 import { useRealtimeState } from "../core/realtime/state";
 import { getWebSocketUrl } from "../core/config/runtime";
 import { FeedMetricsSchema, SystemHeartbeatSchema } from "../core/contracts/overview";
-import type { RealtimeMessage } from "../core/realtime/client";
 
 const ACTIVITY_TYPES = new Set([
-  "SYSTEM_LOG", "SYSTEM_ERROR", "MARKET_LOST", "WORKER_STATE",
-  "STRATEGY_LOADED", "STRATEGY_UNLOADED", "STRATEGY_START", "STRATEGY_STOP", "STRATEGY_STATE",
-  "STRATEGY_PARAMS_UPDATED", "STRATEGY_SIGNAL", "STRATEGY_SIGNAL_EXECUTED",
-  "STRATEGY_METRICS_TICK", "STRATEGY_PLOT_UPDATE",
-  "RUNTIME_STOPPED", "RUNTIME_FAILED",
-  "RUNTIME_MEMORY_WARNING", "BROKER_DISCONNECTED", "BROKER_CONNECTION_LOST",
-  "RISK_BREACH", "RISK_ALERT", "ORDER_CREATED", "ORDER_FILLED", "ORDER_REJECTED",
-  "ORDER_CANCELLED", "ORDER_UPDATED", "POSITION_UPDATED", "PORTFOLIO_UPDATED",
+  "SYSTEM_LOG",
+  "SYSTEM_ERROR",
+  "MARKET_LOST",
+  "WORKER_STATE",
+  "STRATEGY_LOADED",
+  "STRATEGY_UNLOADED",
+  "STRATEGY_START",
+  "STRATEGY_STOP",
+  "STRATEGY_STATE",
+  "STRATEGY_PARAMS_UPDATED",
+  "STRATEGY_SIGNAL",
+  "STRATEGY_SIGNAL_EXECUTED",
+  "RUNTIME_STOPPED",
+  "RUNTIME_FAILED",
+  "RUNTIME_MEMORY_WARNING",
+  "BROKER_DISCONNECTED",
+  "BROKER_CONNECTION_LOST",
+  "RISK_BREACH",
+  "RISK_ALERT",
+  "ORDER_CREATED",
+  "ORDER_FILLED",
+  "ORDER_REJECTED",
+  "ORDER_CANCELLED",
+  "ORDER_UPDATED",
+  "POSITION_UPDATED",
+  "PORTFOLIO_UPDATED",
 ]);
 
 function activityTitle(type: string) {
@@ -39,8 +71,6 @@ function activityTitle(type: string) {
     STRATEGY_STOP: "Strategy stopped",
     STRATEGY_STATE: "Strategy state changed",
     STRATEGY_PARAMS_UPDATED: "Strategy parameters updated",
-    STRATEGY_METRICS_TICK: "Strategy metrics updated",
-    STRATEGY_PLOT_UPDATE: "Strategy plot updated",
     RUNTIME_STOPPED: "Runtime stopped",
     RUNTIME_FAILED: "Runtime failed to start",
     ORDER_REJECTED: "Order rejected",
@@ -89,55 +119,6 @@ const destinations = [
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
-function SignIn() {
-  const establish = useSession((state) => state.establish);
-  const queryClient = useQueryClient();
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const mutation = useMutation({
-    mutationFn: () => creating
-      ? authApi.signUp(name.trim(), email.trim(), password)
-      : authApi.signIn(email.trim(), password),
-    onSuccess: (result) => {
-      queryClient.clear();
-      establish(result.token, result.user);
-    },
-    onError: (reason) => setError(toApiError(reason).message),
-  });
-
-  const switchMode = () => {
-    setCreating((value) => !value);
-    setError("");
-    mutation.reset();
-  };
-
-  return (
-    <main className="auth-screen">
-      <form className="auth-card" onSubmit={(event) => { event.preventDefault(); setError(""); mutation.mutate(); }}>
-        <div className="brand-mark"><img src="/corex.svg" alt="CoreX" /></div>
-        <p className="eyebrow">COREX OPERATIONS</p>
-        <h1>{creating ? "Create your CoreX account" : "Sign in to Console"}</h1>
-        <p className="muted">{creating ? "Register a new account to access the trading console." : "Authenticate with your CoreX account."}</p>
-        {creating && <label>Full name<input autoComplete="name" type="text" value={name} onChange={(event) => setName(event.target.value)} required /></label>}
-        <label>Email address<input autoComplete="email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
-        <label>Password<input autoComplete={creating ? "new-password" : "current-password"} type="password" minLength={creating ? 8 : undefined} value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
-        {creating && <p className="auth-footnote">Use at least 8 characters. New registrations receive a standard user role.</p>}
-        {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="primary-button full-width" type="submit" disabled={mutation.isPending}>
-          {mutation.isPending ? (creating ? "Creating account…" : "Authenticating…") : (creating ? "Create account" : "Sign in")}
-        </button>
-        <button className="secondary-button full-width" type="button" onClick={switchMode} disabled={mutation.isPending}>
-          {creating ? "Already have an account? Sign in" : "New to CoreX? Create an account"}
-        </button>
-        {!creating && <p className="auth-footnote">Session credentials remain in memory and are cleared when this tab is closed or refreshed.</p>}
-      </form>
-    </main>
-  );
-}
-
 const OverviewPage = lazy(() => import("../features/overview/pages/OverviewPage"));
 const StrategiesPage = lazy(() => import("../features/strategies/pages/StrategiesPage"));
 const RuntimesPage = lazy(() => import("../features/runtimes/pages/RuntimesPage"));
@@ -168,9 +149,9 @@ function PersistentPages({ path }: { path: string }) {
 
   return (
     <Suspense fallback={<PageLoading />}>
-      <div className="persistent-page-stack">
+      <div className="cx-page-stack">
         {workspacePages.filter((page) => visited.includes(page.path)).map((page) => (
-          <div className="persistent-page" key={page.path} hidden={page.path !== pagePath}>
+          <div className="cx-page-slot" key={page.path} hidden={page.path !== pagePath}>
             <PageErrorBoundary pageName={page.name}>{page.element}</PageErrorBoundary>
           </div>
         ))}
@@ -179,26 +160,46 @@ function PersistentPages({ path }: { path: string }) {
   );
 }
 
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem("corex.ui.sidebarCollapsed") === "true";
+  } catch {
+    return false;
+  }
+}
+
 function ConsoleShell() {
   const location = useLocation();
   const user = useSession((state) => state.user);
   const clear = useSession((state) => state.clear);
-  const realtimeStatus = useRealtimeState((state) => state.status);
+
   const engineHealth = useQuery({
     queryKey: ["overview", "heartbeat", user?.id ?? null],
     queryFn: overviewApi.heartbeat,
-    staleTime: Infinity,
+    staleTime: 15_000,
     retry: false,
   });
   const engineOnline = !engineHealth.isError
     && engineHealth.data?.status === "OPERATIONAL"
     && engineHealth.data.db === "CONNECTED"
     && engineHealth.data.worker === "CONNECTED";
+
   const activity = useRealtimeState((state) => state.activity);
+  const realtimeStatus = useRealtimeState((state) => state.status);
   const clearActivity = useRealtimeState((state) => state.clearActivity);
   const queryClient = useQueryClient();
-  const [collapsed, setCollapsed] = useState(false);
+
+  const [collapsed, setCollapsed] = useState<boolean>(readSidebarCollapsed);
   const [activityOpen, setActivityOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("corex.ui.sidebarCollapsed", String(collapsed));
+    } catch {
+      // Storage unavailable
+    }
+  }, [collapsed]);
+
   const signOut = useMutation({
     mutationFn: authApi.signOut,
     onSettled: () => {
@@ -207,72 +208,215 @@ function ConsoleShell() {
       clear();
     },
   });
+
   const current = destinations.find((item) => item.to === location.pathname);
 
   return (
-    <div className={`console-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
-      <aside className="sidebar">
-        <div className="sidebar-brand">
-          {collapsed ? <button className="sidebar-brand-logo" type="button" aria-label="Open sidebar" title="Open sidebar" onClick={() => setCollapsed(false)}><img src="/corex.svg" alt="CoreX" /></button> : <div className="sidebar-brand-logo"><img src="/corex.svg" alt="CoreX" /></div>}
-          {!collapsed && <div className="sidebar-brand-copy"><strong>COREX</strong><span>TRADING CONSOLE</span></div>}
-          {!collapsed && <button className="sidebar-toggle-top" type="button" aria-label="Collapse sidebar" title="Collapse sidebar" onClick={() => setCollapsed(true)}><PanelLeftClose size={17} /></button>}
+    <div className="cx-shell" data-sidebar-collapsed={String(collapsed)}>
+      <aside className="cx-sidebar">
+        <div className="flex items-center gap-2.5 px-3 py-3.5 border-b border-[var(--cx-border)] shrink-0">
+          {collapsed ? (
+            <button
+              className="w-10 h-10 rounded-lg bg-[var(--cx-accent-soft)] border border-[var(--cx-accent)]/30 p-1.5 flex items-center justify-center mx-auto"
+              type="button"
+              aria-label="Open sidebar"
+              title="Expand sidebar"
+              onClick={() => setCollapsed(false)}
+            >
+              <img src="/corex.svg" alt="CoreX" className="w-full h-full object-contain" />
+            </button>
+          ) : (
+            <>
+              <div className="w-8 h-8 rounded-lg bg-[var(--cx-accent-soft)] border border-[var(--cx-accent)]/30 p-1 flex items-center justify-center shrink-0">
+                <img src="/corex.svg" alt="CoreX" className="w-full h-full object-contain" />
+              </div>
+              <div className="min-w-0 flex-1 leading-tight">
+                <strong className="block text-[13px] font-bold tracking-[0.16em] text-[var(--cx-text)]">COREX</strong>
+                <span className="block text-[9.5px] tracking-[0.12em] text-[var(--cx-text-muted)]">TRADING CONSOLE</span>
+              </div>
+              <button
+                className="cx-icon-btn"
+                type="button"
+                aria-label="Collapse sidebar"
+                title="Collapse sidebar"
+                onClick={() => setCollapsed(true)}
+              >
+                <PanelLeftClose size={16} />
+              </button>
+            </>
+          )}
         </div>
-        <div className="nav-caption">{!collapsed && "WORKSPACE"}</div>
-        <nav aria-label="Primary navigation">
+
+        <div className="px-3.5 pt-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--cx-text-muted)]">
+          {!collapsed && "Workspace"}
+        </div>
+
+        <nav className="flex-1 min-h-0 overflow-y-auto px-2.5 grid gap-1 content-start" aria-label="Primary navigation">
           {destinations.map(({ to, label, icon: Icon }) => (
-            <NavLink key={to} to={to} end={to === "/"} title={collapsed ? label : undefined} className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
-              <Icon size={17} strokeWidth={1.8} />{!collapsed && <span>{label}</span>}
+            <NavLink
+              key={to}
+              to={to}
+              end={to === "/"}
+              title={collapsed ? label : undefined}
+              className={({ isActive }) =>
+                `flex items-center gap-3 h-9 px-3 rounded-lg text-[12.5px] font-medium no-underline transition-colors ${
+                  collapsed ? "justify-center px-0" : ""
+                } ${
+                  isActive
+                    ? "bg-[var(--cx-bg-active)] text-[var(--cx-accent)] font-semibold border border-[var(--cx-accent)]/25"
+                    : "text-[var(--cx-text-secondary)] hover:bg-[var(--cx-bg-hover)] hover:text-[var(--cx-text)] border border-transparent"
+                }`
+              }
+            >
+              <Icon size={16} strokeWidth={1.85} className="shrink-0" />
+              {!collapsed && <span className="truncate">{label}</span>}
             </NavLink>
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          {!collapsed && <div className="sidebar-note"><ShieldCheck size={15} /><span>Server-authoritative<br />operations</span></div>}
+
+        <div className="p-3 border-t border-[var(--cx-border)] shrink-0">
+          {!collapsed && (
+            <div className="flex items-center gap-2.5 p-2.5 rounded-lg border border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] text-[11px] text-[var(--cx-text-muted)]">
+              <ShieldCheck size={15} className="text-[var(--cx-accent)] shrink-0" />
+              <span className="leading-snug">Server-authoritative operations</span>
+            </div>
+          )}
         </div>
       </aside>
-      <div className="main-column">
-        <header className="topbar">
-          <div className="breadcrumb"><span>Console</span><span className="slash">/</span><strong>{current?.label ?? "CoreX"}</strong></div>
-          <div className="topbar-actions">
+
+      <div className="cx-main">
+        <header className="cx-topbar">
+          <div className="flex items-center gap-2 text-[12.5px] text-[var(--cx-text-muted)] min-w-0">
+            <span className="hidden sm:inline">Console</span>
+            <span className="hidden sm:inline opacity-40">/</span>
+            <strong className="text-[13.5px] font-semibold text-[var(--cx-text)] truncate">
+              {current?.label ?? "CoreX"}
+            </strong>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
             <span
-              className={`engine-health-icon ${engineOnline ? "online" : "offline"}`}
+              className={`cx-icon-btn ${engineOnline ? "text-[var(--cx-good)]" : "text-[var(--cx-bad)]"}`}
               title={engineHealth.isLoading ? "Checking CoreX engine health" : engineOnline ? "CoreX engine operational" : "CoreX engine offline or degraded"}
               aria-label={engineHealth.isLoading ? "Checking CoreX engine health" : engineOnline ? "CoreX engine operational" : "CoreX engine offline or degraded"}
             >
-              {engineOnline ? <Server size={17} /> : <ServerOff size={17} />}
+              {engineOnline ? <Server size={16} /> : <ServerOff size={16} />}
             </span>
-            <span className={`connection-signal ${realtimeStatus}`} role="img" aria-label={realtimeStatus === "connected" ? "Network connected" : realtimeStatus === "connecting" || realtimeStatus === "reconnecting" ? "Network connecting" : "Network disconnected"} title={realtimeStatus === "connected" ? "Network connected" : realtimeStatus === "connecting" || realtimeStatus === "reconnecting" ? "Network reconnecting" : "Network disconnected"}>{realtimeStatus === "connected" ? <Wifi size={17} /> : <WifiOff size={17} />}</span>
-            <div className="activity-anchor">
-              <button className="icon-button activity-trigger" aria-label="Open activity" aria-expanded={activityOpen} title="Recent server activity" onClick={() => setActivityOpen((open) => !open)}>
-                <Bell size={17} />
-                {activity.length > 0 && <span className="activity-count">{Math.min(activity.length, 99)}</span>}
+
+            <NetworkSignal />
+
+            <div className="relative">
+              <button
+                type="button"
+                className="cx-icon-btn relative"
+                aria-label="Open activity"
+                aria-expanded={activityOpen}
+                title="Recent server activity"
+                onClick={() => setActivityOpen((open) => !open)}
+              >
+                <Bell size={16} />
+                {activity.length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[var(--cx-warn)] text-[var(--cx-accent-contrast)] text-[9px] font-bold flex items-center justify-center">
+                    {Math.min(activity.length, 99)}
+                  </span>
+                )}
               </button>
+
               {activityOpen && (
-                <section className="activity-panel" role="dialog" aria-label="Recent server activity">
-                  <div className="activity-panel-heading"><strong>Recent activity</strong><button className="quiet-button" onClick={clearActivity}>Clear</button></div>
-                  {activity.length ? (
-                    <ul className="activity-list">
-                      {activity.slice(0, 30).map((event, index) => (
-                        <li key={event.meta?.eventId || `${event.type}-${index}`}>
-                          <div><strong>{activityTitle(event.type)}</strong><time>{activityTime(event)}</time></div>
-                          <p>{activityDetail(event)}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : <p className="activity-empty">No recent server events.</p>}
+                <section
+                  className="absolute right-0 top-10 w-[min(360px,calc(100vw-24px))] max-h-[min(460px,70vh)] flex flex-col rounded-xl border border-[var(--cx-border-strong)] bg-[var(--cx-bg-surface)] shadow-[var(--cx-shadow-popover)] overflow-hidden z-50"
+                  role="dialog"
+                  aria-label="Recent server activity"
+                >
+                  <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[var(--cx-border)] bg-[var(--cx-bg-elevated)]">
+                    <strong className="text-[12.5px] font-semibold text-[var(--cx-text)]">Recent activity</strong>
+                    <button type="button" className="cx-btn-ghost py-0.5 px-2 text-[11px]" onClick={clearActivity}>
+                      Clear
+                    </button>
+                  </div>
+                  <div className="flex-1 min-h-0 overflow-y-auto p-2">
+                    {activity.length ? (
+                      <ul className="m-0 p-0 list-none divide-y divide-[var(--cx-border)]/70">
+                        {activity.slice(0, 30).map((event, index) => (
+                          <li key={event.meta?.eventId || `${event.type}-${index}`} className="px-2 py-2.5">
+                            <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                              <strong className="text-[var(--cx-text)] font-medium">{activityTitle(event.type)}</strong>
+                              <time className="text-[10.5px] font-mono text-[var(--cx-text-muted)] shrink-0">
+                                {activityTime(event)}
+                              </time>
+                            </div>
+                            <p className="m-0 mt-1 text-[11.5px] text-[var(--cx-text-muted)] break-words">
+                              {activityDetail(event)}
+                            </p>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-[12px] text-[var(--cx-text-muted)] text-center py-6 m-0">
+                        No recent server events.
+                      </p>
+                    )}
+                  </div>
                 </section>
               )}
             </div>
-            <div className="user-chip"><div className="avatar">{user?.name?.slice(0, 1).toUpperCase() ?? "U"}</div><div className="user-meta"><strong>{user?.name}</strong><span>{user?.role}</span></div></div>
-            <button className="icon-button" aria-label="Sign out" title="Sign out" onClick={() => signOut.mutate()}><LogOut size={17} /></button>
+
+            <div className="flex items-center gap-2.5 pl-2.5 border-l border-[var(--cx-border)]">
+              <div className="w-7 h-7 rounded-full bg-[var(--cx-accent-soft)] text-[var(--cx-accent)] flex items-center justify-center font-bold text-[11px] shrink-0">
+                {user?.name?.slice(0, 1).toUpperCase() ?? "U"}
+              </div>
+              <div className="hidden sm:grid leading-tight">
+                <strong className="text-[11.5px] font-semibold text-[var(--cx-text)]">{user?.name}</strong>
+                <span className="text-[10px] text-[var(--cx-text-muted)] capitalize">{user?.role}</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="cx-icon-btn"
+              aria-label="Sign out"
+              title="Sign out"
+              onClick={() => signOut.mutate()}
+            >
+              <LogOut size={16} />
+            </button>
           </div>
         </header>
-        <main className="content">
+
+        <main className="cx-content">
           <Routes>
             <Route path="/backtests" element={<Navigate to="/analysis" replace />} />
             <Route path="*" element={<PersistentPages path={location.pathname} />} />
           </Routes>
         </main>
-        <footer className="statusbar"><span><span className="status-dot" />REST client configured</span><span>CoreX Console · F0 foundation</span></footer>
+
+        <footer className="cx-statusbar">
+          <span className="flex items-center gap-2">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                realtimeStatus === "connected"
+                  ? engineOnline
+                    ? "bg-[var(--cx-good)]"
+                    : "bg-[var(--cx-warn)]"
+                  : realtimeStatus === "connecting" || realtimeStatus === "reconnecting"
+                    ? "bg-[var(--cx-warn)]"
+                    : "bg-[var(--cx-bad)]"
+              }`}
+            />
+            {realtimeStatus === "connected"
+              ? engineOnline
+                ? "Live WebSocket connected · Engine operational"
+                : "WebSocket connected · Engine status degraded"
+              : realtimeStatus === "connecting"
+                ? "Connecting live WebSocket stream…"
+                : realtimeStatus === "reconnecting"
+                  ? "Reconnecting live WebSocket stream…"
+                  : "Live WebSocket disconnected · Snapshot fallback only"}
+          </span>
+          <span className="hidden sm:inline font-mono text-[10.5px]">
+            CoreX Console
+          </span>
+        </footer>
       </div>
     </div>
   );
@@ -283,7 +427,10 @@ export default function App() {
   const userId = useSession((state) => state.user?.id ?? null);
   const clear = useSession((state) => state.clear);
   const queryClient = useQueryClient();
+
   const setRealtimeStatus = useRealtimeState((state) => state.setStatus);
+  const recordMessageArrival = useRealtimeState((state) => state.recordMessageArrival);
+  const recordLatency = useRealtimeState((state) => state.recordLatency);
   const pushActivity = useRealtimeState((state) => state.pushActivity);
   const pushRuntimeTelemetry = useRealtimeState((state) => state.pushRuntimeTelemetry);
   const pushMarketCandle = useRealtimeState((state) => state.pushMarketCandle);
@@ -303,15 +450,17 @@ export default function App() {
       userId,
     );
     realtime.subscribe(["feed", "market", "strategy", "system", "execution", "runtime"], ["*"]);
+
     const unsubscribeStatus = realtime.onStatus((status) => {
       setRealtimeStatus(status);
-      // Reconcile snapshots after every connection/reconnection so events missed
-      // while offline cannot leave the console displaying stale state.
       if (status === "connected") void queryClient.invalidateQueries();
     });
+
     const unsubscribeMessages = realtime.onMessage((message) => {
       const { type, payload } = message;
       const normalized = type.toUpperCase();
+      recordMessageArrival();
+
       const invalidate = (queryKey: readonly unknown[]) => {
         void queryClient.invalidateQueries({ queryKey });
       };
@@ -331,21 +480,37 @@ export default function App() {
           ? (payload as { systemStatus?: unknown }).systemStatus
           : undefined;
         const parsed = SystemHeartbeatSchema.safeParse(snapshot);
-        if (parsed.success) queryClient.setQueryData(["overview", "heartbeat", userId], parsed.data);
-        else invalidate(["overview", "heartbeat"]);
+        if (parsed.success) {
+          queryClient.setQueryData(["overview", "heartbeat", userId], parsed.data);
+          if (typeof parsed.data.connectivity.latency === "number") {
+            recordLatency(parsed.data.connectivity.latency);
+          }
+        } else {
+          invalidate(["overview", "heartbeat"]);
+        }
       } else if (normalized === "FEED_METRICS") {
-        // Feed telemetry is already a complete server snapshot. Cache the
-        // validated event directly instead of generating a REST request per tick.
         const parsed = FeedMetricsSchema.safeParse(payload);
-        if (parsed.success) queryClient.setQueryData(["overview", "feed", userId], parsed.data);
-        else invalidate(["overview", "feed"]);
+        if (parsed.success) {
+          queryClient.setQueryData(["overview", "feed", userId], parsed.data);
+          if (typeof parsed.data.broker.lastLatency === "number") {
+            recordLatency(parsed.data.broker.lastLatency);
+          }
+        } else {
+          invalidate(["overview", "feed"]);
+        }
       } else if (normalized === "MARKET_LOST") {
         invalidate(["overview", "heartbeat"]);
         invalidate(["overview", "feed"]);
       } else if ([
-        "STRATEGY_LOADED", "STRATEGY_UNLOADED", "STRATEGY_START",
-        "STRATEGY_STOP", "STRATEGY_STATE", "STRATEGY_PARAMS_UPDATED",
-        "RUNTIME_STOPPED", "RUNTIME_FAILED", "RUNTIME_MEMORY_WARNING",
+        "STRATEGY_LOADED",
+        "STRATEGY_UNLOADED",
+        "STRATEGY_START",
+        "STRATEGY_STOP",
+        "STRATEGY_STATE",
+        "STRATEGY_PARAMS_UPDATED",
+        "RUNTIME_STOPPED",
+        "RUNTIME_FAILED",
+        "RUNTIME_MEMORY_WARNING",
       ].includes(normalized)) {
         invalidate(["strategies"]);
         invalidate(["runtimes"]);
@@ -378,30 +543,33 @@ export default function App() {
           }
         }
       } else if ([
-        "BACKTEST_UPLOAD_CREATED", "BACKTEST_UPLOAD_DELETED", "BACKTEST_UPLOAD_ARCHIVED",
+        "BACKTEST_UPLOAD_CREATED",
+        "BACKTEST_UPLOAD_DELETED",
+        "BACKTEST_UPLOAD_ARCHIVED",
       ].includes(normalized)) {
         invalidate(["backtests", "uploads"]);
       } else if ([
-        "ORDER_CREATED", "ORDER_FILLED", "ORDER_CANCELLED", "ORDER_UPDATED",
-        "POSITION_UPDATED", "PORTFOLIO_UPDATED",
+        "ORDER_CREATED",
+        "ORDER_FILLED",
+        "ORDER_CANCELLED",
+        "ORDER_UPDATED",
+        "POSITION_UPDATED",
+        "PORTFOLIO_UPDATED",
       ].includes(normalized)) {
         invalidate(["accounts"]);
         invalidate(["orders"]);
         invalidate(["positions"]);
         invalidate(["portfolio"]);
         invalidate(["runtimes", "telemetry"]);
-      } else if (normalized === "RUNTIME_MEMORY_WARNING" || normalized === "RUNTIME_STOPPED") {
-        invalidate(["runtimes"]);
       } else if (normalized === "DATA_TICK") {
         const symbol = String(record.symbol || "").toUpperCase();
         if (symbol) queryClient.setQueryData(["market", "ticks", symbol], record);
       } else if (normalized === "DATA_CANDLE") {
         const symbol = String(record.symbol || "").toUpperCase();
         if (symbol) queryClient.setQueryData(["market", "candles", symbol], record);
-      } else if (normalized === "SYSTEM_LOG" || normalized === "SYSTEM_ERROR") {
-        // These are retained in the activity stream rather than triggering REST reads.
       }
     });
+
     void realtime.connect();
 
     return () => {
@@ -410,11 +578,20 @@ export default function App() {
       realtime.disconnect();
       setRealtimeStatus("offline");
     };
-  }, [authenticated, userId, clearUserRealtimeState, pushActivity, pushRuntimeTelemetry, pushMarketCandle, queryClient, setRealtimeStatus]);
+  }, [
+    authenticated,
+    userId,
+    clearUserRealtimeState,
+    pushActivity,
+    pushRuntimeTelemetry,
+    pushMarketCandle,
+    recordLatency,
+    recordMessageArrival,
+    queryClient,
+    setRealtimeStatus,
+  ]);
 
   useEffect(() => {
-    // Account selection and open strategy buffers are user-owned UI state.
-    // Clear them at every authenticated identity boundary, never stop runtimes.
     useAccountSelection.getState().selectAccount(null);
     useStrategyWorkspace.getState().clearWorkspace();
     clearUserRealtimeState();
@@ -433,5 +610,5 @@ export default function App() {
     return () => window.removeEventListener("corex:unauthorized", handleUnauthorized);
   }, [clear, clearUserRealtimeState, queryClient]);
 
-  return authenticated ? <ConsoleShell key={userId || "authenticated"} /> : <SignIn />;
+  return authenticated ? <ConsoleShell key={userId || "authenticated"} /> : <SignInPage />;
 }

@@ -29,7 +29,7 @@
 `corex-broker-contract` defines the abstract broker interface and its concrete implementations. It provides:
 
 1. **BrokerContract** — The abstract interface that all broker adapters must implement
-2. **Three broker drivers** — Backtest, Paper (virtual ledger), and Live (MetaAPI/MT5)
+2. **Three broker drivers** — Backtest, Paper and Live (MetaAPI/MT5); financial state is owned by CoreX Accounting
 3. **RuntimeBrokerFactory** — Creates broker instances per (mode, symbol)
 4. **Supporting utilities** — Fill simulation, symbol normalization, data pagination
 
@@ -53,12 +53,14 @@ npm install
 ## Architecture
 
 ```
-Strategy code → BrokerContract (interface)
-                    ↓
-            RuntimeBrokerFactory
-                    ↓
-    BacktestDriver | CoreXPaperDriver | MetaApiDriver
+User strategy code → normalized intent
+                     ↓
+       ExecutionAuthority (trusted engine)
+                     ↓
+          BrokerContract / driver
 ```
+
+Broker and driver instances are host-owned capabilities. Never attach them to user-authored strategy instances or expose their methods to strategy code. The trusted engine validates and submits every strategy intent through ExecutionAuthority; direct driver submission is not a strategy API.
 
 ### Layer Responsibilities
 
@@ -90,8 +92,8 @@ Deprecated delegates: `placeOrder`, `getPosition`, `getAccount` (use the primary
 
 | Driver | Mode | Description |
 |--------|------|-------------|
-| `BacktestDriver` | Backtest | Historical simulation with shared fill simulation |
-| `CoreXPaperDriver` | Paper | Virtual ledger, owns local state |
+| `BacktestDriver` | Backtest | Historical simulation with shared fill simulation and injected accounting integration |
+| `CoreXPaperDriver` | Paper | PAPER fill simulation and accounting ingestion; CoreX Accounting owns financial state |
 | `MetaApiDriver` | Live | MetaAPI/MT5 integration (requires real credentials) |
 
 #### Driver Selection

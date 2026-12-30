@@ -133,7 +133,7 @@ describe("Strategy API generated contract", () => {
     });
 
     test("private dispatch plumbing is classified and never editor-visible", () => {
-        expect(contract.runtime.surface.privateDispatchMethods).toEqual(["_captureAndShadowHooks", "_processData"]);
+        expect(contract.runtime.surface.privateDispatchMethods).toEqual(["_captureAndShadowHooks", "_evaluatePlotHistorical", "_evaluatePlotLive", "_processData"]);
         for (const name of ["_processData", "_captureAndShadowHooks", "onMarketData"]) {
             const member = contract.members.find((entry) => entry.name === name);
             expect(member).toBeDefined();

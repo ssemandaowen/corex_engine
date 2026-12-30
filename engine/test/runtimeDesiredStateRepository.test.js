@@ -27,16 +27,19 @@ describe("RuntimeDesiredStateRepository", () => {
         await repository.save({
             ...runtime,
             dataConnectionId: "conn-1",
-            dataConnectionSettingsVersion: 9
+            dataConnectionSettingsVersion: 9,
+            riskSettingsSnapshot: { schemaVersion: 1, settingsVersion: 4, maxDrawdownPct: 6.5 },
+            riskInitialAllocation: 25000
         });
 
         const [sql, values] = db.query.mock.calls[0];
         expect(sql).toContain("data_connection_id");
         expect(sql).toContain("data_connection_settings_version");
         expect(sql).toContain("data_connection_mode = 'PINNED'");
+        expect(sql).toContain("risk_initial_allocation = EXCLUDED.risk_initial_allocation");
         expect(values).toEqual([
             runtime.runtimeId, "user", "acct", "strategy", "EURUSD", "PAPER",
-            JSON.stringify({ period: 14 }), "conn-1", 9
+            JSON.stringify({ period: 14 }), "conn-1", 9, 1, 4, 6.5, 25000
         ]);
         expect(JSON.stringify(values)).not.toMatch(/apiKey|token|secret/i);
     });
@@ -62,7 +65,7 @@ describe("RuntimeDesiredStateRepository", () => {
         const [sql, values] = db.query.mock.calls[0];
         expect(sql).toContain("data_connection_mode = 'LEGACY'");
         expect(sql).toContain("data_connection_id = NULL");
-        expect(values).toHaveLength(7);
+        expect(values).toHaveLength(11);
     });
 
     test("falls back to the pre-036 legacy SQL only when the new columns are absent", async () => {
@@ -135,7 +138,11 @@ describe("RuntimeDesiredStateRepository", () => {
         expect(rows[0]).toMatchObject({
             data_connection_id: "conn-1",
             data_connection_settings_version: 9,
-            data_connection_mode: "PINNED"
+            data_connection_mode: "PINNED",
+            risk_schema_version: 1,
+            risk_settings_version: 0,
+            risk_max_drawdown_pct: 10,
+            risk_initial_allocation: 100000
         });
     });
 
@@ -162,6 +169,39 @@ describe("RuntimeDesiredStateRepository", () => {
             expect.stringContaining("actual_state = 'STOPPED'"),
             [runtime.runtimeId]
         );
+    });
+
+    test("marks a group of runtime desired states STOPPED in one database update", async () => {
+        const db = buildDb();
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await repository.markStoppedMany([runtime.runtimeId, "runtime-2", runtime.runtimeId]);
+
+        expect(db.query).toHaveBeenCalledWith(
+            expect.stringContaining("actual_state = 'STOPPED'"),
+            [[runtime.runtimeId, "runtime-2"]]
+        );
+    });
+
+    test("marks a missing runtime STOPPED only for its owning user and returns the affected count", async () => {
+        const db = buildDb({ queryImpl: async () => ({ rowCount: 1 }) });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.markStoppedManyForUser([runtime.runtimeId], "user")).resolves.toBe(1);
+
+        expect(db.query).toHaveBeenCalledWith(
+            expect.stringContaining("AND user_id = $2"),
+            [[runtime.runtimeId], "user"]
+        );
+    });
+
+    test("does not issue a write for an empty stopped-runtime set", async () => {
+        const db = buildDb();
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await repository.markStoppedMany([]);
+
+        expect(db.query).not.toHaveBeenCalled();
     });
 
     test.each(["UNRESOLVED", "LEGACY"])("reconciles only active %s rows", async (mode) => {

@@ -64,18 +64,25 @@ function createStrategyAdapter({ loadStrategy, relayLog = null } = {}) {
 
             const runtimeBroker = context.brokerRuntime || context.broker?.driver || context.broker || null;
             const runtimeId = String(context.runtimeId || instance.runtimeId || "").trim() || undefined;
+            const accountSnapshot = typeof runtimeBroker?.getStrategyAccountSnapshot === "function"
+                ? runtimeBroker.getStrategyAccountSnapshot()
+                : null;
+            const positionSnapshot = typeof runtimeBroker?.getPositionSnapshot === "function"
+                ? runtimeBroker.getPositionSnapshot()
+                : null;
 
             try {
                 if (typeof instance._attachRuntime === "function") {
                     instance._attachRuntime({
-                        broker: runtimeBroker,
+                        accountSnapshot,
+                        positionSnapshot,
                         mode: "BACKTEST",
                         runtimeId,
                         symbol,
                         instrument: context.instrument || loaded.binding || undefined
                     });
-                } else if (runtimeBroker) {
-                    instance._brokerRef = runtimeBroker;
+                } else if (accountSnapshot) {
+                    instance._accountSnapshot = accountSnapshot;
                 }
             } catch (cause) {
                 throw strategyError("STRATEGY_ERROR", "Unable to attach the strategy runtime", {
@@ -128,6 +135,14 @@ function createStrategyAdapter({ loadStrategy, relayLog = null } = {}) {
                     return logs.slice();
                 },
                 evaluateBar(bar) {
+                    if (typeof runtimeBroker?.getStrategyAccountSnapshot === "function" &&
+                        typeof instance._syncAccountSnapshot === "function") {
+                        instance._syncAccountSnapshot(runtimeBroker.getStrategyAccountSnapshot());
+                    }
+                    if (typeof runtimeBroker?.getPositionSnapshot === "function" &&
+                        typeof instance._syncPositionSnapshot === "function") {
+                        instance._syncPositionSnapshot(runtimeBroker.getPositionSnapshot());
+                    }
                     const packet = { ...bar, symbol };
                     const rawSignal = instance.onBar(packet);
                     const signal = normalizeSignal(rawSignal);

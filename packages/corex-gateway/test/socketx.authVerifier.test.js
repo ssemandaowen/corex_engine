@@ -3,6 +3,13 @@
 const { SocketXServer } = require("../src/socketx/SocketXServer");
 const { MessageEnvelope } = require("../src/socketx/MessageEnvelope");
 const { signToken } = require("../../corex-auth/src/AuthService");
+const TEST_JWT_SECRET = "corex-gateway-auth-test-secret";
+const ORIGINAL_JWT_SECRET = process.env.JWT_SECRET;
+beforeAll(() => { process.env.JWT_SECRET = TEST_JWT_SECRET; });
+afterAll(() => {
+    if (ORIGINAL_JWT_SECRET === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = ORIGINAL_JWT_SECRET;
+});
 
 function _createMockSocket() {
     const handlers = {};
@@ -46,7 +53,7 @@ describe("SocketXServer auth verifier injection", () => {
         const socket = _createMockSocket();
         server.handleConnection(socket);
 
-        const token = signToken({ userId: "user_abc" });
+        const token = signToken({ userId: "user_abc" }, TEST_JWT_SECRET);
         socket._emit("message", _createHelloEnvelope({ authToken: token }));
         await new Promise((r) => setTimeout(r, 50));
 
@@ -55,6 +62,23 @@ describe("SocketXServer auth verifier injection", () => {
         const calls = socket.send.mock.calls.map((c) => JSON.parse(c[0]));
         const helloAck = calls.find((c) => c.payload.eventType === "HELLO_ACK");
         expect(helloAck).toBeDefined();
+    });
+
+    test("HELLO awaits an asynchronous session-aware verifier", async () => {
+        const verifier = jest.fn().mockResolvedValue({ ok: true, userId: "user_abc" });
+        SocketXServer.setAuthVerifier(verifier);
+
+        const server = new SocketXServer();
+        const socket = _createMockSocket();
+        server.handleConnection(socket);
+
+        const token = signToken({ userId: "user_abc" }, TEST_JWT_SECRET);
+        socket._emit("message", _createHelloEnvelope({ authToken: token }));
+        await new Promise((r) => setTimeout(r, 50));
+
+        expect(verifier).toHaveBeenCalledWith(token);
+        const calls = socket.send.mock.calls.map((c) => JSON.parse(c[0]));
+        expect(calls.some((c) => c.payload.eventType === "HELLO_ACK")).toBe(true);
     });
 
     test("HELLO rejects when injected verifier returns not-ok", async () => {
@@ -83,7 +107,7 @@ describe("SocketXServer auth verifier injection", () => {
         const socket = _createMockSocket();
         server.handleConnection(socket);
 
-        const token = signToken({ userId: "user_abc" });
+        const token = signToken({ userId: "user_abc" }, TEST_JWT_SECRET);
         socket._emit("message", _createHelloEnvelope({ authToken: token }));
         await new Promise((r) => setTimeout(r, 50));
 
@@ -119,7 +143,7 @@ describe("SocketXServer auth verifier injection", () => {
     });
 
     test("default fallback verifier extracts userId from valid JWT", () => {
-        const token = signToken({ userId: "user_xyz" });
+        const token = signToken({ userId: "user_xyz" }, TEST_JWT_SECRET);
         const result = SocketXServer._defaultVerifyToken(token);
         expect(result).toEqual({ ok: true, userId: "user_xyz" });
     });
@@ -136,13 +160,13 @@ describe("SocketXServer auth verifier injection", () => {
     });
 
     test("default fallback verifier returns error for JWT without userId", () => {
-        const token = signToken({ something: "else" });
+        const token = signToken({ something: "else" }, TEST_JWT_SECRET);
         const result = SocketXServer._defaultVerifyToken(token);
         expect(result).toEqual({ ok: false, error: "TOKEN_NO_USER" });
     });
 
     test("injected verifier takes precedence over default fallback", () => {
-        const token = signToken({ userId: "real_user" });
+        const token = signToken({ userId: "real_user" }, TEST_JWT_SECRET);
         const injectedVerifier = jest.fn().mockReturnValue({ ok: true, userId: "injected_user" });
         SocketXServer.setAuthVerifier(injectedVerifier);
 

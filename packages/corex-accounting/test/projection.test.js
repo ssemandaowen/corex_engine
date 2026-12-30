@@ -5,6 +5,7 @@ const {
     createFixedClock,
     createPostingService,
     projectBalances,
+    applyJournalToProjection,
     assertProjectionEqual,
     findAccountBalance,
 } = require("../index");
@@ -178,6 +179,31 @@ describe("corex-accounting balance projection", () => {
             async () => projectBalances({ bookId: BOOK_ID, chart: CHART, journals: [broken] }),
             ERROR_CODES.ACCOUNT_DENOMINATION_MISMATCH
         );
+    });
+
+    test("applies posted journals incrementally and matches a full rebuild", async () => {
+        const repository = new InMemoryPostingRepository();
+        const service = createPostingService({ repository, clock: CLOCK });
+        const first = await service.postJournal(command({ eventId: "incremental-a", amount: "100.125" }), { chart: CHART });
+        const second = await service.postJournal(command({ eventId: "incremental-b", amount: "0.375" }), { chart: CHART });
+
+        const firstProjection = applyJournalToProjection({
+            bookId: BOOK_ID,
+            chart: CHART,
+            journal: first.journal,
+        });
+        const incremental = applyJournalToProjection({
+            projection: firstProjection,
+            bookId: BOOK_ID,
+            chart: CHART,
+            journal: second.journal,
+        });
+        const rebuilt = projectBalances({ bookId: BOOK_ID, chart: CHART, journals: repository.journals() });
+
+        expect(incremental.journalCount).toBe(2);
+        expect(incremental.lineCount).toBe(4);
+        expect(findAccountBalance(incremental, "acct:cash:usd").naturalBalance).toBe("100.5");
+        expect(assertProjectionEqual(incremental, rebuilt)).toBe(true);
     });
 
     test("compares rebuilt projections and resolves account balances", () => {

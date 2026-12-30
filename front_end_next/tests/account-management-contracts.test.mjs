@@ -4,6 +4,7 @@ import {
   TradingAccountsResponseSchema,
   ConnectorCatalogResponseSchema,
   AccountConnectionsResponseSchema,
+  AccountSnapshotResponseSchema,
 } from "../src/core/contracts/accounts.ts";
 
 test("accepts PAPER and LIVE account identities with archive/default metadata", () => {
@@ -32,6 +33,46 @@ test("accepts a server-defined connector catalog without hardcoded provider name
   });
   assert.equal(result.payload[0].connectorType, "future_provider");
   assert.equal(result.payload[0].schema.secrets[0], "accessToken");
+});
+
+test("accepts journal-derived account snapshot strings and unavailable valuation", () => {
+  const result = AccountSnapshotResponseSchema.parse({
+    success: true,
+    payload: {
+      accountId: "cx_pap_01",
+      bookId: "book-1",
+      mode: "PAPER",
+      currency: "USD",
+      balance: "1000.000000000000000000",
+      cashByCurrency: { USD: "1000.000000000000000000" },
+      equity: null,
+      usedMargin: null,
+      availableMargin: null,
+      marginLevel: null,
+      positions: {
+        EURUSD: {
+          symbol: "EURUSD",
+          instrumentId: "fx:EURUSD",
+          side: "long",
+          quantity: "100",
+          signedQuantity: "100",
+          entryPrice: null,
+          markPrice: null,
+          markCurrency: null,
+          marketValue: null,
+          functionalMarketValue: null,
+          unrealizedPnl: null,
+          valuationStatus: "MISSING",
+        },
+      },
+      openCount: 1,
+      totalUnrealized: null,
+      valuationStatus: "MISSING",
+    },
+  });
+  assert.equal(result.payload.balance, "1000.000000000000000000");
+  assert.equal(result.payload.equity, null);
+  assert.equal(result.payload.positions.EURUSD.valuationStatus, "MISSING");
 });
 
 test("normalizes legacy connector axis labels returned by the running API", () => {

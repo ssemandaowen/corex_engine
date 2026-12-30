@@ -419,6 +419,15 @@ async function _restoreDesiredRuntimeStates() {
                 log.error(`[RESTORE] Refusing ${row.runtime_id}: unknown data connection mode '${dataConnectionMode}'.`);
                 continue;
             }
+            if (String(row.runtime_mode || "PAPER").toUpperCase() === "LIVE") {
+                try {
+                    await runtimeDesiredStateRepository.markStoppedMany([row.runtime_id]);
+                } catch (err) {
+                    log.error(`[RESTORE] Could not mark disabled LIVE runtime ${row.runtime_id} STOPPED: ${err.message}`);
+                }
+                log.warn(`[RESTORE] Skipping ${row.runtime_id}: LIVE execution is not enabled; row marked STOPPED pending explicit future re-enable.`);
+                continue;
+            }
 
             startStrategy(id, {
                 userId: row.user_id,
@@ -427,7 +436,14 @@ async function _restoreDesiredRuntimeStates() {
                 mode: row.runtime_mode,
                 params: row.params || {},
                 dataConnectionId: dataConnectionId || undefined,
-                dataConnectionSettingsVersion: dataConnectionSettingsVersion || undefined
+                dataConnectionSettingsVersion: dataConnectionSettingsVersion || undefined,
+                initialCash: String(row.risk_initial_allocation || 100000),
+                riskSettingsSnapshot: {
+                    schemaVersion: Number(row.risk_schema_version || 1),
+                    settingsVersion: Number(row.risk_settings_version || 0),
+                    maxDrawdownPct: Number(row.risk_max_drawdown_pct || 10),
+                    provenance: "PERSISTED_RUNTIME_PIN"
+                }
             }).catch(err => log.warn(`[RESTORE] Failed to start ${row.runtime_id}: ${err.message}`));
         }
     } catch (err) {
@@ -442,20 +458,13 @@ async function _restoreDesiredRuntimeStates() {
  */
 async function _saveRuntimeDesiredState({
     runtimeId, strategyName, userId, accountId, symbol, mode, params,
-    dataConnectionId = null, dataConnectionSettingsVersion = null
+    dataConnectionId = null, dataConnectionSettingsVersion = null,
+    riskSettingsSnapshot = null, riskInitialAllocation = 100000
 }) {
     await runtimeDesiredStateRepository.save({
         runtimeId, strategyName, userId, accountId, symbol, mode, params,
-        dataConnectionId, dataConnectionSettingsVersion
+        dataConnectionId, dataConnectionSettingsVersion, riskSettingsSnapshot, riskInitialAllocation
     });
-}
-
-/**
- * Mark a runtime stopped (or remove it) in strategy_runtimes so it's
- * excluded from the next boot's restore set.
- */
-async function _clearRuntimeDesiredState(runtimeId) {
-    await runtimeDesiredStateRepository.markStopped(runtimeId);
 }
 
 async function _updateRuntimeStateInDb(id, data) {
@@ -538,6 +547,11 @@ async function startStrategy(id, options = {}) {
     if (engineStatus === "STOPPING" || engineStatus === "IDLE") {
         return { ok: false, reason: "ENGINE_NOT_RUNNING" };
     }
+    // This lower-level function is also called by boot recovery; enforce the
+    // LIVE gate here, not only in the HTTP controller or Socket_X executor.
+    if (String(options.mode || "").toUpperCase() === "LIVE") {
+        return { ok: false, reason: "LIVE_EXECUTION_NOT_READY" };
+    }
 
     const userId = options.userId || parseScopedId(id).userId || 'system';
 
@@ -563,6 +577,9 @@ async function startStrategy(id, options = {}) {
 
         const mode = String(options.mode || meta.runtimeMode || 'PAPER').toUpperCase();
         const accountId = String(options.accountId || '').trim();
+        if (mode === "LIVE") {
+            return { ok: false, reason: "LIVE_EXECUTION_NOT_READY" };
+        }
 
         // Execution runtimes must be bound to a real, active account owned by
         // the authenticated user. Never substitute userId for accountId.
@@ -678,7 +695,7 @@ async function startStrategy(id, options = {}) {
         await lifecycle.boot({
             runtimeId,
             strategyInstance: instance,
-            profile: { runtimeId, strategyName: id, mode, symbol, instrument: binding, userId, accountId: accountId || null, dataConnectionId: options.dataConnectionId || null, dataConnectionSettingsVersion: options.dataConnectionSettingsVersion || null, initialCash: options.initialCash || 100000, connectorType: options.connectorType || 'metaapi', params: mergedParams }
+            profile: { runtimeId, strategyName: id, mode, symbol, instrument: binding, userId, accountId: accountId || null, dataConnectionId: options.dataConnectionId || null, dataConnectionSettingsVersion: options.dataConnectionSettingsVersion || null, riskSettingsSnapshot: options.riskSettingsSnapshot || null, initialCash: options.initialCash || 100000, connectorType: options.connectorType || 'metaapi', params: mergedParams }
         });
 
         // Persist before reporting success. A failed write must not leave a
@@ -691,7 +708,9 @@ async function startStrategy(id, options = {}) {
                 runtimeId, strategyName: id, userId, accountId: accountId || null,
                 symbol, mode, params: mergedParams,
                 dataConnectionId: pinnedDataConnectionId,
-                dataConnectionSettingsVersion: pinnedDataConnectionSettingsVersion
+                dataConnectionSettingsVersion: pinnedDataConnectionSettingsVersion,
+                riskSettingsSnapshot: runtimeEntry?.riskSettingsSnapshot || null,
+                riskInitialAllocation: runtimeEntry?.riskInitialAllocation || 100000
             });
             await _updateRuntimeStateInDb(id, { runtimeMode: mode, runtimeState: 'RUNNING' });
         } catch (persistError) {
@@ -750,20 +769,34 @@ async function stopStrategy(id, options = {}) {
     // public/unscoped id (strategyName). Match both so Stop works regardless.
     const unscoped = id.includes('::') ? id.split('::').slice(1).join('::') : id;
 
+    const requestedRuntimeId = options.runtimeId == null
+        ? null
+        : String(options.runtimeId).trim();
     let targets = [];
     if (options.runtimeId) {
         // An explicit runtimeId is a selector, never an ownership credential.
         // Resolve it through the authoritative registry and require both the
         // authenticated owner and the requested strategy to match before stop.
-        const requestedRuntimeId = String(options.runtimeId).trim();
         const registered = runtimeRegistry.registeredEntries()
             .find((entry) => entry.runtimeId === requestedRuntimeId);
         const reservation = runtimeRegistry.getReservation(requestedRuntimeId);
         const target = registered || reservation;
         const targetStrategy = String(target?.strategyName || '');
         const targetUserId = String(target?.userId || '');
-        if (!target || targetUserId !== userId ||
-            (targetStrategy !== id && targetStrategy !== unscoped)) {
+        if (!target) {
+            // A stop can race after recovery has already removed the runtime.
+            // Accept the request marker only when the runtime identity itself is
+            // scoped to this user and strategy; an arbitrary ID is not authority.
+            if (options.internal !== true && requestedRuntimeId.startsWith(`${userId}::${unscoped}::`)) {
+                noteStopRequest(requestedRuntimeId);
+                return (await runtimeDesiredStateRepository.markStoppedManyForUser(
+                    [requestedRuntimeId],
+                    userId
+                )) > 0;
+            }
+            return false;
+        }
+        if (targetUserId !== userId || (targetStrategy !== id && targetStrategy !== unscoped)) {
             return false;
         }
         targets = [requestedRuntimeId];
@@ -790,7 +823,13 @@ async function stopStrategy(id, options = {}) {
         }
     }
 
-    if (!targets.length) return false;
+    if (!targets.length) {
+        // A user stop can arrive after recovery's internal stop removed the
+        // runtime but before recovery attempts to restart it. Preserve that
+        // intent even though there are no live resources left to terminate.
+        if (requestedRuntimeId && options.internal !== true) noteStopRequest(requestedRuntimeId);
+        return false;
+    }
 
     // Stop-origin evidence: a stop log must say WHO asked and WHY. User stops
     // (internal !== true) are distinct from engine recovery/internal stops.
@@ -805,6 +844,16 @@ async function stopStrategy(id, options = {}) {
         for (const runtimeId of targets) noteStopRequest(runtimeId);
     }
 
+    // Persist the stop intent before releasing runtime resources. If this write
+    // fails, leave the runtime intact and report failure instead of allowing an
+    // apparently successful stop to be restored as ACTIVE on the next boot.
+    try {
+        await runtimeDesiredStateRepository.markStoppedMany(targets);
+    } catch (err) {
+        log.error(`[STOP] Could not persist STOPPED for ${targets.join(",")}: ${err.message}`);
+        throw err;
+    }
+
     const lc = new RuntimeLifecycle();
     let anyOk = false;
     let cleanupFailed = false;
@@ -812,7 +861,6 @@ async function stopStrategy(id, options = {}) {
         const ok = await lc.terminate(runtimeId);
         if (ok) {
             anyOk = true;
-            await _clearRuntimeDesiredState(runtimeId).catch(() => {});
         } else if (runtimeRegistry.get(runtimeId) || runtimeRegistry.getReservation(runtimeId)) {
             // Still registered/reserved but not cleaned up: never a successful stop.
             cleanupFailed = true;

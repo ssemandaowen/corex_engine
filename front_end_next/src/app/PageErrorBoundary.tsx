@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { AlertTriangle, RotateCcw } from "lucide-react";
 
 interface Props {
   children: ReactNode;
@@ -34,15 +35,32 @@ export class PageErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.failed) {
       return (
-        <section className="page">
-          <div className="empty-panel" role="alert">
-            <h2>This section could not be rendered</h2>
-            <p className="boundary-error-detail">{this.state.message}</p>
-            <button className="secondary-button" onClick={() => this.setState({ failed: false, message: "" })}>Retry section</button>
+        <section className="cx-page-scroll p-6 lg:p-8 flex items-center justify-center">
+          <div
+            className="max-w-[480px] w-full p-6 rounded-xl border border-[var(--cx-border)] bg-[var(--cx-bg-surface)] text-center grid gap-3 justify-items-center"
+            role="alert"
+          >
+            <span className="w-10 h-10 rounded-full flex items-center justify-center bg-[var(--cx-bad-soft)] text-[var(--cx-bad)]">
+              <AlertTriangle size={20} />
+            </span>
+            <h2 className="m-0 text-[15px] font-semibold text-[var(--cx-text)]">
+              This section could not be rendered
+            </h2>
+            <p className="m-0 text-[12px] text-[var(--cx-text-muted)] break-words">
+              {this.state.message}
+            </p>
+            <button
+              type="button"
+              className="cx-btn-secondary mt-1"
+              onClick={() => this.setState({ failed: false, message: "" })}
+            >
+              <RotateCcw size={13} /> Retry section
+            </button>
           </div>
         </section>
       );
     }
+
     return this.props.children;
   }
 }

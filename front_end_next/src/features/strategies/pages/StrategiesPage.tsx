@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import "../strategies-workspace.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   AlertTriangle,
   Check,
   ChevronDown,
@@ -10,23 +10,26 @@ import {
   FileCode2,
   History,
   Loader2,
-  Save,
-  ShieldCheck,
-  Terminal,
-  Undo2,
-  Activity,
-  Workflow,
-  X,
-  Settings2,
+  MessageSquareOff,
   PanelRightClose,
   PanelRightOpen,
+  Save,
+  Settings2,
+  Terminal,
+  Undo2,
+  Workflow,
+  X,
 } from "lucide-react";
 import { accountsApi } from "../../../core/api/accounts";
 import { runtimesApi } from "../../../core/api/runtimes";
 import { strategiesApi } from "../../../core/api/strategies";
 import { toApiError } from "../../../core/api/http";
 import { useSession } from "../../../core/auth/session";
-import { readWorkspaceSnapshot, writeWorkspaceSnapshot } from "../state/workspacePersistence";
+import {
+  readWorkspaceSnapshot,
+  workspaceStorageKey,
+  writeWorkspaceSnapshot,
+} from "../state/workspacePersistence";
 import {
   DiagnosticsSchema,
   type StrategyDiagnostic,
@@ -43,6 +46,7 @@ import { PropertiesPanel } from "../components/PropertiesPanel";
 import { DiagnosticsPanel } from "../components/DiagnosticsPanel";
 import { RuntimePanel } from "../components/RuntimePanel";
 import { ActivityPanel } from "../components/ActivityPanel";
+import { BuildHistoryPanel } from "../components/BuildHistoryPanel";
 
 type NoticeTone = "good" | "bad" | "warn" | "info";
 
@@ -90,7 +94,7 @@ export default function StrategiesPage() {
   const navigate = useNavigate();
 
   const editorRef = useRef<CodeEditorHandle | null>(null);
-  const openingRef = useRef<string | null>(null);
+  const openingIdsRef = useRef<Set<string>>(new Set());
   const savingRef = useRef<string | null>(null);
   const validatingRef = useRef<string | null>(null);
 
@@ -119,14 +123,26 @@ export default function StrategiesPage() {
   const [revertTarget, setRevertTarget] = useState<string | null>(null);
   const [resetParamsOpen, setResetParamsOpen] = useState(false);
 
-  const strategiesQuery = useQuery({ queryKey: ["strategies", userId], queryFn: strategiesApi.list });
-  const runtimesQuery = useQuery({ queryKey: ["runtimes", userId], queryFn: runtimesApi.list, enabled: Boolean(activeId) });
-  const accountsQuery = useQuery({ queryKey: ["accounts", userId], queryFn: accountsApi.list, enabled: dockOpen && dockTab === "runtime" });
+  const strategiesQuery = useQuery({
+    queryKey: ["strategies", userId],
+    queryFn: strategiesApi.list,
+    refetchOnWindowFocus: true,
+  });
+  const runtimesQuery = useQuery({
+    queryKey: ["runtimes", userId],
+    queryFn: runtimesApi.list,
+    enabled: Boolean(activeId),
+  });
+  const accountsQuery = useQuery({
+    queryKey: ["accounts", userId],
+    queryFn: ({ signal }) => accountsApi.list(signal),
+    enabled: dockOpen && dockTab === "runtime",
+  });
 
   const activeDoc: OpenStrategyDoc | null = activeId ? docs[activeId] || null : null;
   const activeDocId = activeDoc?.id || "";
   const dirtyCount = order.reduce((total, id) => total + (docs[id] && isDirty(docs[id]) ? 1 : 0), 0);
-  const openTabs = order
+  const openTabs = useMemo(() => order
     .map((id) => docs[id])
     .filter((doc): doc is OpenStrategyDoc => Boolean(doc))
     .map((doc) => ({
@@ -134,7 +150,7 @@ export default function StrategiesPage() {
       name: doc.name,
       dirty: isDirty(doc),
       invalid: doc.validationStatus === "invalid",
-    }));
+    })), [order, docs]);
 
   const sortedStrategies = useMemo(() => {
     const search = query.trim().toLowerCase();
@@ -170,60 +186,75 @@ export default function StrategiesPage() {
     return () => window.clearTimeout(timeout);
   }, [notice]);
 
+  // Keep open docs' summary metadata (such as declared symbols and schemaStatus) fresh after server changes
+  useEffect(() => {
+    if (strategiesQuery.data?.length) {
+      useStrategyWorkspace.getState().syncSummaryMetadata(strategiesQuery.data);
+    }
+  }, [strategiesQuery.data]);
+
   const refreshLists = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["strategies"] });
     void queryClient.invalidateQueries({ queryKey: ["runtimes"] });
   }, [queryClient]);
 
+  const fetchDoc = useCallback(async (id: string, fallback?: StrategySummary): Promise<OpenStrategyDoc | null> => {
+    const cached = queryClient.getQueryData<StrategySummary[]>(["strategies", userId])?.find((item) => item.id === id);
+    const summary = cached || fallback;
+    const [detail, schemaState] = await Promise.all([
+      strategiesApi.get(id),
+      strategiesApi.schemaState(id).catch(() => null),
+    ]);
+    if (!isCurrentUser()) return null;
+    const schema = schemaState ? schemaState.schema : detail.schema;
+    const compileFailed = schemaState?.status === "COMPILE_ERROR";
+    const diagnostics: StrategyDiagnostic[] = compileFailed && schemaState.error
+      ? [{ severity: "error", code: "SCHEMA_STATE", message: schemaState.error }]
+      : [];
+    return {
+      id,
+      name: id,
+      code: detail.code,
+      savedCode: detail.code,
+      description: detail.description || "",
+      schema,
+      params: detail.params,
+      symbols: detail.symbols ?? schemaState?.symbols ?? summary?.symbols ?? [],
+      schemaStatus: detail.schemaStatus || schemaState?.status || summary?.schemaStatus || "UNKNOWN",
+      createdAt: detail.createdAt ?? summary?.createdAt ?? null,
+      updatedAt: detail.updatedAt ?? null,
+      diagnostics,
+      diagnosticsSource: "saved",
+      diagnosticsAt: diagnostics.length ? Date.now() : null,
+      validationStatus: diagnostics.length ? "invalid" : "unknown",
+      staleAt: null,
+    };
+  }, [queryClient, userId, isCurrentUser]);
+
   const openStrategy = useCallback(async (id: string, fallback?: StrategySummary) => {
+    editorRef.current?.flush();
     const state = useStrategyWorkspace.getState();
     if (state.docs[id]) {
       state.setActive(id);
       return;
     }
-    if (openingRef.current) return;
-    openingRef.current = id;
+    if (openingIdsRef.current.has(id)) return;
+    openingIdsRef.current.add(id);
     setOpeningId(id);
     try {
-      const cached = queryClient.getQueryData<StrategySummary[]>(["strategies", userId])?.find((item) => item.id === id);
-      const summary = cached || fallback;
-      const [detail, schemaState] = await Promise.all([
-        strategiesApi.get(id),
-        strategiesApi.schemaState(id).catch(() => null),
-      ]);
-      if (!isCurrentUser()) return;
-      const schema = schemaState ? schemaState.schema : detail.schema;
-      const compileFailed = schemaState?.status === "COMPILE_ERROR";
-      const diagnostics: StrategyDiagnostic[] = compileFailed && schemaState.error
-        ? [{ severity: "error", code: "SCHEMA_STATE", message: schemaState.error }]
-        : [];
-      const doc: OpenStrategyDoc = {
-        id,
-        name: id,
-        code: detail.code,
-        savedCode: detail.code,
-        description: detail.description || "",
-        schema,
-        params: detail.params,
-        symbols: summary?.symbols || [],
-        schemaStatus: schemaState?.status || summary?.schemaStatus || "UNKNOWN",
-        createdAt: detail.createdAt ?? summary?.createdAt ?? null,
-        updatedAt: detail.updatedAt ?? null,
-        diagnostics,
-        diagnosticsSource: "saved",
-        diagnosticsAt: diagnostics.length ? Date.now() : null,
-        validationStatus: diagnostics.length ? "invalid" : "unknown",
-        staleAt: null,
-      };
-      useStrategyWorkspace.getState().openDoc(doc);
+      const doc = await fetchDoc(id, fallback);
+      if (doc && isCurrentUser()) {
+        useStrategyWorkspace.getState().openDoc(doc);
+      }
     } catch (error) {
       showNotice("bad", "Strategy could not be opened", toApiError(error).message);
     } finally {
-      openingRef.current = null;
-      setOpeningId(null);
+      openingIdsRef.current.delete(id);
+      setOpeningId((current) => (current === id ? null : current));
     }
-  }, [queryClient, showNotice, isCurrentUser]);
+  }, [fetchDoc, showNotice, isCurrentUser]);
 
+  // Restore saved workspace layout & open tabs in parallel (faithfully respecting closed tabs & collapsed panels)
   useEffect(() => {
     if (!userId || !strategiesQuery.isSuccess || restoredForUserRef.current === userId) return;
     const snapshot = readWorkspaceSnapshot(userId);
@@ -235,9 +266,7 @@ export default function StrategiesPage() {
     useStrategyWorkspace.getState().restoreUiState({
       inspectorTab: snapshot.inspectorTab,
       dockTab: snapshot.dockTab,
-      // Always restore the output area open so lower diagnostics/runtime/activity
-      // content remains visible after navigation or reload.
-      dockOpen: true,
+      dockOpen: snapshot.dockOpen,
       explorerOpen: snapshot.explorerOpen,
       inspectorOpen: snapshot.inspectorOpen,
       editorStates: snapshot.editorStates || {},
@@ -246,25 +275,28 @@ export default function StrategiesPage() {
 
     let cancelled = false;
     void (async () => {
-      const available = new Set((strategiesQuery.data || []).map((item) => item.id));
-      for (const id of snapshot.openStrategyIds) {
-        if (cancelled) return;
-        if (available.has(id)) {
-          const summary = strategiesQuery.data?.find((item) => item.id === id);
-          await openStrategy(id, summary);
-        }
+      const available = new Map((strategiesQuery.data || []).map((item) => [item.id, item]));
+      const idsToOpen = snapshot.openStrategyIds.filter((id) => available.has(id));
+      const loadedDocs = await Promise.all(
+        idsToOpen.map((id) => fetchDoc(id, available.get(id)).catch(() => null)),
+      );
+      if (cancelled || !isCurrentUser()) return;
+      const store = useStrategyWorkspace.getState();
+      for (const doc of loadedDocs) {
+        if (doc) store.openDoc(doc);
       }
-      if (!cancelled && snapshot.activeStrategyId && available.has(snapshot.activeStrategyId)) {
-        useStrategyWorkspace.getState().setActive(snapshot.activeStrategyId);
+      if (snapshot.activeStrategyId && available.has(snapshot.activeStrategyId)) {
+        store.setActive(snapshot.activeStrategyId);
+      } else {
+        store.setActive(loadedDocs.find(Boolean)?.id ?? null);
       }
-      if (!cancelled && useSession.getState().user?.id === userId) {
-        restoredForUserRef.current = userId;
-      }
+      restoredForUserRef.current = userId;
     })();
 
     return () => { cancelled = true; };
-  }, [userId, strategiesQuery.isSuccess, strategiesQuery.data, openStrategy]);
+  }, [userId, strategiesQuery.isSuccess, strategiesQuery.data, fetchDoc, isCurrentUser]);
 
+  // Persist workspace snapshot on every state change once restored
   useEffect(() => {
     if (!userId || restoredForUserRef.current !== userId || !strategiesQuery.isSuccess) return;
     writeWorkspaceSnapshot(userId, {
@@ -281,19 +313,53 @@ export default function StrategiesPage() {
     });
   }, [userId, strategiesQuery.isSuccess, order, activeId, inspectorTab, dockTab, dockOpen, explorerOpen, inspectorOpen, editorStates, editorPreferences]);
 
+  // Multi-tab browser synchronization when the same user edits preferences/tabs in another browser tab
+  useEffect(() => {
+    if (!userId) return;
+    const expectedKey = workspaceStorageKey(userId);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== expectedKey || !event.newValue) return;
+      const next = readWorkspaceSnapshot(userId);
+      if (!next) return;
+      useStrategyWorkspace.getState().restoreUiState({
+        inspectorTab: next.inspectorTab,
+        dockTab: next.dockTab,
+        dockOpen: next.dockOpen,
+        explorerOpen: next.explorerOpen,
+        inspectorOpen: next.inspectorOpen,
+        editorStates: next.editorStates || {},
+        editorPreferences: next.editorPreferences || useStrategyWorkspace.getState().editorPreferences,
+      });
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [userId]);
+
   const saveDoc = useCallback(async (doc: OpenStrategyDoc, options?: { force?: boolean }) => {
     if (savingRef.current) return false;
-    savingRef.current = doc.id;
-    setSavingId(doc.id);
+    editorRef.current?.flush();
+    const latestDoc = useStrategyWorkspace.getState().docs[doc.id] || doc;
+    savingRef.current = latestDoc.id;
+    setSavingId(latestDoc.id);
     try {
-      const saved = await strategiesApi.save(doc.id, doc.code, options?.force ? null : doc.updatedAt);
+      const saved = await strategiesApi.save(latestDoc.id, latestDoc.code, options?.force ? null : latestDoc.updatedAt);
       if (!isCurrentUser()) return false;
-      useStrategyWorkspace.getState().setSaved(doc.id, {
+      // Fetch authoritative schemaState/summary if save payload omitted symbols
+      const [summaryList, schemaState] = await Promise.all([
+        strategiesApi.list().catch(() => null),
+        strategiesApi.schemaState(latestDoc.id).catch(() => null),
+      ]);
+      const freshSummary = summaryList?.find((item) => item.id === latestDoc.id);
+      const nextSymbols = saved.symbols ?? schemaState?.symbols ?? freshSummary?.symbols;
+      const nextSchemaStatus = saved.schemaStatus ?? schemaState?.status ?? freshSummary?.schemaStatus;
+      useStrategyWorkspace.getState().setSaved(latestDoc.id, {
         code: saved.code,
         updatedAt: saved.updatedAt ?? null,
         schema: saved.schema,
         params: saved.params,
         description: saved.description ?? undefined,
+        symbols: nextSymbols,
+        schemaStatus: nextSchemaStatus,
       });
       showNotice("good", "Strategy saved", `The engine compiled and stored ${publicStrategyId(saved.id)}.`);
       refreshLists();
@@ -303,14 +369,14 @@ export default function StrategiesPage() {
       const api = toApiError(error);
       if (api.code === "STALE_STRATEGY") {
         const details = api.details as { updatedAt?: number | null } | undefined;
-        useStrategyWorkspace.getState().setStale(doc.id, details?.updatedAt ?? null);
+        useStrategyWorkspace.getState().setStale(latestDoc.id, details?.updatedAt ?? null);
         showNotice("warn", "Save rejected: newer server revision", api.message);
       } else if (Array.isArray(api.diagnostics) && api.diagnostics.length) {
         const parsed = DiagnosticsSchema.safeParse(api.diagnostics);
         const diagnostics: StrategyDiagnostic[] = parsed.success && parsed.data.length
           ? parsed.data
           : [{ severity: "error", code: api.code, message: api.message }];
-        useStrategyWorkspace.getState().setDiagnostics(doc.id, diagnostics, "unsaved", "invalid");
+        useStrategyWorkspace.getState().setDiagnostics(latestDoc.id, diagnostics, "unsaved", "invalid");
         useStrategyWorkspace.getState().setDockTab("diagnostics");
         showNotice("bad", "Strategy was not saved", api.message);
       } else {
@@ -325,19 +391,25 @@ export default function StrategiesPage() {
 
   const validateDoc = useCallback(async (doc: OpenStrategyDoc) => {
     if (validatingRef.current) return;
-    validatingRef.current = doc.id;
-    setValidatingId(doc.id);
+    editorRef.current?.flush();
+    const latestDoc = useStrategyWorkspace.getState().docs[doc.id] || doc;
+    validatingRef.current = latestDoc.id;
+    setValidatingId(latestDoc.id);
     try {
-      const result = await strategiesApi.validate(doc.id, doc.code);
+      const result = await strategiesApi.validate(latestDoc.id, latestDoc.code);
       if (!isCurrentUser()) return;
       const store = useStrategyWorkspace.getState();
+      const nextSchemaStatus = result.valid
+        ? (Object.keys(result.schema).length ? "OK" : "NO_PARAMS")
+        : "COMPILE_ERROR";
       store.setDiagnostics(
-        doc.id,
+        latestDoc.id,
         result.diagnostics,
         "unsaved",
         result.valid ? "valid" : "invalid",
         result.valid ? result.schema : undefined,
-        result.valid ? result.symbols : undefined,
+        result.symbols,
+        nextSchemaStatus,
       );
       store.setDockTab("diagnostics");
       if (result.valid) {
@@ -345,7 +417,7 @@ export default function StrategiesPage() {
         showNotice(
           "good",
           "Compiler accepted the buffer",
-          `The engine compiled the unsaved source without saving it${count ? ` and published ${count} parameter${count === 1 ? "" : "s"}` : ""}.`,
+          `Compiled cleanly${count ? ` with ${count} parameter${count === 1 ? "" : "s"}` : ""}${result.symbols.length ? ` · Symbols: ${result.symbols.join(", ")}` : ""}.`,
         );
       } else {
         const first = result.diagnostics[0];
@@ -365,6 +437,7 @@ export default function StrategiesPage() {
   }, [showNotice, isCurrentUser]);
 
   const saveActiveDoc = useCallback(() => {
+    editorRef.current?.flush();
     const state = useStrategyWorkspace.getState();
     const doc = state.activeId ? state.docs[state.activeId] : null;
     if (!doc) return;
@@ -376,6 +449,7 @@ export default function StrategiesPage() {
   }, [saveDoc, showNotice]);
 
   const validateActiveDoc = useCallback(() => {
+    editorRef.current?.flush();
     const state = useStrategyWorkspace.getState();
     const doc = state.activeId ? state.docs[state.activeId] : null;
     if (doc) void validateDoc(doc);
@@ -411,7 +485,8 @@ export default function StrategiesPage() {
   }, [dirtyCount]);
 
   const requestClose = (id: string) => {
-    const doc = docs[id];
+    editorRef.current?.flush();
+    const doc = useStrategyWorkspace.getState().docs[id];
     if (!doc) return;
     if (isDirty(doc)) {
       setCloseError("");
@@ -458,7 +533,8 @@ export default function StrategiesPage() {
         code: detail.code,
         description: detail.description || "",
         schema: schemaState ? schemaState.schema : detail.schema,
-        schemaStatus: schemaState?.status,
+        schemaStatus: detail.schemaStatus || schemaState?.status,
+        symbols: detail.symbols ?? schemaState?.symbols,
         params: detail.params,
         updatedAt: detail.updatedAt ?? null,
       });
@@ -469,6 +545,7 @@ export default function StrategiesPage() {
           "saved",
           "invalid",
           schemaState.schema,
+          schemaState.symbols,
         );
       }
       showNotice("info", "Reloaded server version", "The tab now matches the authoritative database revision.");
@@ -496,7 +573,7 @@ export default function StrategiesPage() {
         await queryClient.invalidateQueries({ queryKey: ["strategies"] });
         if (!isCurrentUser()) return;
         setPrompt(null);
-        showNotice("good", "Strategy created", `${cleaned} was created from the engine-owned template.`);
+        showNotice("good", "Strategy created", `${cleaned} was created from the engine template.`);
         await openStrategy(id, {
           id,
           name: id,
@@ -521,7 +598,7 @@ export default function StrategiesPage() {
         await queryClient.invalidateQueries({ queryKey: ["strategies"] });
         if (!isCurrentUser()) return;
         setPrompt(null);
-        showNotice("good", "Strategy duplicated", `${cleaned} contains the copied source. Runtime instances and trading history were not copied.`);
+        showNotice("good", "Strategy duplicated", `${cleaned} contains the copied source.`);
         await openStrategy(newId, {
           ...prompt.target,
           id: newId,
@@ -552,7 +629,7 @@ export default function StrategiesPage() {
       const store = useStrategyWorkspace.getState();
       if (store.docs[target.id]) store.closeDoc(target.id);
       setDeleteTarget(null);
-      showNotice("good", "Strategy deleted", `${target.name} was removed from the engine database. Trading history was not deleted.`);
+      showNotice("good", "Strategy deleted", `${target.name} was removed from the engine database.`);
       refreshLists();
     } catch (error) {
       setDeleteError(toApiError(error).message);
@@ -567,7 +644,7 @@ export default function StrategiesPage() {
     try {
       const result = await runtimesApi.start(activeDoc.id, input);
       if (!isCurrentUser()) return;
-      showNotice("good", "Runtime start accepted", `The engine registered ${result.symbol} in ${result.mode} mode. Opening Analysis.`);
+      showNotice("good", "Runtime start accepted", `Registered ${result.symbol} in ${result.mode} mode. Opening Analysis.`);
       refreshLists();
       navigate(`/analysis?runtimeId=${encodeURIComponent(result.runtimeId)}`);
     } catch (error) {
@@ -598,7 +675,7 @@ export default function StrategiesPage() {
     try {
       await runtimesApi.restart(activeDoc.id);
       if (!isCurrentUser()) return;
-      showNotice("info", "Restart requested", "The engine is restarting the registered instances of this strategy.");
+      showNotice("info", "Restart requested", "The engine is restarting registered instances of this strategy.");
       refreshLists();
     } catch (error) {
       showNotice("bad", "Runtime was not restarted", toApiError(error).message);
@@ -621,8 +698,8 @@ export default function StrategiesPage() {
         "good",
         "Parameters accepted",
         result.message || (strategyRuntimes.length
-          ? "The engine validated, persisted and hot-swapped the patch."
-          : "The engine validated and persisted the values for the next start."),
+          ? "Validated, persisted, and hot-swapped the patch."
+          : "Validated and persisted for the next start."),
       );
       refreshLists();
     } catch (error) {
@@ -645,7 +722,7 @@ export default function StrategiesPage() {
       if (!isCurrentUser()) return;
       useStrategyWorkspace.getState().updateParams(id, detail.params);
       setResetParamsOpen(false);
-      showNotice("good", "Defaults restored", "The engine reset parameters to the schema defaults and persisted them.");
+      showNotice("good", "Defaults restored", "Parameters were reset to schema defaults.");
       refreshLists();
     } catch (error) {
       showNotice("bad", "Defaults were not restored", toApiError(error).message);
@@ -661,7 +738,7 @@ export default function StrategiesPage() {
     try {
       const result = await strategiesApi.updateMetadata(id, description);
       useStrategyWorkspace.getState().applyMetadata(id, result?.description ?? description, result?.updatedAt ?? activeDoc.updatedAt);
-      showNotice("good", "Description saved", "The definition metadata was stored by the engine.");
+      showNotice("good", "Description saved", "Definition metadata was stored by the engine.");
       refreshLists();
     } catch (error) {
       showNotice("bad", "Description was not saved", toApiError(error).message);
@@ -674,7 +751,7 @@ export default function StrategiesPage() {
     ? prompt.kind === "create"
       ? {
         title: "Create strategy",
-        description: "The engine creates the source from its package-owned template and opens it in this workspace.",
+        description: "Creates a new strategy from the engine-owned template and opens it here.",
         label: "Strategy name",
         confirm: "Create & open",
         placeholder: "e.g. MomentumBreakout",
@@ -682,14 +759,14 @@ export default function StrategiesPage() {
       : prompt.kind === "rename"
         ? {
           title: `Rename ${prompt.target.name}`,
-          description: "The strategy keeps its record, parameters and history; only its identity changes.",
+          description: "Keeps source, parameters, and history; only the identity changes.",
           label: "New name",
           confirm: "Rename strategy",
           placeholder: "New strategy name",
         }
         : {
           title: `Duplicate ${prompt.target.name}`,
-          description: "The saved source is copied into a new independent identity. Runtime instances and trading history are never copied.",
+          description: "Copies saved source into a new identity. Runtime instances are not copied.",
           label: "New strategy name",
           confirm: "Duplicate & open",
           placeholder: `${prompt.target.name}_copy`,
@@ -704,18 +781,32 @@ export default function StrategiesPage() {
     : "none";
 
   return (
-    <section className="strategy-ide">
+    <section className="cx-ide-root">
       {notice && (
-        <div className={`workspace-toast ${notice.tone}`} role="status" aria-live="polite">
-          <span>{notice.title}</span>
-          <p>{notice.message}</p>
-          <button className="icon-button" type="button" aria-label="Dismiss message" title="Dismiss" onClick={() => setNotice(null)}>
-            <X size={14} />
+        <div
+          className={`fixed bottom-11 right-5 z-[160] max-w-[380px] flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border shadow-[var(--cx-shadow-popover)] bg-[var(--cx-bg-elevated)] ${
+            notice.tone === "bad"
+              ? "border-[var(--cx-bad)]/50 text-[var(--cx-bad)]"
+              : notice.tone === "warn"
+                ? "border-[var(--cx-warn)]/50 text-[var(--cx-warn)]"
+                : notice.tone === "good"
+                  ? "border-[var(--cx-good)]/50 text-[var(--cx-good)]"
+                  : "border-[var(--cx-border-strong)] text-[var(--cx-text)]"
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="min-w-0 flex-1 grid gap-0.5">
+            <span className="text-[12px] font-semibold">{notice.title}</span>
+            <p className="text-[11.5px] text-[var(--cx-text-secondary)] m-0">{notice.message}</p>
+          </div>
+          <button className="cx-icon-btn w-6 h-6 shrink-0" type="button" aria-label="Dismiss message" title="Dismiss" onClick={() => setNotice(null)}>
+            <X size={13} />
           </button>
         </div>
       )}
 
-      <div className="ide-body">
+      <div className="cx-ide-body">
         <StrategyExplorer
           strategies={sortedStrategies}
           loading={strategiesQuery.isLoading}
@@ -736,26 +827,32 @@ export default function StrategiesPage() {
           onToggle={() => useStrategyWorkspace.getState().toggleExplorer()}
         />
 
-        <div className="ide-main">
+        <div className="cx-ide-main">
           <StrategyTabs
             tabs={openTabs}
             activeId={activeId}
-            onSelect={(id) => useStrategyWorkspace.getState().setActive(id)}
+            onSelect={(id) => {
+              editorRef.current?.flush();
+              useStrategyWorkspace.getState().setActive(id);
+            }}
             onClose={requestClose}
           />
 
           {!activeDoc ? (
-            <div className="ide-welcome">
-              <div className="ide-welcome-icon"><Workflow size={26} /></div>
-              <h2>Open a strategy to start editing</h2>
-              <p>
-                Saved definitions live in the CoreX engine database. Open one from
-                the explorer, or create a new strategy from the engine template.
-                Tabs are session state and never replace the saved record.
+            <div className="flex-1 min-h-0 rounded-lg border border-[var(--cx-border)] bg-[var(--cx-bg-surface)] flex flex-col items-center justify-center p-8 text-center">
+              <div className="w-12 h-12 rounded-xl border border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] flex items-center justify-center text-[var(--cx-accent)] mb-3">
+                <Workflow size={24} />
+              </div>
+              <h2 className="text-[16px] font-semibold text-[var(--cx-text)] m-0">Open a strategy to start editing</h2>
+              <p className="max-w-[460px] text-[12.5px] text-[var(--cx-text-muted)] mt-2 mb-4">
+                Saved definitions live in the CoreX engine database. Select one from the explorer or create a new strategy from the template.
               </p>
-              <div className="ide-welcome-actions">
+              <div className="flex items-center gap-2.5">
+                <button className="cx-btn-primary" type="button" onClick={() => setPrompt({ kind: "create", name: "", error: "" })}>
+                  Create strategy
+                </button>
                 {order.length > 0 && activeId === null && (
-                  <button className="quiet-button" type="button" onClick={() => useStrategyWorkspace.getState().setActive(order[0])}>
+                  <button className="cx-btn-secondary" type="button" onClick={() => useStrategyWorkspace.getState().setActive(order[0])}>
                     Reopen {publicStrategyId(order[0])}
                   </button>
                 )}
@@ -763,48 +860,21 @@ export default function StrategiesPage() {
             </div>
           ) : (
             <>
-              <div className={`ide-split ${inspectorOpen ? "" : "inspector-collapsed"}`}>
-                <div className="ide-editor-column">
-                  <div className="editor-toolbar">
-                    <div className="editor-file">
-                      <FileCode2 size={14} />
-                      <strong>{publicStrategyId(activeDoc.id)}</strong>
-                      <span className={`editor-state ${isDirty(activeDoc) ? "dirty" : "saved"}`}>
-                        {isDirty(activeDoc) ? "Unsaved changes" : "Saved to engine"}
+              <div className="cx-ide-split" data-inspector={String(inspectorOpen)}>
+                <div className="cx-ide-editor-col">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--cx-border)] bg-[var(--cx-bg-surface)] shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileCode2 size={14} className="text-[var(--cx-accent)] shrink-0" />
+                      <strong className="text-[12.5px] font-semibold text-[var(--cx-text)] truncate">{publicStrategyId(activeDoc.id)}</strong>
+                      <span className="cx-status-badge" data-tone={isDirty(activeDoc) ? "warn" : "good"}>
+                        {isDirty(activeDoc) ? "Unsaved edits" : "Saved"}
                       </span>
-                      {activeDoc.staleAt !== null && <span className="status-tag bad">Server changed</span>}
+                      {activeDoc.staleAt !== null && <span className="cx-status-badge" data-tone="bad">Server changed</span>}
                     </div>
-                    <div className="editor-actions">
-                      <button className="icon-button inspector-toggle" type="button" title={inspectorOpen ? "Hide parameters and properties" : "Show parameters and properties"} aria-label={inspectorOpen ? "Hide parameters and properties" : "Show parameters and properties"} aria-expanded={inspectorOpen} onClick={() => useStrategyWorkspace.getState().toggleInspector()}>
-                        {inspectorOpen ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
-                        <Settings2 size={11} />
-                      </button>
-                      <details className="editor-preferences">
-                        <summary className="icon-button" aria-label="Editor settings" title="Editor settings">
-                          <Settings2 size={15} />
-                        </summary>
-                        <div className="editor-preferences-menu">
-                          <label>
-                            <span>Font size</span>
-                            <select value={editorPreferences.fontSize} onChange={(event) => useStrategyWorkspace.getState().setEditorPreferences({ fontSize: Number(event.target.value) })}>
-                              {[11, 12, 13, 14, 15, 16, 18].map((size) => <option key={size} value={size}>{size}px</option>)}
-                            </select>
-                          </label>
-                          <label className="editor-preference-toggle">
-                            <span>Minimap</span>
-                            <input type="checkbox" checked={editorPreferences.minimap} onChange={(event) => useStrategyWorkspace.getState().setEditorPreferences({ minimap: event.target.checked })} />
-                          </label>
-                          <label>
-                            <span>Word wrap</span>
-                            <select value={editorPreferences.wordWrap} onChange={(event) => useStrategyWorkspace.getState().setEditorPreferences({ wordWrap: event.target.value as "off" | "on" })}>
-                              <option value="off">Off</option>
-                              <option value="on">On</option>
-                            </select>
-                          </label>
-                        </div>
-                      </details>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
-                        className="icon-button"
+                        className="cx-icon-btn"
                         type="button"
                         onClick={() => setRevertTarget(activeDoc.id)}
                         disabled={!isDirty(activeDoc) || savingId === activeDoc.id}
@@ -813,48 +883,111 @@ export default function StrategiesPage() {
                       >
                         <Undo2 size={14} />
                       </button>
+
                       <button
-                        className="icon-button strategy-save-icon"
+                        className={`${isDirty(activeDoc) ? "cx-btn-primary" : "cx-btn-ghost"} py-1 px-2.5 text-[11.5px]`}
                         type="button"
                         onClick={() => { void saveDoc(activeDoc); }}
                         disabled={!isDirty(activeDoc) || savingId === activeDoc.id || activeDoc.staleAt !== null}
-                        aria-label={savingId === activeDoc.id ? "Saving strategy" : isDirty(activeDoc) ? "Save strategy changes" : "All changes saved"}
-                        title={activeDoc.staleAt !== null ? "Resolve the newer server revision first" : savingId === activeDoc.id ? "Saving…" : isDirty(activeDoc) ? "Save changes (Ctrl/Cmd+S)" : "All changes saved"}
+                        aria-label={savingId === activeDoc.id ? "Saving strategy" : isDirty(activeDoc) ? "Compile and save strategy changes" : "All changes saved"}
+                        title={activeDoc.staleAt !== null ? "Resolve the newer server revision first" : savingId === activeDoc.id ? "Compiling and saving…" : isDirty(activeDoc) ? "Compile & save changes (Ctrl/Cmd+S)" : "All changes saved"}
                       >
-                        {savingId === activeDoc.id ? <Loader2 size={14} className="spin" /> : isDirty(activeDoc) ? <Save size={14} /> : <Check size={14} />}
+                        {savingId === activeDoc.id ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : isDirty(activeDoc) ? (
+                          <Save size={13} />
+                        ) : (
+                          <Check size={13} className="text-[var(--cx-good)]" />
+                        )}
+                        <span>{savingId === activeDoc.id ? "Saving…" : isDirty(activeDoc) ? "Save" : "Saved"}</span>
+                      </button>
+
+                      <details className="relative">
+                        <summary className="cx-icon-btn list-none cursor-pointer" aria-label="Editor settings" title="Editor settings">
+                          <Settings2 size={14} />
+                        </summary>
+                        <div className="absolute right-0 top-full mt-1.5 z-40 w-52 p-3 rounded-lg border border-[var(--cx-border-strong)] bg-[var(--cx-bg-elevated)] shadow-[var(--cx-shadow-popover)] grid gap-2.5">
+                          <label className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--cx-text-secondary)]">
+                            <span>Font size</span>
+                            <select
+                              className="bg-[var(--cx-bg-sunken)] border border-[var(--cx-border)] rounded px-1.5 py-0.5 text-[11px]"
+                              value={editorPreferences.fontSize}
+                              onChange={(event) => useStrategyWorkspace.getState().setEditorPreferences({ fontSize: Number(event.target.value) })}
+                            >
+                              {[11, 12, 13, 14, 15, 16, 18].map((size) => <option key={size} value={size}>{size}px</option>)}
+                            </select>
+                          </label>
+                          <label className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--cx-text-secondary)] cursor-pointer">
+                            <span>Minimap</span>
+                            <input
+                              type="checkbox"
+                              checked={editorPreferences.minimap}
+                              onChange={(event) => useStrategyWorkspace.getState().setEditorPreferences({ minimap: event.target.checked })}
+                            />
+                          </label>
+                          <label className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--cx-text-secondary)]">
+                            <span>Word wrap</span>
+                            <select
+                              className="bg-[var(--cx-bg-sunken)] border border-[var(--cx-border)] rounded px-1.5 py-0.5 text-[11px]"
+                              value={editorPreferences.wordWrap}
+                              onChange={(event) => useStrategyWorkspace.getState().setEditorPreferences({ wordWrap: event.target.value as "off" | "on" })}
+                            >
+                              <option value="off">Off</option>
+                              <option value="on">On</option>
+                            </select>
+                          </label>
+                        </div>
+                      </details>
+
+                      <button
+                        className="cx-icon-btn"
+                        type="button"
+                        title={inspectorOpen ? "Hide parameters and properties" : "Show parameters and properties"}
+                        aria-label={inspectorOpen ? "Hide parameters and properties" : "Show parameters and properties"}
+                        aria-expanded={inspectorOpen}
+                        onClick={() => useStrategyWorkspace.getState().toggleInspector()}
+                      >
+                        {inspectorOpen ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
                       </button>
                     </div>
                   </div>
 
                   {activeDoc.staleAt !== null && (
-                    <div className="stale-banner" role="alert">
-                      <AlertTriangle size={16} />
-                      <div>
-                        <strong>This strategy changed on the server</strong>
-                        <p>
-                          Saving your buffer would overwrite a newer database revision
-                          {activeDoc.staleAt ? ` from ${new Date(activeDoc.staleAt).toLocaleString()}` : ""}.
-                          Reload the server source, or overwrite deliberately.
-                        </p>
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 border-b border-[var(--cx-warn)]/40 bg-[var(--cx-warn-soft)] text-[var(--cx-text)] shrink-0" role="alert">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <AlertTriangle size={16} className="text-[var(--cx-warn)] shrink-0 mt-0.5" />
+                        <div className="text-[11.5px]">
+                          <strong className="block text-[var(--cx-warn)]">This strategy changed on the server</strong>
+                          <p className="m-0 text-[var(--cx-text-secondary)]">
+                            Saving would overwrite a newer database revision
+                            {activeDoc.staleAt ? ` from ${new Date(activeDoc.staleAt).toLocaleString()}` : ""}.
+                          </p>
+                        </div>
                       </div>
-                      <div className="stale-actions">
-                        <button className="quiet-button" type="button" onClick={() => { void reloadActive(); }} disabled={reloadingId !== null}>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button className="cx-btn-secondary py-1 px-2.5 text-[11px]" type="button" onClick={() => { void reloadActive(); }} disabled={reloadingId !== null}>
                           {reloadingId ? "Reloading…" : "Reload server version"}
                         </button>
                         <button
-                          className="danger-button"
+                          className="cx-btn-danger py-1 px-2.5 text-[11px]"
                           type="button"
                           onClick={() => { void saveDoc(activeDoc, { force: true }); }}
                           disabled={savingId !== null || reloadingId !== null}
                         >
-                          Overwrite with my buffer
+                          Overwrite with buffer
                         </button>
                       </div>
                     </div>
                   )}
 
-                  <div className="editor-surface">
-                    <Suspense fallback={<div className="editor-loading">Loading Monaco editor…</div>}>
+                  <div className="flex-1 min-h-0 flex overflow-hidden">
+                    <Suspense
+                      fallback={
+                        <div className="flex-1 flex items-center justify-center text-[12px] text-[var(--cx-text-muted)]">
+                          Loading Monaco editor…
+                        </div>
+                      }
+                    >
                       <CodeEditor
                         documentId={activeDoc.id}
                         ref={editorRef}
@@ -868,107 +1001,154 @@ export default function StrategiesPage() {
                     </Suspense>
                   </div>
 
-                  <div className="editor-statusbar">
-                    <span>{sourceStats ? `${sourceStats.lines} lines · ${sourceStats.characters} chars` : ""}</span>
+                  <div className="flex flex-wrap items-center gap-3 px-3 py-1 border-t border-[var(--cx-border)] bg-[var(--cx-bg-surface)] text-[11px] text-[var(--cx-text-muted)] shrink-0">
+                    <span className="font-mono">{sourceStats ? `${sourceStats.lines} lines · ${sourceStats.characters} chars` : ""}</span>
                     <span>JavaScript · Monaco</span>
-                    <span className={diagnosticsCounts.errors ? "bad" : diagnosticsCounts.warnings ? "warn" : "good"}>
-                      {diagnosticsCounts.errors
-                        ? `${diagnosticsCounts.errors} error${diagnosticsCounts.errors === 1 ? "" : "s"}`
-                        : diagnosticsCounts.warnings
-                          ? `${diagnosticsCounts.warnings} warning${diagnosticsCounts.warnings === 1 ? "" : "s"}`
-                          : activeDoc.validationStatus === "valid" ? "Validated" : "Not validated"}
+                    <span className={diagnosticsCounts.errors ? "text-[var(--cx-bad)]" : diagnosticsCounts.warnings ? "text-[var(--cx-warn)]" : "text-[var(--cx-good)]"}>
+                      {validatingId === activeDoc.id
+                        ? "Validating…"
+                        : diagnosticsCounts.errors
+                          ? `${diagnosticsCounts.errors} error${diagnosticsCounts.errors === 1 ? "" : "s"}`
+                          : diagnosticsCounts.warnings
+                            ? `${diagnosticsCounts.warnings} warning${diagnosticsCounts.warnings === 1 ? "" : "s"}`
+                            : activeDoc.validationStatus === "valid" ? "Validated" : "Not validated"}
                     </span>
                     <span>{activeDoc.schemaStatus || "Schema unknown"}</span>
-                    <span className="statusbar-spacer" />
-                    <span>Server validation on save</span>
+                    <span className="flex-1" />
+                    <span className="hidden sm:inline">Ctrl/Cmd+S compile &amp; save</span>
                   </div>
                 </div>
 
-                {inspectorOpen && <aside className="ide-inspector" aria-label="Strategy inspector">
-                  <div className="inspector-tabs" role="tablist" aria-label="Strategy inspector sections">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inspectorTab === "parameters"}
-                      className={inspectorTab === "parameters" ? "active" : ""}
-                      onClick={() => useStrategyWorkspace.getState().setInspectorTab("parameters")}
-                    >
-                      Parameters
-                      <span>{Object.keys(activeDoc.schema).length}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={inspectorTab === "properties"}
-                      className={inspectorTab === "properties" ? "active" : ""}
-                      onClick={() => useStrategyWorkspace.getState().setInspectorTab("properties")}
-                    >
-                      Properties
-                    </button>
-                  </div>
-                  <div className="inspector-body">
-                    {inspectorTab === "parameters" ? (
-                      <ParametersPanel
-                        key={parametersKey}
-                        doc={activeDoc}
-                        runtimeCount={strategyRuntimes.length}
-                        applying={applyingParams}
-                        resetting={resettingParams}
-                        onApply={(values) => { void applyParameters(values); }}
-                        onReset={() => setResetParamsOpen(true)}
-                      />
-                    ) : (
-                      <PropertiesPanel
-                        key={activeDoc.id}
-                        doc={activeDoc}
-                        runtimeCount={strategyRuntimes.length}
-                        savingDescription={savingDescription}
-                        onSaveDescription={(description) => { void saveDescription(description); }}
-                        onRename={() => {
-                          const summary = sortedStrategies.find((item) => item.id === activeDoc.id);
-                          if (summary) setPrompt({ kind: "rename", target: summary, name: summary.name, error: "" });
-                          else showNotice("warn", "Rename unavailable", "The strategy list has not loaded its current identity yet.");
-                        }}
-                      />
-                    )}
-                  </div>
-                </aside>}
+                {inspectorOpen && (
+                  <aside className="cx-ide-inspector" aria-label="Strategy inspector">
+                    <div className="flex border-b border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] shrink-0" role="tablist" aria-label="Strategy inspector sections">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={inspectorTab === "parameters"}
+                        className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium border-b-2 transition-colors ${
+                          inspectorTab === "parameters"
+                            ? "border-[var(--cx-accent)] text-[var(--cx-text)] bg-[var(--cx-bg-surface)]"
+                            : "border-transparent text-[var(--cx-text-muted)] hover:text-[var(--cx-text)]"
+                        }`}
+                        onClick={() => useStrategyWorkspace.getState().setInspectorTab("parameters")}
+                      >
+                        Parameters
+                        <span className="px-1.5 py-0.2 rounded bg-[var(--cx-bg-sunken)] text-[10.5px] font-mono">
+                          {Object.keys(activeDoc.schema).length}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={inspectorTab === "properties"}
+                        className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-[12px] font-medium border-b-2 transition-colors ${
+                          inspectorTab === "properties"
+                            ? "border-[var(--cx-accent)] text-[var(--cx-text)] bg-[var(--cx-bg-surface)]"
+                            : "border-transparent text-[var(--cx-text-muted)] hover:text-[var(--cx-text)]"
+                        }`}
+                        onClick={() => useStrategyWorkspace.getState().setInspectorTab("properties")}
+                      >
+                        Properties
+                      </button>
+                    </div>
+                    <div className="flex-1 min-h-0 overflow-y-auto">
+                      {inspectorTab === "parameters" ? (
+                        <ParametersPanel
+                          key={parametersKey}
+                          doc={activeDoc}
+                          runtimeCount={strategyRuntimes.length}
+                          applying={applyingParams}
+                          resetting={resettingParams}
+                          onApply={(values) => { void applyParameters(values); }}
+                          onReset={() => setResetParamsOpen(true)}
+                        />
+                      ) : (
+                        <PropertiesPanel
+                          key={activeDoc.id}
+                          doc={activeDoc}
+                          runtimeCount={strategyRuntimes.length}
+                          savingDescription={savingDescription}
+                          onSaveDescription={(description) => { void saveDescription(description); }}
+                          onRename={() => {
+                            const summary = sortedStrategies.find((item) => item.id === activeDoc.id);
+                            if (summary) setPrompt({ kind: "rename", target: summary, name: summary.name, error: "" });
+                            else showNotice("warn", "Rename unavailable", "The strategy list has not loaded its current identity yet.");
+                          }}
+                        />
+                      )}
+                    </div>
+                  </aside>
+                )}
               </div>
 
-              <div className={`ide-dock ${dockOpen ? "" : "collapsed"}`}>
-                <div className="dock-tabs" role="tablist" aria-label="Workspace output">
+              <div className="cx-ide-dock" data-open={String(dockOpen)}>
+                <div className="flex items-center gap-1 px-2.5 h-9 border-b border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] shrink-0" role="tablist" aria-label="Workspace output">
                   <button
                     type="button"
                     role="tab"
                     aria-selected={dockTab === "diagnostics"}
-                    className={dockTab === "diagnostics" ? "active" : ""}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium transition-colors ${
+                      dockTab === "diagnostics" && dockOpen
+                        ? "bg-[var(--cx-bg-active)] text-[var(--cx-text)]"
+                        : "text-[var(--cx-text-muted)] hover:text-[var(--cx-text)]"
+                    }`}
                     onClick={() => useStrategyWorkspace.getState().setDockTab("diagnostics")}
                   >
                     <Terminal size={13} /> Diagnostics
-                    {diagnosticsCounts.errors > 0 && <span className="dock-badge bad">{diagnosticsCounts.errors}</span>}
+                    {diagnosticsCounts.errors > 0 && (
+                      <span className="px-1.5 rounded bg-[var(--cx-bad-soft)] text-[var(--cx-bad)] text-[10px] font-mono">
+                        {diagnosticsCounts.errors}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={dockTab === "runtime"}
-                    className={dockTab === "runtime" ? "active" : ""}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium transition-colors ${
+                      dockTab === "runtime" && dockOpen
+                        ? "bg-[var(--cx-bg-active)] text-[var(--cx-text)]"
+                        : "text-[var(--cx-text-muted)] hover:text-[var(--cx-text)]"
+                    }`}
                     onClick={() => useStrategyWorkspace.getState().setDockTab("runtime")}
                   >
                     <Activity size={13} /> Runtime
-                    {strategyRuntimes.length > 0 && <span className="dock-badge good">{strategyRuntimes.length}</span>}
+                    {strategyRuntimes.length > 0 && (
+                      <span className="px-1.5 rounded bg-[var(--cx-good-soft)] text-[var(--cx-good)] text-[10px] font-mono">
+                        {strategyRuntimes.length}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
                     role="tab"
                     aria-selected={dockTab === "activity"}
-                    className={dockTab === "activity" ? "active" : ""}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium transition-colors ${
+                      dockTab === "activity" && dockOpen
+                        ? "bg-[var(--cx-bg-active)] text-[var(--cx-text)]"
+                        : "text-[var(--cx-text-muted)] hover:text-[var(--cx-text)]"
+                    }`}
                     onClick={() => useStrategyWorkspace.getState().setDockTab("activity")}
                   >
                     <History size={13} /> Activity
                   </button>
-                  <span className="dock-spacer" />
                   <button
-                    className="icon-button"
+                    type="button"
+                    role="tab"
+                    aria-selected={dockTab === "history"}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11.5px] font-medium transition-colors ${
+                      dockTab === "history" && dockOpen
+                        ? "bg-[var(--cx-bg-active)] text-[var(--cx-text)]"
+                        : "text-[var(--cx-text-muted)] hover:text-[var(--cx-text)]"
+                    }`}
+                    onClick={() => useStrategyWorkspace.getState().setDockTab("history")}
+                  >
+                    <MessageSquareOff size={13} /> Build History
+                  </button>
+                  <span className="flex-1" />
+                  <button
+                    className="cx-icon-btn w-7 h-7"
                     type="button"
                     title={dockOpen ? "Collapse output panel" : "Expand output panel"}
                     aria-label={dockOpen ? "Collapse output panel" : "Expand output panel"}
@@ -979,7 +1159,7 @@ export default function StrategiesPage() {
                 </div>
 
                 {dockOpen && (
-                  <div className="dock-body">
+                  <div className="flex-1 min-h-0 overflow-hidden">
                     {dockTab === "diagnostics" && (
                       <DiagnosticsPanel
                         doc={activeDoc}
@@ -1004,6 +1184,9 @@ export default function StrategiesPage() {
                     )}
                     {dockTab === "activity" && (
                       <ActivityPanel doc={activeDoc} runtimeIds={runtimeIds} />
+                    )}
+                    {dockTab === "history" && (
+                      <BuildHistoryPanel strategyId={activeDoc.id} />
                     )}
                   </div>
                 )}
@@ -1040,7 +1223,7 @@ export default function StrategiesPage() {
               {docs[deleteTarget.id] && isDirty(docs[deleteTarget.id])
                 ? " Unsaved changes in the open tab will be lost."
                 : ""}
-              {deleteError && <span className="form-error dialog-error" role="alert">{deleteError}</span>}
+              {deleteError && <span className="block mt-2 text-[var(--cx-bad)]" role="alert">{deleteError}</span>}
             </>
           )}
           confirmLabel="Delete strategy"
@@ -1085,8 +1268,7 @@ export default function StrategiesPage() {
           message={(
             <>
               Reset the parameters of <strong>{activeDoc.name}</strong> to the
-              defaults published by its schema? The engine persists the defaults
-              immediately and hot-swaps running instances.
+              defaults published by its schema? The engine persists defaults immediately.
             </>
           )}
           confirmLabel="Restore defaults"

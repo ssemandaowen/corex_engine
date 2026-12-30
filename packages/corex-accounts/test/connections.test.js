@@ -160,6 +160,40 @@ describe("corex-accounts connectionsService", () => {
         expect(mockClientQuery.mock.calls.find(([sql]) => sql.includes("INSERT INTO connection_settings_versions"))[1][1]).toBe(4);
     });
 
+    test("updates connection config and creates an immutable settings revision without re-encrypting stored credentials", async () => {
+        mockClientQuery.mockImplementation(async (sql) => {
+            if (sql.includes("SELECT connector_type, credentials, settings_version")) {
+                return { rows: [{ connector_type: "metaapi", credentials: { token: "enc:stored-token" }, settings_version: 3 }] };
+            }
+            if (sql.includes("UPDATE connections")) {
+                return { rows: [{ connection_id: "conn-existing", settings_version: 4 }] };
+            }
+            return { rows: [] };
+        });
+
+        await expect(connectionsService.updateConnectionConfig(
+            "conn-existing", "cx_pap_abc", { accountId: "ma-account", region: "eu" }
+        )).resolves.toEqual({ connectionId: "conn-existing", settingsVersion: 4 });
+
+        const revision = mockClientQuery.mock.calls.find(([sql]) => sql.includes("INSERT INTO connection_settings_versions"));
+        expect(revision[1][1]).toBe(4);
+        expect(JSON.parse(revision[1][2])).toEqual({ accountId: "ma-account", region: "eu" });
+        expect(JSON.parse(revision[1][3])).toEqual({ token: "enc:stored-token" });
+        expect(mockClientQuery.mock.calls.at(-1)[0]).toBe("COMMIT");
+    });
+
+    test("persists connection disable and re-enable status without allowing revoked resurrection", async () => {
+        mockQuery.mockResolvedValueOnce({ rows: [{ connection_id: "conn-status", status: "disabled" }] });
+        await expect(connectionsService.updateConnectionStatus("conn-status", "cx_pap_abc", "disabled"))
+            .resolves.toEqual({ connectionId: "conn-status", status: "disabled" });
+        expect(mockQuery).toHaveBeenCalledWith(
+            expect.stringContaining("status <> 'revoked'"),
+            ["conn-status", "cx_pap_abc", "disabled"]
+        );
+        await expect(connectionsService.updateConnectionStatus("conn-status", "cx_pap_abc", "revoked"))
+            .rejects.toThrow("CONNECTION_STATUS_INVALID");
+    });
+
     test("persists each settings revision with encrypted credentials in the same transaction", async () => {
         mockClientQuery.mockImplementation(async (sql) => {
             if (sql.includes("INSERT INTO connections")) {
@@ -226,6 +260,53 @@ describe("corex-accounts connectionsService", () => {
         });
         expect(mockQuery.mock.calls[0][0]).toContain("JOIN connection_settings_versions");
         expect(mockQuery.mock.calls[0][1]).toEqual(["conn-versioned", "cx_pap_abc", 2]);
+    });
+
+    test("permanent connection deletion refuses non-stopped runtime dependencies", async () => {
+        mockClientQuery.mockImplementation(async (sql) => {
+            if (sql.includes("SELECT connection_id, account_id, connector_type")) {
+                return { rows: [{ connection_id: "conn-active", account_id: "cx_pap_abc", connector_type: "metaapi" }] };
+            }
+            if (sql.includes("SELECT runtime_id, actual_state, data_connection_settings_version")) {
+                return { rows: [{ runtime_id: "runtime-active", actual_state: "ACTIVE", data_connection_settings_version: 2 }] };
+            }
+            return { rows: [] };
+        });
+
+        await expect(connectionsService.deleteConnection("conn-active", "cx_pap_abc"))
+            .rejects.toMatchObject({ code: "CONNECTION_HAS_DEPENDENT_RUNTIMES", runtimeIds: ["runtime-active"] });
+        expect(mockClientQuery.mock.calls.map(([sql]) => sql)).toContain("ROLLBACK");
+        expect(mockClientQuery.mock.calls.some(([sql]) => sql.includes("DELETE FROM connections"))).toBe(false);
+        expect(mockClientQuery.mock.calls.some(([sql]) => sql.includes("DELETE FROM connection_settings_versions"))).toBe(false);
+    });
+
+    test("permanent connection deletion audits stopped pins and removes credential history", async () => {
+        mockClientQuery.mockImplementation(async (sql) => {
+            if (sql.includes("SELECT connection_id, account_id, connector_type")) {
+                return { rows: [{ connection_id: "conn-stopped", account_id: "cx_pap_abc", connector_type: "metaapi" }] };
+            }
+            if (sql.includes("SELECT runtime_id, actual_state, data_connection_settings_version")) {
+                return { rows: [{ runtime_id: "runtime-stopped", actual_state: "STOPPED", data_connection_settings_version: 3 }] };
+            }
+            if (sql.includes("DELETE FROM connections")) return { rowCount: 1 };
+            return { rows: [], rowCount: 1 };
+        });
+
+        const result = await connectionsService.deleteConnection("conn-stopped", "cx_pap_abc");
+        expect(result).toEqual({
+            connectionId: "conn-stopped",
+            deleted: true,
+            detachedRuntimeCount: 1
+        });
+        const calls = mockClientQuery.mock.calls.map(([sql]) => sql);
+        expect(calls).toContain("BEGIN");
+        expect(calls.some((sql) => sql.includes("INSERT INTO connection_deletion_runtime_audit"))).toBe(true);
+        expect(calls.some((sql) => sql.includes("data_connection_mode = 'UNRESOLVED'"))).toBe(true);
+        expect(calls).toContain("SELECT set_config('corex.allow_connection_settings_version_delete', 'on', true)");
+        expect(calls).toContain("DELETE FROM connection_settings_versions WHERE connection_id = $1");
+        expect(calls).toContain("DELETE FROM connections WHERE connection_id = $1 AND account_id = $2");
+        expect(calls.at(-1)).toBe("COMMIT");
+        expect(mockRelease).toHaveBeenCalledTimes(1);
     });
 
     test("saveConnection rejects credentials outside the provider secret schema", async () => {

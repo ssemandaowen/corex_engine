@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Bell, Save, Settings2, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Bell, Code2, Palette, Save, Settings2, ShieldCheck } from "lucide-react";
 import { settingsApi } from "../../../core/api/settings";
 import type { EngineSettings } from "../../../core/contracts/settings";
 import { toApiError } from "../../../core/api/http";
 import { useSession } from "../../../core/auth/session";
+import { APP_THEMES, useThemeStore } from "../../../core/theme/theme";
 
 const DEFAULT_SETTINGS: EngineSettings = {
   userId: null,
@@ -20,10 +21,14 @@ const DEFAULT_SETTINGS: EngineSettings = {
 export default function SettingsPage() {
   const queryClient = useQueryClient();
   const userId = useSession((state) => state.user?.id ?? null);
+  const theme = useThemeStore((state) => state.theme);
+  const setTheme = useThemeStore((state) => state.setTheme);
+
   const settings = useQuery({ queryKey: ["engine-settings", userId], queryFn: settingsApi.getEngine });
   const [draft, setDraft] = useState<EngineSettings>(DEFAULT_SETTINGS);
   const [notificationsText, setNotificationsText] = useState("{}");
   const [formError, setFormError] = useState("");
+  const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
     if (!settings.data) return;
@@ -37,6 +42,8 @@ export default function SettingsPage() {
       setDraft(value);
       setNotificationsText(JSON.stringify(value.notifications || {}, null, 2));
       setFormError("");
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 3000);
       await queryClient.invalidateQueries({ queryKey: ["engine-settings"] });
     },
   });
@@ -67,41 +74,158 @@ export default function SettingsPage() {
   };
 
   return (
-    <section className="page">
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">CONFIGURATION / SETTINGS</p>
-          <h1>Engine settings</h1>
-          <p className="muted">Set global engine defaults and console notification preferences.</p>
-        </div>
-        <span className="live-update-hint"><ShieldCheck size={14} /> Server-persisted preferences</span>
-      </div>
+    <div className="cx-page-scroll">
+      <div className="max-w-[1100px] mx-auto px-6 py-6 grid gap-5">
+        <header className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--cx-border)]">
+          <div>
+            <h1 className="text-[22px] font-semibold tracking-tight text-[var(--cx-text)] m-0">Settings</h1>
+            <p className="text-[12.5px] text-[var(--cx-text-muted)] mt-1 mb-0">
+              Manage application theme, global engine defaults, and console notifications.
+            </p>
+          </div>
+          <span className="cx-status-badge"><ShieldCheck size={13} /> Server-persisted defaults</span>
+        </header>
 
-      {settings.isError && <div className="notice-card error-notice"><AlertTriangle size={18} /><div><strong>Could not load settings</strong><p>{toApiError(settings.error).message}</p></div></div>}
-      {save.isError && <div className="notice-card error-notice"><AlertTriangle size={18} /><div><strong>Settings were not saved</strong><p>{toApiError(save.error).message}</p></div></div>}
-
-      {settings.isLoading ? (
-        <div className="loading-panel"><div className="loading-line short" /><div className="loading-line long" /><div className="loading-line medium" /></div>
-      ) : settings.isSuccess && (
-        <form className="settings-form" onSubmit={submit}>
-          <section className="settings-panel">
-            <div className="settings-panel-heading"><span className="settings-icon"><Settings2 size={17} /></span><div><h2>Execution defaults</h2><p>Starting values for new strategy and simulation work.</p></div></div>
-            <div className="settings-fields">
-              <label className="account-field"><span>Default operating mode</span><select value={draft.defaultMode} onChange={(event) => update("defaultMode", event.target.value)}><option value="PAPER">PAPER</option><option value="BACKTEST">BACKTEST</option><option value="LIVE" disabled>LIVE · currently unavailable</option></select><small>LIVE execution remains disabled by the current engine API.</small></label>
-              <label className="account-field"><span>Default timeframe</span><input value={draft.defaultTimeframe} onChange={(event) => update("defaultTimeframe", event.target.value.trim())} placeholder="1m" required /><small>Examples: 1m, 5m, 15m, 1h, 4h, 1d.</small></label>
-              <label className="account-field"><span>Maximum concurrent strategies</span><input type="number" min={1} max={100} step={1} value={draft.maxConcurrentStrategies} onChange={(event) => update("maxConcurrentStrategies", Number(event.target.value))} required /></label>
+        <section className="rounded-lg border border-[var(--cx-border)] bg-[var(--cx-bg-surface)] p-5 grid gap-4">
+          <div className="flex items-center gap-3 pb-3 border-b border-[var(--cx-border)]">
+            <span className="w-8 h-8 rounded-md border border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] flex items-center justify-center text-[var(--cx-accent)]">
+              <Palette size={16} />
+            </span>
+            <div>
+              <h2 className="text-[14px] font-semibold text-[var(--cx-text)] m-0">Console Theme</h2>
+              <p className="text-[12px] text-[var(--cx-text-muted)] m-0">Updates all surfaces, Monaco code editor, charts, and syntax highlighting.</p>
             </div>
-          </section>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {APP_THEMES.map((item) => {
+              const active = theme === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTheme(item.id)}
+                  className={`p-3.5 rounded-lg border text-left transition-colors ${
+                    active
+                      ? "border-[var(--cx-accent)] bg-[var(--cx-accent-soft)]"
+                      : "border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] hover:border-[var(--cx-border-strong)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="text-[13px] font-semibold text-[var(--cx-text)]">{item.label}</strong>
+                    {active && <span className="cx-status-badge" data-tone="good">ACTIVE</span>}
+                  </div>
+                  <p className="text-[11.5px] text-[var(--cx-text-muted)] m-0 mt-1">{item.description}</p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
 
-          <section className="settings-panel">
-            <div className="settings-panel-heading"><span className="settings-icon"><Bell size={17} /></span><div><h2>Notification preferences</h2><p>Flexible JSON object retained by the server. Existing keys are preserved when edited.</p></div></div>
-            <label className="account-field"><span>Notification configuration (JSON)</span><textarea className="settings-json" rows={7} spellCheck={false} value={notificationsText} onChange={(event) => setNotificationsText(event.target.value)} /></label>
-          </section>
+        <section className="rounded-lg border border-[var(--cx-border)] bg-[var(--cx-bg-surface)] p-5 grid gap-4">
+          <div className="flex items-center gap-3 pb-3 border-b border-[var(--cx-border)]">
+            <span className="w-8 h-8 rounded-md border border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] flex items-center justify-center text-[var(--cx-accent)]">
+              <Code2 size={16} />
+            </span>
+            <div>
+              <h2 className="text-[14px] font-semibold text-[var(--cx-text)] m-0">Editor Theme Sync</h2>
+              <p className="text-[12px] text-[var(--cx-text-muted)] m-0">
+                Editor colors automatically follow the selected console theme.
+              </p>
+            </div>
+          </div>
+        </section>
 
-          {formError && <div className="notice-card error-notice" role="alert"><AlertTriangle size={17} /><div><strong>Check these settings</strong><p>{formError}</p></div></div>}
-          <div className="settings-save-row"><span className="muted">Account funding, balances and risk limits belong to Accounts and will be backed by the accounting journal; these legacy user-level values are preserved but are no longer edited here.</span><button className="primary-button" type="submit" disabled={save.isPending}><Save size={14} /> {save.isPending ? "Saving settings…" : "Save settings"}</button></div>
-        </form>
-      )}
-    </section>
+        {settings.isError && (
+          <div className="flex items-start gap-3 p-3.5 rounded-lg border border-[var(--cx-bad)]/40 bg-[var(--cx-bad-soft)] text-[var(--cx-bad)]" role="alert">
+            <AlertTriangle size={17} className="shrink-0 mt-0.5" />
+            <div>
+              <strong className="block text-[12.5px]">Could not load settings</strong>
+              <p className="text-[12px] m-0 mt-0.5">{toApiError(settings.error).message}</p>
+            </div>
+          </div>
+        )}
+
+        {save.isError && (
+          <div className="flex items-start gap-3 p-3.5 rounded-lg border border-[var(--cx-bad)]/40 bg-[var(--cx-bad-soft)] text-[var(--cx-bad)]" role="alert">
+            <AlertTriangle size={17} className="shrink-0 mt-0.5" />
+            <div>
+              <strong className="block text-[12.5px]">Settings were not saved</strong>
+              <p className="text-[12px] m-0 mt-0.5">{toApiError(save.error).message}</p>
+            </div>
+          </div>
+        )}
+
+        {settings.isLoading && (
+          <div className="rounded-lg border border-[var(--cx-border)] bg-[var(--cx-bg-surface)] p-6 grid gap-3">
+            <div className="h-4 w-36 rounded bg-[var(--cx-bg-elevated)] cx-shimmer-bar" />
+            <div className="h-4 w-80 max-w-full rounded bg-[var(--cx-bg-elevated)] cx-shimmer-bar" />
+          </div>
+        )}
+
+        {settings.isSuccess && (
+          <form className="grid gap-4" onSubmit={submit}>
+            <section className="rounded-lg border border-[var(--cx-border)] bg-[var(--cx-bg-surface)] p-5 grid gap-4">
+              <div className="flex items-center gap-3 pb-3 border-b border-[var(--cx-border)]">
+                <span className="w-8 h-8 rounded-md border border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] flex items-center justify-center text-[var(--cx-accent)]">
+                  <Settings2 size={16} />
+                </span>
+                <div>
+                  <h2 className="text-[14px] font-semibold text-[var(--cx-text)] m-0">Execution Defaults</h2>
+                  <p className="text-[12px] text-[var(--cx-text-muted)] m-0">Starting values for new strategy and simulation runs.</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <label className="grid gap-1.5 text-[12px] font-medium text-[var(--cx-text-secondary)]">
+                  <span>Default operating mode</span>
+                  <select className="cx-select" value={draft.defaultMode} onChange={(event) => update("defaultMode", event.target.value)}>
+                    <option value="PAPER">PAPER</option>
+                    <option value="BACKTEST">BACKTEST</option>
+                    <option value="LIVE" disabled>LIVE · unavailable</option>
+                  </select>
+                </label>
+                <label className="grid gap-1.5 text-[12px] font-medium text-[var(--cx-text-secondary)]">
+                  <span>Default timeframe</span>
+                  <input className="cx-input" value={draft.defaultTimeframe} onChange={(event) => update("defaultTimeframe", event.target.value.trim())} placeholder="1m" required />
+                </label>
+                <label className="grid gap-1.5 text-[12px] font-medium text-[var(--cx-text-secondary)]">
+                  <span>Max concurrent strategies</span>
+                  <input className="cx-input" type="number" min={1} max={100} step={1} value={draft.maxConcurrentStrategies} onChange={(event) => update("maxConcurrentStrategies", Number(event.target.value))} required />
+                </label>
+              </div>
+            </section>
+
+            <section className="rounded-lg border border-[var(--cx-border)] bg-[var(--cx-bg-surface)] p-5 grid gap-4">
+              <div className="flex items-center gap-3 pb-3 border-b border-[var(--cx-border)]">
+                <span className="w-8 h-8 rounded-md border border-[var(--cx-border)] bg-[var(--cx-bg-elevated)] flex items-center justify-center text-[var(--cx-accent)]">
+                  <Bell size={16} />
+                </span>
+                <div>
+                  <h2 className="text-[14px] font-semibold text-[var(--cx-text)] m-0">Notification Preferences</h2>
+                  <p className="text-[12px] text-[var(--cx-text-muted)] m-0">JSON payload persisted by the engine.</p>
+                </div>
+              </div>
+              <textarea
+                className="cx-textarea font-mono text-[12px]"
+                rows={6}
+                spellCheck={false}
+                value={notificationsText}
+                onChange={(event) => setNotificationsText(event.target.value)}
+              />
+            </section>
+
+            {formError && <p className="text-[12px] text-[var(--cx-bad)] m-0" role="alert">{formError}</p>}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[11.5px] text-[var(--cx-text-muted)]">
+                {savedNotice ? "Engine settings saved." : "Account balances and risk limits belong to Accounts."}
+              </span>
+              <button className="cx-btn-primary" type="submit" disabled={save.isPending}>
+                <Save size={14} /> {save.isPending ? "Saving…" : "Save settings"}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
   );
 }

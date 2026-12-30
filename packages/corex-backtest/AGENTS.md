@@ -8,6 +8,7 @@ Pure backtesting domain core. HTTP, database, filesystem ownership, queues, auth
 - Do not import Express, pg, filesystem helpers, engine aliases, application config, or application services.
 - Inject data, strategy, reporting and progress behavior through ports.
 - Do not broaden strategy VM/require allow-lists. Strategy source retrieval, compilation and symbol binding remain with the existing engine resolver.
+- Never pass a broker/driver object into user-authored strategy code or store it on the strategy instance. The adapter may provide only immutable account/position snapshots; strategy intents return through the injected execution port.
 - Domain ownership is package-side: calendar resolution, canonical bar normalization, strategy lifecycle/callback adaptation, execution position state, SL/TP/trailing protections and mark-to-market equity. The engine supplies a `BacktestDriver` and physical I/O only; do not reimplement these in engine adapters.
 - Fills, commissions, slippage, spread and cash accounting remain in the injected `BacktestDriver`.
 

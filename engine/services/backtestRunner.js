@@ -25,6 +25,8 @@ const { bus, EVENTS } = require("@events/bus");
 
 const { createEngineProviderPort } = require("../adapters/backtest/providerPort");
 const { createEngineBrokerPort } = require("../adapters/backtest/packageBrokerPort");
+const { createBacktestAccountingAdapter } = require("../adapters/accounting/backtest/adapter");
+const accountingExecutionService = require("@core/services/accountingExecutionService");
 const { createStrategyPort } = require("../adapters/backtest/packageStrategyPort");
 const { createDatasetPort, commissionRateFromPercent } = require("../adapters/backtest/contractNormalization");
 const { LegacyDatasetAdapter } = require("../adapters/backtest/LegacyDatasetAdapter");
@@ -256,7 +258,7 @@ function resolveLimits({ dataMode, range, datasetRef, options }) {
     };
 }
 
-function createReportPort({ adapter, runMeta }) {
+function createReportPort({ adapter, runMeta, getAccountingSnapshot = null }) {
     let committedReport = null;
     const port = {
         async begin(spec, context = {}) {
@@ -278,7 +280,13 @@ function createReportPort({ adapter, runMeta }) {
                 getReportId: () => writer.reportId,
                 getReport: () => writer.getReport(),
                 commit: async (summary, trades) => {
-                    const artifacts = await writer.commit(summary, trades);
+                    const accountingSnapshot = typeof getAccountingSnapshot === "function"
+                        ? await getAccountingSnapshot()
+                        : null;
+                    const committedSummary = accountingSnapshot
+                        ? { ...summary, accountingSnapshot }
+                        : summary;
+                    const artifacts = await writer.commit(committedSummary, trades);
                     committedReport = writer.getReport();
                     return artifacts;
                 },
@@ -476,8 +484,11 @@ async function runEngineBacktest({
         packageVersion: PACKAGE_VERSION
     });
 
+    const accountingAdapter = createBacktestAccountingAdapter({ accounting: accountingExecutionService });
+    const brokerPort = createEngineBrokerPort({ accountingAdapter });
     const reportPort = createReportPort({
         adapter: reportAdapter,
+        getAccountingSnapshot: () => brokerPort.getAccountingSnapshot(),
         runMeta: {
             runtimeId,
             strategyName: strategyName || instance.name || strategy.id,
@@ -503,7 +514,7 @@ async function runEngineBacktest({
 
     const ports = {
         strategy: strategyPort,
-        broker: createEngineBrokerPort(),
+        broker: brokerPort,
         report: reportPort,
         progress: progressPort,
         ...(dataMode === "offline" ? { dataset: datasetPort } : { provider: providerPort })

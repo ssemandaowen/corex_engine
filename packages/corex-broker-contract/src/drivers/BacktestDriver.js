@@ -266,6 +266,7 @@ class BacktestDriver extends BaseBroker {
                 quantity: qtyToClose,
                 price: fillPrice,
                 pnl,
+                commission,
                 timestamp: marketData.time || Date.now(),
                 remaining: preservePartial ? Number(pos.quantity) - qtyToClose : 0
             };

@@ -1,0 +1,6 @@
+{
+  "name": "CoreX Console",
+  "description": "Server-authoritative trading operations console for CoreX strategies, runtimes, backtests, accounts, and documentation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

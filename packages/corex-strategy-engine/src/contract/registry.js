@@ -30,6 +30,7 @@ const D = [
 ["hook.onTick","onTick","hook","src/Strategy.js","onTick(ctx, tick)","Tick decision hook.","Runs for accepted tick packets when tick processing is selected; configured indicators advance on completed bars.","AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing",{role:"data-entrypoint",snippet:"onTick(ctx, tick) {\n  return null;\n}"}],
 ["hook.onFill","onFill","hook","src/Strategy.js","onFill(ctx, fill)","Confirmed-fill notification hook.","Runs once for a host-confirmed fill; the original fill payload is passed through and the hook must not return a signal.","AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing",{snippet:"onFill(ctx, fill) {\n  \n}"}],
 ["hook.onStop","onStop","hook","src/Strategy.js","onStop(ctx)","Runtime teardown hook.","Runs at most once during teardown and may run even when onStart never ran.","AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing",{snippet:"onStop(ctx) {\n  \n}"}],
+["hook.onPlot","onPlot","hook","src/Strategy.js","onPlot(ctx, bar)","Optional plotting-only surface.","Runs for historical and live completed bars to publish explicit chart values through ctx.plot(); it cannot submit orders or mutate trading state.","AUTHORING_GUIDE.md#optional-plotting-only-onplot",{role:"plotting-only",snippet:"onPlot(ctx, bar) {\n  ctx.plot(\"fastEma\", ctx.indicators.fastEma.value, { placement: \"overlay\", type: \"line\" });\n}"}],
 
 ["static.symbols","symbols","static","src/Strategy.js","static symbols: string[]","Default strategy symbol universe.","Declares default symbols; the host may supply runtime symbol binding.","AUTHORING_GUIDE.md#3-static-strategy-declarations",{snippet:"static symbols = [\"EURUSD\"];"}],
 ["static.timeframe","timeframe","static","src/Strategy.js","static timeframe: string","Default strategy timeframe.","Declares the default timeframe used when the host does not supply one.","AUTHORING_GUIDE.md#3-static-strategy-declarations",{snippet:"static timeframe = \"1m\";"}],
@@ -61,7 +62,7 @@ const D = [
 ["method.generateSignal","generateSignal","method","src/Strategy.js","generateSignal(packet, context = {})","Deprecated signal-generation override.","Legacy override fallback retained for compatibility; new strategies should implement onBar or onTick.","AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing",{deprecated:true,replacedBy:"onBar/onTick",deprecationMessage:"Use onBar(ctx, bar) or onTick(ctx, tick)."}],
 
 ["internal.applyFlip","applyFlip","method","src/Strategy.js","applyFlip(symbol)","Internal queued reversal processor.","Applies the reversal queued by flipToLong or flipToShort; not an author entrypoint.","AUTHORING_GUIDE.md#9-trade-intents-and-position-helpers",{classification:"internal",stability:"stable",editorVisible:false}],
-["internal.getAccountSnapshot","getAccountSnapshot","method","src/StrategyRuntimeUtils.js","getAccountSnapshot()","Internal broker snapshot accessor.","Reads the attached broker account snapshot for package-owned sizing logic; not exposed to strategy authors.","AUTHORING_GUIDE.md#12-security-and-ownership-boundaries",{classification:"internal",stability:"stable",editorVisible:false}],
+["internal.getAccountSnapshot","getAccountSnapshot","method","src/StrategyRuntimeUtils.js","getAccountSnapshot()","Internal safe account snapshot accessor.","Returns only immutable balance/equity fields supplied by the trusted runtime host; it does not retain or expose a broker/driver reference.","AUTHORING_GUIDE.md#12-security-and-ownership-boundaries",{classification:"internal",stability:"stable",editorVisible:false}],
 ["internal.getLookbackWindow","getLookbackWindow","method","src/StrategyRuntimeUtils.js","getLookbackWindow(symbol)","Internal lookback-window accessor.","Returns the strategy data manager's lookback window; use series() for the authoring surface.","AUTHORING_GUIDE.md#10-strategy-methods-and-helpers",{classification:"internal",stability:"stable",editorVisible:false}],
 ["internal.getStateSnapshot","getStateSnapshot","method","src/Strategy.js","getStateSnapshot()","Internal runtime status snapshot.","Returns runtime identity/status metadata for host consumers; not an authoring method.","AUTHORING_GUIDE.md#12-security-and-ownership-boundaries",{classification:"internal",stability:"stable",editorVisible:false}],
 ["internal.isWarmedUp","isWarmedUp","method","src/StrategyRuntimeUtils.js","isWarmedUp(symbol)","Internal warmup status helper.","Reads the package data manager warmup state; author code should use ctx.hasBars() or ctx.requireBars().","AUTHORING_GUIDE.md#6-context-object-reference",{classification:"internal",stability:"stable",editorVisible:false}],
@@ -70,6 +71,8 @@ const D = [
 ["internal.onMarketData","onMarketData","method","src/Strategy.js","onMarketData(packet, context = {})","Internal host dispatch entrypoint.","Routes host packets to the selected data hook; it is not an author lifecycle hook.","AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing",{classification:"internal",stability:"stable",editorVisible:false}],
 ["internal.processData","_processData","method","src/Strategy.js","_processData(packet, meta = {})","Internal packet processing pipeline.","Normalizes packets, updates history/context/indicators and invokes captured user hooks.","AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing",{classification:"internal",stability:"stable",editorVisible:false}],
 ["internal.captureHooks","_captureAndShadowHooks","method","src/Strategy.js","_captureAndShadowHooks()","Internal hook capture and dispatch wiring.","Captures subclass hook implementations and installs runtime dispatch wrappers.","AUTHORING_GUIDE.md#5-lifecycle-hooks-and-timing",{classification:"internal",stability:"stable",editorVisible:false}],
+["internal.evaluatePlotHistorical","_evaluatePlotHistorical","method","src/Strategy.js","_evaluatePlotHistorical(frames)","Internal historical plot evaluation.","Advances no trading hooks and invokes only the optional plotting surface while walking historical frames.","AUTHORING_GUIDE.md#optional-plotting-only-onplot",{classification:"internal",stability:"stable",editorVisible:false}],
+["internal.evaluatePlotLive","_evaluatePlotLive","method","src/Strategy.js","_evaluatePlotLive(packet, isBar, indicatorFrame)","Internal live plot evaluation.","Invokes the optional plotting surface after indicator updates on a completed live bar.","AUTHORING_GUIDE.md#optional-plotting-only-onplot",{classification:"internal",stability:"stable",editorVisible:false}],
 
 ["context.position","ctx.position","contextField","src/ContextBuilder.js","ctx.position: PositionSnapshot","Package-local position snapshot.","Contains side, entryPrice, size and unrealizedPnL; it is not the authoritative account ledger.","AUTHORING_GUIDE.md#6-context-object-reference",{}],
 ["context.engine","ctx.engine","contextField","src/ContextBuilder.js","ctx.engine: RuntimeTelemetry","Runtime telemetry.","Contains mode, barsReceived and connected; barsReceived currently reports 0/1 rather than a cumulative count.","AUTHORING_GUIDE.md#6-context-object-reference",{implementationStatus:"verified-with-divergence",divergence:"barsReceived is assigned as 0/1 from currentBar presence, not incremented as a count."}],
@@ -228,7 +231,7 @@ function getRuntimeSurface() {
     const context = createContextProbe();
     return {
         strategyMethods: getStrategyApi(Strategy.prototype),
-        privateDispatchMethods: ["_processData", "_captureAndShadowHooks"].filter((name) => typeof Strategy.prototype[name] === "function").sort(),
+        privateDispatchMethods: ["_processData", "_captureAndShadowHooks", "_evaluatePlotHistorical", "_evaluatePlotLive"].filter((name) => typeof Strategy.prototype[name] === "function").sort(),
         contextFields: Object.keys(context).sort(),
         contextCommands: Object.keys(context.go || {}).sort(),
         taHelpers: Object.keys(context.ta || {}).filter((name) => typeof context.ta[name] === "function").sort(),
@@ -246,7 +249,7 @@ function stableStringify(value) {
 }
 
 function isRuntimeMember(entry, surface) {
-    if (entry.kind === "hook" || entry.kind === "method") {
+    if (entry.kind === "hook" || entry.kind === "method" || entry.kind === "plot") {
         return surface.strategyMethods.includes(entry.name) || surface.privateDispatchMethods.includes(entry.name);
     }
     if (entry.kind === "contextField") return surface.contextFields.includes(entry.name.split(".")[1]);
@@ -268,8 +271,11 @@ function isRuntimeMember(entry, surface) {
 function getContractIntegrity(members, surface) {
     const runtimeEntries = members.filter((entry) => entry.kind !== "static");
     const implemented = runtimeEntries.filter((entry) => isRuntimeMember(entry, surface));
-    const missingImplementations = runtimeEntries.filter((entry) => !isRuntimeMember(entry, surface)).map((entry) => entry.id);
-    const publicStrategyEntries = members.filter((entry) => (entry.kind === "hook" || entry.kind === "method") && !entry.name.startsWith("_"));
+    const missingImplementations = runtimeEntries
+        .filter((entry) => entry.role !== "plotting-only")
+        .filter((entry) => !isRuntimeMember(entry, surface))
+        .map((entry) => entry.id);
+    const publicStrategyEntries = members.filter((entry) => (entry.kind === "hook" || entry.kind === "method" || entry.kind === "plot") && !entry.name.startsWith("_"));
     const declaredStrategyMethods = new Set(publicStrategyEntries.map((entry) => entry.name));
     const unclassifiedStrategyMethods = surface.strategyMethods.filter((name) => !declaredStrategyMethods.has(name));
     const contextTopLevel = new Set(members.filter((entry) => entry.name.startsWith("ctx.")).map((entry) => entry.name.split(".")[1]));
@@ -327,11 +333,12 @@ function getStrategyContract() {
         error.integrity = integrity;
         throw error;
     }
-    const hooks = runtimeMembers.filter((entry) => entry.kind === "hook");
+    const hooks = runtimeMembers.filter((entry) => entry.kind === "hook" && entry.role !== "plotting-only");
     const dataEntrypoints = hooks.filter((entry) => entry.role === "data-entrypoint").map((entry) => entry.name);
     const methodEntries = runtimeMembers.filter((entry) => entry.kind === "method");
     const contextEntries = runtimeMembers.filter((entry) => entry.kind === "contextField" || entry.kind === "helper");
     const commandEntries = runtimeMembers.filter((entry) => entry.kind === "command");
+    const plotEntries = runtimeMembers.filter((entry) => entry.role === "plotting-only");
     const indicatorDivergenceEntries = indicators.filter((entry) => entry.implementationStatus === "verified-with-divergence")
         .map((entry) => ({ id: "indicator." + entry.type, member: entry.type, detail: entry.divergence, evidence: entry.evidence }));
     const memberDivergences = members
@@ -361,6 +368,7 @@ function getStrategyContract() {
             candleBasedDefault: true
         },
         hooks,
+        plotSurfaces: plotEntries,
         methods: methodEntries,
         context: contextEntries,
         commands: commandEntries,

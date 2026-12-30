@@ -127,6 +127,27 @@ class TradingAccountRepository {
                 return { ok: false, error: "Account not found", reasonCode: "NOT_FOUND" };
             }
             const previous = current.rows[0];
+            // The route-level RuntimeRegistry check only sees this process. The
+            // database is authoritative across restarts: never archive an
+            // account that still owns a persisted non-terminal runtime.
+            const runtimeResult = await client.query(
+                `SELECT runtime_id
+                 FROM strategy_runtimes
+                 WHERE account_id = $1
+                   AND UPPER(COALESCE(actual_state, '')) NOT IN ('STOPPED', 'DISABLED', 'FAILED', 'ERROR')
+                 FOR UPDATE`,
+                [accountId]
+            );
+            const activeRuntimeIds = (runtimeResult.rows || []).map((row) => row.runtime_id).filter(Boolean);
+            if (activeRuntimeIds.length) {
+                await client.query("ROLLBACK");
+                return {
+                    ok: false,
+                    error: "Account has active runtimes",
+                    reasonCode: "ACCOUNT_HAS_ACTIVE_RUNTIMES",
+                    runtimeIds: activeRuntimeIds,
+                };
+            }
             const { rows } = await client.query(
                 `UPDATE trading_accounts
                  SET status = 'archived', is_default = false, updated_at = NOW()
