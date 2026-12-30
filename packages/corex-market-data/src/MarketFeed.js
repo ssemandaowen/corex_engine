@@ -37,6 +37,7 @@ class MarketFeed {
         this._runtimeProviders = new Map();
         this._providerOwners = new WeakMap();
         this._tickHandler = (tick) => this._handleTick(tick);
+        this._fillHandler = (fill) => this._handleBrokerFill(fill);
         this._symbolStats = new Map();
         this._totalTicks = 0;
         this._lastTickAt = 0;
@@ -73,12 +74,14 @@ class MarketFeed {
         this._started = true;
         this._startedAt = Date.now();
         bus.on(EVENTS.MARKET.TICK, this._tickHandler);
+        bus.on(EVENTS.ORDER.FILLED, this._fillHandler);
         log.info("Market feed listener attached");
     }
 
     stop() {
         if (!this._started) return;
         bus.off(EVENTS.MARKET.TICK, this._tickHandler);
+        bus.off(EVENTS.ORDER.FILLED, this._fillHandler);
         this._started = false;
         this._startedAt = null;
     }
@@ -581,6 +584,40 @@ class MarketFeed {
                     reject(error);
                 }
             );
+        });
+    }
+
+    _handleBrokerFill(fill) {
+        if (!fill || typeof fill !== "object" || !fill.runtimeId) return;
+        let entry = null;
+        try {
+            entry = this._resolveDeps().registry?.get?.(fill.runtimeId) || null;
+        } catch (error) {
+            log.warn(`[FILL:${fill.runtimeId}] runtime lookup failed: ${error?.message || error}`);
+            return;
+        }
+        if (!entry?.instance || typeof entry.instance.onFill !== "function") return;
+        if (typeof entry.broker?.getPositionSnapshot === "function"
+            && typeof entry.instance._syncPositionSnapshot === "function") {
+            try {
+                entry.instance._syncPositionSnapshot(entry.broker.getPositionSnapshot());
+            } catch (error) {
+                log.warn(`[FILL:${fill.runtimeId}] position snapshot refresh failed: ${error?.message || error}`);
+            }
+        }
+
+        const signal = {
+            symbol: fill.symbol,
+            side: fill.side,
+            price: fill.price ?? fill.fill_price,
+            intent: fill.intent || null
+        };
+        this._dispatchFill(entry, signal, {
+            ...fill,
+            status: fill.status || "FILLED",
+            filled: fill.filled ?? fill.quantity,
+            avgFillPrice: fill.avgFillPrice ?? fill.fill_price ?? fill.price,
+            timestamp: fill.timestamp ?? fill.filled_at
         });
     }
 

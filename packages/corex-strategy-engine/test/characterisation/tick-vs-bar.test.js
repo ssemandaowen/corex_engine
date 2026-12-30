@@ -1,6 +1,6 @@
 "use strict";
 
-const { captureBarPath, captureTickPath } = require("./paths");
+const { captureBarPath, captureTickPath, captureAcceptedTickPath } = require("./paths");
 const { Strategy } = require("../../src/Strategy");
 
 describe("tick-fed versus bar-fed indicator parity", () => {
@@ -11,6 +11,14 @@ describe("tick-fed versus bar-fed indicator parity", () => {
 
         expect(tickSamples).toHaveLength(barSamples.length);
         expect(tickSamples.map(indicatorState)).toEqual(barSamples.map(indicatorState));
+    });
+
+    test("tick-fed strategies receive every accepted quote while closed-bar samples remain aligned", () => {
+        const ticks = captureAcceptedTickPath();
+        expect(ticks).toHaveLength(25);
+        expect(ticks[0].time).toBe(1_000);
+        expect(ticks.at(-1).time).toBe(361_000);
+        expect(ticks.every((sample) => sample.isBar === false)).toBe(true);
     });
 
     test("intrabar onTick receives live ctx.price while indicators advance only on candle close", () => {

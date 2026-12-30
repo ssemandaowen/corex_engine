@@ -136,14 +136,15 @@ class S0CaptureStrategy extends Strategy {
     constructor(indicatorDefs, config) {
         super(config);
         this.samples = [];
+        this.tickSamples = [];
     }
     onBar(ctx) {
         if (ctx.isBar) this.samples.push(captureCtx(ctx));
     }
     onTick(ctx) {
-        // For candleBased strategies onTick fires once per closed candle
-        // (when the next tick starts a new bar, or on the trailing tick).
-        this.samples.push(captureCtx(ctx));
+        // D1: every accepted quote reaches onTick. Closed-bar parity captures
+        // remain in onBar samples so the existing golden files stay unchanged.
+        this.tickSamples.push(captureCtx(ctx));
     }
 }
 
@@ -251,7 +252,9 @@ function captureTickPath(bars, indicatorDefs) {
     // Trailing tick at the next bar's start so the final bar closes.
     const last = bars[bars.length - 1];
     strategy.onTick({ symbol: "EURUSD", time: last.time + TF_MS + 1000, price: last.close + 0.5, volume: 0 });
-    return strategy.samples;
+    // Preserve one closing-boundary tick per bar for the existing golden
+    // comparison while onTick itself now receives every accepted quote.
+    return strategy.tickSamples.filter((sample) => sample.time > 1000 && sample.time % TF_MS === 1000);
 }
 
 function sampleIndices(barCount) {

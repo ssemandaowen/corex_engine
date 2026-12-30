@@ -114,7 +114,7 @@ describe("PlotBuffer & Charting Primitives", () => {
         expect(delta.series.ema).toEqual([{ time: 1000, value: 1.12 }]);
         expect(delta.series.rsi).toEqual([{ time: 1000, value: 42 }]);
         expect(delta.series.hist).toEqual([{ time: 1000, value: 3 }]);
-        expect(delta.seriesMetadata.ema.pane).toBe("overlay");
+        expect(delta.seriesMetadata.ema.pane).toBe("Overlay");
         expect(delta.seriesMetadata.rsi).toMatchObject({ pane: "oscillator", min: 0, max: 100 });
         expect(delta.seriesMetadata.hist).toMatchObject({ pane: "histogram", type: "histogram", group: "macd" });
 

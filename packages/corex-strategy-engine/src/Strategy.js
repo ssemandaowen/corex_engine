@@ -469,12 +469,12 @@ class Strategy {
         if (!symbol) return null;
         const frame = this._packetFrame;
         const normalizedPacket = frame.toPacket();
+        let completedBar = null;
         let indicatorFrame = null;
-        let hookPacket = normalizedPacket;
-        let hookIsBar = isBar;
 
         if (isBar) {
             this.currentBar = this.dataManager.ingestBar(frame);
+            completedBar = this.currentBar;
             indicatorFrame = frame;
         } else {
             this.lastTick = normalizedPacket;
@@ -482,50 +482,59 @@ class Strategy {
             if (result.ignored) return null;
             if (result.closed) {
                 this.currentBar = result.candle;
+                completedBar = { ...result.candle, symbol };
                 if (this._indicatorFrame.load(result.candle)) {
                     this._indicatorFrame.symbol = symbol;
                     indicatorFrame = this._indicatorFrame;
                 }
-                // Candle-based strategies receive the completed candle through onBar().
-                // The incoming packet is a tick; only a timeframe rollover closes a bar.
-                if (this.candleBased) {
-                    hookPacket = { ...result.candle, symbol };
-                    hookIsBar = true;
-                }
             }
-            if (this.candleBased && !result.closed) return null;
         }
 
-        // One normalisation at Frame.load(); indicators advance only on closed bars.
-        // ctx.price remains the current tick for intrabar risk/stop logic.
-        const ctx = this._ctxBuilder.buildContext(hookPacket, hookIsBar, indicatorFrame);
-        if (hookIsBar && typeof this._evaluatePlotLive === "function") {
-            this._evaluatePlotLive(hookPacket, true, indicatorFrame);
-        }
+        // Advance indicators once for a completed candle before either hook
+        // observes the closing tick. The tick-facing context is then restored
+        // without advancing indicators a second time.
+        const barPacket = completedBar ? (isBar ? normalizedPacket : completedBar) : null;
+        let barContext = completedBar
+            ? this._ctxBuilder.buildContext(barPacket, true, indicatorFrame)
+            : null;
+        const tickContext = isBar
+            ? null
+            : this._ctxBuilder.buildContext(normalizedPacket, false, null);
+        const startContext = tickContext || barContext;
         if (!this._started) {
-            // Mark started before invoking onStart so a re-entrant packet or a
-            // throwing hook can never fire onStart twice.
             this._started = true;
             if (typeof this._userHooks.onStart === "function") {
-                assertSyncHook("onStart", this._userHooks.onStart(ctx));
+                assertSyncHook("onStart", this._userHooks.onStart(startContext));
             }
         }
 
         let signal = null;
-        if (hookIsBar && typeof this._userHooks.onBar === "function") {
-            signal = assertSyncHook("onBar", this._userHooks.onBar(ctx, hookPacket));
-        } else if (typeof this._userHooks.onTick === "function") {
-            // The bar packet already advanced indicators above. The tick-facing
-            // context must reuse it rather than advancing the same bar twice.
-            const tickContext = hookIsBar
-                ? this._ctxBuilder.buildContext(normalizedPacket, false, null)
-                : ctx;
+        if (!isBar && typeof this._userHooks.onTick === "function") {
             signal = assertSyncHook("onTick", this._userHooks.onTick(tickContext, normalizedPacket));
-        } else if (typeof this.generateSignal === "function" && this.generateSignal !== Strategy.prototype.generateSignal) {
+        } else if (!isBar && typeof this.generateSignal === "function" && this.generateSignal !== Strategy.prototype.generateSignal) {
             signal = assertSyncHook(
                 "generateSignal",
                 this.generateSignal(normalizedPacket, { isWarmup: false })
             );
+        }
+
+        if (completedBar) {
+            if (!isBar) {
+                // ContextBuilder reuses one context object. Restore bar fields
+                // after onTick while retaining the already-advanced indicators.
+                barContext = this._ctxBuilder.buildContext(barPacket, true, null);
+            }
+            if (typeof this._evaluatePlotLive === "function") {
+                try {
+                    this._evaluatePlotLive(barPacket, true, indicatorFrame);
+                } catch (error) {
+                    this.log?.error?.(`[${this.id}] onPlot failed: ${error?.message || error}`);
+                }
+            }
+            if (typeof this._userHooks.onBar === "function") {
+                const barSignal = assertSyncHook("onBar", this._userHooks.onBar(barContext, barPacket));
+                if (!signal && barSignal) signal = barSignal;
+            }
         }
 
         if (!signal && this._flipNext) signal = this.applyFlip(symbol);
@@ -543,9 +552,9 @@ class Strategy {
     }
 
     /**
-     * Tick hooks receive the live quote in ctx.price. Indicator values are
-     * advanced only when a candle closes; use ctx.price for intrabar stop/risk
-     * checks rather than assuming ctx.indicators reflect the current tick.
+     * Tick hooks receive the live quote in ctx.price. Indicator values advance
+     * only when a candle closes; the closing tick sees the newly completed bar's
+     * values, while other ticks see the previous completed-bar state.
      */
     onTick(tick) {
         return this._processData(tick, { source: "tick" });

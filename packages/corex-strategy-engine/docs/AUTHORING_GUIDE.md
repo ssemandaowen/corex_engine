@@ -114,14 +114,14 @@ Parameter resolution order is default → saved user value → runtime override.
 | Hook | Invocation | Recommended responsibility |
 |---|---|---|
 | `onStart(ctx)` | Once when the first selected data hook is about to run | Initialise state and mark startup. |
-| `onBar(ctx, bar)` | For each completed bar in candle-based processing | Main signal and indicator logic. |
-| `onTick(ctx, tick)` | Raw tick processing when candle-based mode is disabled | Tick-sensitive logic. |
+| `onBar(ctx, bar)` | For every completed bar, whether supplied directly or closed by a tick | Bar-close signal and indicator logic. |
+| `onTick(ctx, tick)` | Every accepted live tick, including the tick that closes a bar | Intrabar stops, guards and tick-sensitive logic. |
 | `onFill(ctx, fill)` | When the host reports a fill | Record fill details and update local state. |
 | `onStop(ctx)` | During strategy destruction/shutdown | Final marker and strategy-local cleanup. |
 
-In the normal candle-based mode, incoming ticks are accumulated into a candle. The strategy's `onBar` hook runs when that candle closes. Do not expect one `onBar` call per tick.
+Incoming ticks are accumulated into a candle for bar construction, but this does not suppress `onTick`: every accepted tick invokes `onTick`. When a later tick closes the previous candle, that same accepted tick invokes `onBar` as well. A direct completed-bar packet invokes `onBar` without invoking `onTick`. If both hooks return a signal on the closing tick, the tick signal takes precedence so an intrabar stop or exit is not overridden by a bar-close entry.
 
-For tick hooks, `ctx.price` represents the current packet price. Configured indicators advance on completed bars, not every tick. Therefore a tick hook must not assume the indicator values have incorporated the current tick.
+For tick hooks, `ctx.price` represents the current tick price. Configured indicators advance once per completed candle, not once per tick. On the tick that closes a candle, `onTick` sees the indicator state after that candle has been applied; on other ticks, indicator values remain unchanged.
 
 `onFill` receives a context built from the fill symbol, fill timestamp (or current time fallback) and fill price, plus the original fill object.
 
@@ -137,7 +137,7 @@ CoreX builds one persistent context object and refreshes its values for each pac
 | `ctx.time` | Current packet timestamp. |
 | `ctx.isBar` | Whether the current hook packet is a bar. |
 | `ctx.barTime` | Current bar timestamp; for non-bar packets it uses the current completed bar timestamp or zero. |
-| `ctx.position` | Strategy position-manager snapshot: side, entryPrice, size and unrealizedPnL. This is not the application's authoritative account ledger. |
+| `ctx.position` | Latest broker position snapshot: side, entryPrice, size and unrealizedPnL. Pending or rejected local signals do not change this value. |
 | `ctx.engine` | Runtime mode, barsReceived indicator and connected flag. |
 | `ctx.params` | Resolved strategy parameter object. |
 | `ctx.state` | StrategyStateStore instance. |

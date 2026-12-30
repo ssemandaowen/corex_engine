@@ -57,8 +57,8 @@ class ${name} extends Strategy {
     }
 
     onTick(ctx, tick) {
-        // Raw-tick hook: enable candleBased: false in the runtime configuration
-        // when the strategy must process every incoming tick instead of completed bars.
+        // Called for every accepted tick, including the tick that closes a bar.
+        // Use ctx.price for intrabar checks; indicators advance once per closed bar.
         return null;
     }
 
