@@ -1,6 +1,8 @@
 "use strict";
 
 const FLUSH_DEBOUNCE_MS = 5000;
+const RETRY_BASE_MS = 1000;
+const RETRY_MAX_MS = 60_000;
 
 class StrategyStateStore {
     constructor(strategyId, onFlush = null) {
@@ -9,6 +11,7 @@ class StrategyStateStore {
         this._dirty   = false;
         this._timer   = null;
         this._onFlush = onFlush;
+        this._retryCount = 0;
     }
 
     set(key, value) {
@@ -65,22 +68,31 @@ class StrategyStateStore {
         await this._persist();
     }
 
-    _schedulePersist() {
+    _schedulePersist(delayMs = FLUSH_DEBOUNCE_MS) {
         this._dirty = true;
         if (this._timer) return;
         this._timer = setTimeout(() => {
             this._timer = null;
             this._persist().catch(() => {});
-        }, FLUSH_DEBOUNCE_MS);
+        }, delayMs);
     }
 
     async _persist() {
-        if (!this._dirty || typeof this._onFlush !== "function") return;
+        if (!this._dirty || typeof this._onFlush !== "function") return true;
         this._dirty = false;
         try {
             await this._onFlush(this._id, this.snapshot());
+            this._retryCount = 0;
+            return true;
         } catch (err) {
             this._dirty = true;
+            this._retryCount++;
+            const delay = Math.min(
+                RETRY_MAX_MS,
+                RETRY_BASE_MS * (2 ** Math.min(this._retryCount - 1, 6))
+            );
+            this._schedulePersist(delay);
+            throw err;
         }
     }
 }

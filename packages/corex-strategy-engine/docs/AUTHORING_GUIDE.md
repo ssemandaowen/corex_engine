@@ -127,6 +127,10 @@ A strategy runtime binds to exactly one symbol. The same strategy class may decl
 
 `onPlot(ctx, bar)` is a separate plotting hook. On live bars it runs after `onBar`, is bound to the strategy instance (so `this.params` is available), and receives a restricted plot context. Plot failures are logged and isolated from trading. Historical warmup plotting also isolates failures per candle.
 
+### Execution isolation limit
+
+Strategy hooks execute on the Node.js event loop. The runtime can time out an asynchronous hook after it returns a Promise, but it cannot interrupt a synchronous infinite loop or a blocking native call. Such code can freeze the entire engine process, not just its runtime. Keep hooks bounded and non-blocking; hard worker/process isolation is a separate deferred engineering task.
+
 `onFill` receives a context built from the fill symbol, fill timestamp (or current time fallback) and fill price, plus the original fill object.
 
 ## 6. Context object reference

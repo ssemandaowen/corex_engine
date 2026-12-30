@@ -20,6 +20,9 @@ const { MarketFeed: marketFeed } = require("@data");
 const { providerPluginRegistry } = require("@data");
 const ConnectionRuntimeResolver = require("../../services/connectionRuntimeResolver");
 const tradingAccountSettingsService = require("../../services/tradingAccountSettingsService");
+const db                   = require("../../services/postgres");
+const RuntimeDesiredStateRepository = require("../../services/runtimeDesiredStateRepository");
+const runtimeDesiredStateRepository = new RuntimeDesiredStateRepository({ db });
 const Frame              = require("corex-strategy-engine/src/kernel/Frame");
 const stateManager       = require("@utils/stateController");
 const { bus, EVENTS }    = require("@events/bus");
@@ -247,15 +250,17 @@ class RuntimeLifecycle {
 
             // ── Wire persistent state flush callback ──────────────────────────
             if (strategyInstance.state && typeof strategyInstance.state.setFlushCallback === "function") {
-                strategyInstance.state.setFlushCallback(async (id, data) => {
+                strategyInstance.state.setFlushCallback(async (_id, data) => {
                     try {
-                        const db = require("@core/services/postgres");
-                        if (!db.hasDbConfig()) return;
-                        await db.query(
-                            `UPDATE strategies SET runtime_state_data = $1, updated_at = NOW() WHERE name = $2`,
-                            [JSON.stringify(data), profile.strategyName]
+                        await runtimeDesiredStateRepository.saveRuntimeState(
+                            runtimeId,
+                            profile.userId,
+                            data
                         );
-                    } catch (_) { /* non-fatal */ }
+                    } catch (error) {
+                        log.error(`[PERSIST:${runtimeId}] Runtime state save failed: ${error?.message || error}`);
+                        throw error;
+                    }
                 });
             }
 
@@ -314,6 +319,9 @@ class RuntimeLifecycle {
                 });
             } catch (e) {
                 log.warn(`[BOOT:${runtimeId}] stateManager.commit failed: ${e.message}`);
+            }
+            if (mode === "PAPER" || mode === "LIVE") {
+                marketFeed.scheduleStaleFeedCheck?.(runtimeId);
             }
 
             bus.emit(EVENTS.SYSTEM.STRATEGY_START, {
