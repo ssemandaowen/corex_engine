@@ -13,7 +13,7 @@ class StrategyDataManager {
         this.maxHistory = maxHistory;
         this.data = new Map();
         this._scratchFrame = new Frame();
-        this.lastIngestResult = null;
+        this.lastIngestWasReplacement = false;
         this.discardNextActiveCandle = false;
         symbols.forEach(symbol => this.ensureSymbol(symbol));
     }
@@ -21,7 +21,7 @@ class StrategyDataManager {
     ensureSymbol(symbol) {
         let store = this.data.get(symbol);
         if (!store) {
-            store = { candles: new CandleStore(this.maxHistory), activeCandle: null };
+            store = { candles: new CandleStore(this.maxHistory), activeCandle: null, lastTime: -Infinity };
             this.data.set(symbol, store);
         }
         return store;
@@ -37,10 +37,7 @@ class StrategyDataManager {
         const candleStart = Math.floor(time / tfMs) * tfMs;
         const active = store.activeCandle;
 
-        if (!active && store.candles.size > 0) {
-            const latestTime = store.candles.time.at(store.candles.size - 1);
-            if (candleStart <= latestTime) return TICK_IGNORED;
-        }
+        if (!active && candleStart <= store.lastTime) return TICK_IGNORED;
 
         if (!active || active.time !== candleStart) {
             if (active && candleStart < active.time) return TICK_IGNORED;
@@ -50,6 +47,7 @@ class StrategyDataManager {
             if (hadPrevious && !discardPrevious) {
                 this._scratchFrame.loadValues(active.time, active.open, active.high, active.low, active.close, active.volume);
                 store.candles.pushFrame(this._scratchFrame);
+                store.lastTime = active.time;
             }
             if (discardPrevious) this.discardNextActiveCandle = false;
             store.activeCandle = {
@@ -76,29 +74,25 @@ class StrategyDataManager {
     ingestBar(frame) {
         if (!(frame instanceof Frame)) throw new TypeError("StrategyDataManager.ingestBar requires a Frame");
         const store = this.ensureSymbol(frame.symbol);
-        const latestTimeStored = store.candles.size > 0
-            ? store.candles.time.at(store.candles.size - 1)
-            : -Infinity;
         const active = store.activeCandle;
-        const latestTime = Math.max(latestTimeStored, active ? active.time : -Infinity);
-
-        if (frame.t < latestTime) {
-            this.lastIngestResult = { accepted: false, replaced: false, advanced: false };
+        if (frame.t < store.lastTime || (active && frame.t < active.time)) {
+            this.lastIngestWasReplacement = false;
             return null;
         }
 
-        if (frame.t === latestTimeStored) {
+        if (frame.t === store.lastTime) {
             store.candles.replaceLast(frame);
             if (active && active.time === frame.t) store.activeCandle = null;
             this.discardNextActiveCandle = false;
-            this.lastIngestResult = { accepted: true, replaced: true, advanced: false };
+            this.lastIngestWasReplacement = true;
             return frame.toCandle();
         }
 
         store.candles.pushFrame(frame);
+        store.lastTime = frame.t;
         store.activeCandle = null;
         this.discardNextActiveCandle = false;
-        this.lastIngestResult = { accepted: true, replaced: false, advanced: true };
+        this.lastIngestWasReplacement = false;
         return frame.toCandle();
     }
 
@@ -110,11 +104,8 @@ class StrategyDataManager {
     seedActiveCandle(frame) {
         if (!(frame instanceof Frame)) throw new TypeError("StrategyDataManager.seedActiveCandle requires a Frame");
         const store = this.ensureSymbol(frame.symbol);
-        const latestTime = store.candles.size > 0
-            ? store.candles.time.at(store.candles.size - 1)
-            : -Infinity;
         const active = store.activeCandle;
-        if (frame.t <= latestTime) return false;
+        if (frame.t <= store.lastTime) return false;
         if (active && frame.t < active.time) return false;
         store.activeCandle = frame.toCandle();
         this.discardNextActiveCandle = false;

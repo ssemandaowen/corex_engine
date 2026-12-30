@@ -485,7 +485,7 @@ class Strategy {
             if (!ingested) return null;
             this.currentBar = ingested;
             completedBar = ingested;
-            if (this.dataManager.lastIngestResult?.replaced) {
+            if (this.dataManager.lastIngestWasReplacement === true) {
                 this._indicatorManager.reseedIndicators();
             } else {
                 indicatorFrame = frame;
