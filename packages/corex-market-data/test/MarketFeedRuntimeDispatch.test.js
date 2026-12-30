@@ -124,6 +124,56 @@ describe("MarketFeed runtime dispatch (R2)", () => {
         }));
     });
 
+    test("closes a quiet active candle after its boundary grace period", async () => {
+        jest.useFakeTimers();
+        try {
+            const now = Date.now();
+            const candleTime = Math.floor(now / 60_000) * 60_000;
+            const active = {
+                time: candleTime,
+                open: 1.1,
+                high: 1.12,
+                low: 1.09,
+                close: 1.11,
+                volume: 4
+            };
+            const entry = makeEntry({
+                instance: {
+                    tfMs: 60_000,
+                    getActiveCandle: jest.fn(() => active)
+                }
+            });
+            const feed = makeFeed();
+            feed.setDeps({
+                registry: {
+                    forSymbol: () => [],
+                    get: (runtimeId) => runtimeId === entry.runtimeId ? entry : null
+                },
+                onStrategyCrash: jest.fn()
+            });
+
+            expect(feed.scheduleCandleClose(entry.runtimeId)).toBe(true);
+            const delay = candleTime + 60_000 + MarketFeed.BAR_CLOSE_GRACE_MS - now;
+            await jest.advanceTimersByTimeAsync(delay - 1);
+            expect(entry.instance.onMarketData).not.toHaveBeenCalled();
+
+            await jest.advanceTimersByTimeAsync(1);
+            expect(entry.instance.onMarketData).toHaveBeenCalledTimes(1);
+            expect(entry.instance.onMarketData).toHaveBeenCalledWith(expect.objectContaining({
+                symbol: "EURUSD",
+                time: candleTime,
+                open: 1.1,
+                high: 1.12,
+                low: 1.09,
+                close: 1.11,
+                volume: 4
+            }), { source: "bar" });
+            expect(feed._runtimeCandleTimes.get(entry.runtimeId)).toBe(candleTime + 60_000);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     test("does not dispatch onFill for rejected or unfilled orders", async () => {
         const entry = makeEntry({
             broker: {

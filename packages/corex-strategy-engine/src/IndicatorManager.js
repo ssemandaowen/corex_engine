@@ -100,7 +100,12 @@ class IndicatorManager {
                     "Indicator '" + name + "' parameter '" + key + "': " + error.message,
                     error.code);
             }
-            return null;
+            const failure = new Error(
+                `[IndicatorManager] Indicator '${name}' failed to initialize: ${error?.message || error}`
+            );
+            failure.code = "INDICATOR_INITIALIZATION_FAILED";
+            failure.cause = error;
+            throw failure;
         }
     }
 

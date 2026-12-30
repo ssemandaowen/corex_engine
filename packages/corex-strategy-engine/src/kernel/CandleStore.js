@@ -37,6 +37,18 @@ class CandleStore {
         return this;
     }
 
+    replaceLast(frame) {
+        if (!(frame instanceof Frame)) throw new TypeError("CandleStore.replaceLast requires a normalised Frame");
+        if (this.size <= 0) return false;
+        this.time.setLast(frame.t);
+        this.open.setLast(frame.o);
+        this.high.setLast(frame.h);
+        this.low.setLast(frame.l);
+        this.close.setLast(frame.c);
+        this.volume.setLast(frame.v);
+        return true;
+    }
+
     _read(index) {
         return {
             time: this.time.at(index),

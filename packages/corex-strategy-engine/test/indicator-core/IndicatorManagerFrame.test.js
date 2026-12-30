@@ -97,6 +97,28 @@ describe("IndicatorManager dense Frame dispatch", () => {
         expect(instance.prev).toBe(10);
     });
 
+    test("fails initialization with the indicator name when construction throws a non-ConfigError", () => {
+        class InvalidMacdIndicator extends BaseIndicator {
+            constructor() {
+                throw new Error("invalid MACD fast period");
+            }
+            onFrame() {}
+        }
+        class InvalidStrategy {
+            static indicators = { macd: { type: "INVALID_MACD" } };
+            constructor() {
+                this.symbols = ["EURUSD"];
+                this.params = {};
+                this.dataManager = { data: new Map() };
+            }
+        }
+        const registry = new IndicatorRegistry();
+        registry.register("INVALID_MACD", InvalidMacdIndicator);
+        const manager = new IndicatorManager(new InvalidStrategy(), registry);
+
+        expect(() => manager.initialize()).toThrow(/Indicator 'macd' failed to initialize/);
+    });
+
     test("rethrows ConfigError with indicator name and parameter key", () => {
         const { ConfigError } = require("../../src/params/errors");
         class InvalidConfigIndicator extends BaseIndicator {

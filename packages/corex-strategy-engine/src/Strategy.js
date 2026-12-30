@@ -207,10 +207,18 @@ class Strategy {
         this.schema = ParamSchema.toSchema(staticParams);
         this.params = {};
         this._applyDefaults();
-        if (config.params) {
-            for (const [key, val] of Object.entries(config.params)) {
-                this.params[key] = val;
+        if (config.params != null) {
+            const startupParams = ParamSchema.applyPatch(this.params, config.params, this.schema);
+            if (!startupParams.valid) {
+                const details = Object.entries(startupParams.errors || {})
+                    .map(([key, message]) => `${key}: ${message}`)
+                    .join("; ");
+                const error = new Error(`Invalid startup strategy parameters: ${details || "invalid parameter patch"}`);
+                error.code = "INVALID_STRATEGY_PARAMS";
+                error.errors = startupParams.errors || {};
+                throw error;
             }
+            Object.assign(this.params, startupParams.applied);
         }
 
         this.dataManager = new StrategyDataManager({
@@ -473,9 +481,15 @@ class Strategy {
         let indicatorFrame = null;
 
         if (isBar) {
-            this.currentBar = this.dataManager.ingestBar(frame);
-            completedBar = this.currentBar;
-            indicatorFrame = frame;
+            const ingested = this.dataManager.ingestBar(frame);
+            if (!ingested) return null;
+            this.currentBar = ingested;
+            completedBar = ingested;
+            if (this.dataManager.lastIngestWasReplacement === true) {
+                this._indicatorManager.reseedIndicators();
+            } else {
+                indicatorFrame = frame;
+            }
         } else {
             this.lastTick = normalizedPacket;
             const result = this.dataManager.updateTick(frame, this.tfMs);

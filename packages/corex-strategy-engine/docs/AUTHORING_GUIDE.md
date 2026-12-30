@@ -107,7 +107,7 @@ Supported constraints include:
 - `minLength` / `maxLength` / `pattern`: string constraints.
 - `label` / `description`: authoring metadata.
 
-Parameter resolution order is default → saved user value → runtime override. Unknown runtime override keys are errors; stale saved keys are warnings and are dropped. Integer parameters reject fractional values. Use `this.params.fastPeriod` or `ctx.params.fastPeriod` inside hooks. Do not assume a parameter exists unless it is declared.
+Parameter resolution order is default → saved user value → runtime override. Unknown runtime override keys are errors; stale saved keys are warnings and are dropped. Integer parameters reject fractional values. Startup `config.params` overrides use the same schema validation as `updateParams`; invalid values fail startup instead of entering the strategy. Use `this.params.fastPeriod` or `ctx.params.fastPeriod` inside hooks. Do not assume a parameter exists unless it is declared.
 
 ## 5. Lifecycle hooks and timing
 
@@ -119,9 +119,11 @@ Parameter resolution order is default → saved user value → runtime override.
 | `onFill(ctx, fill)` | When the host reports a fill | Record fill details and update local state. |
 | `onStop(ctx)` | During strategy destruction/shutdown | Final marker and strategy-local cleanup. |
 
-Incoming ticks are accumulated into a candle for bar construction, but this does not suppress `onTick`: every accepted tick invokes `onTick`. When a later tick closes the previous candle, that same accepted tick invokes `onBar` as well. A direct completed-bar packet invokes `onBar` without invoking `onTick`. If both hooks return a signal on the closing tick, the tick signal takes precedence so an intrabar stop or exit is not overridden by a bar-close entry.
+Incoming ticks are accumulated into a candle for bar construction, but this does not suppress `onTick`: every accepted tick invokes `onTick`. When a later tick closes the previous candle, that same accepted tick invokes `onBar` as well. A timer also closes a quiet active candle shortly after its timeframe boundary, so `onBar` does not depend on another market tick arriving. Timer closes invoke `onBar` without synthesising an `onTick`. A direct completed-bar packet invokes `onBar` without invoking `onTick`. If both hooks return a signal on the closing tick, the tick signal takes precedence so an intrabar stop or exit is not overridden by a bar-close entry.
 
 For tick hooks, `ctx.price` represents the current tick price. Configured indicators advance once per completed candle, not once per tick. On the tick that closes a candle, `onTick` sees the indicator state after that candle has been applied; on other ticks, indicator values remain unchanged.
+
+A strategy runtime binds to exactly one symbol. The same strategy class may declare a supported symbol universe, but each runtime instance is scoped to one selected symbol; a runtime that reaches boot with multiple active symbols is rejected. Run separate runtimes for separate symbols.
 
 `onPlot(ctx, bar)` is a separate plotting hook. On live bars it runs after `onBar`, is bound to the strategy instance (so `this.params` is available), and receives a restricted plot context. Plot failures are logged and isolated from trading. Historical warmup plotting also isolates failures per candle.
 

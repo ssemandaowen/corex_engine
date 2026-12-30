@@ -6,19 +6,22 @@ const Frame = require("./kernel/Frame");
 
 const TICK_NOT_CLOSED = Object.freeze({ closed: false });
 const TICK_IGNORED = Object.freeze({ closed: false, ignored: true });
+const TICK_DISCARDED = Object.freeze({ closed: false, discarded: true });
 
 class StrategyDataManager {
     constructor({ symbols = [], maxHistory = DEFAULT_STRATEGY_CONFIG.MAX_DATA_HISTORY } = {}) {
         this.maxHistory = maxHistory;
         this.data = new Map();
         this._scratchFrame = new Frame();
+        this.lastIngestWasReplacement = false;
+        this.discardNextActiveCandle = false;
         symbols.forEach(symbol => this.ensureSymbol(symbol));
     }
 
     ensureSymbol(symbol) {
         let store = this.data.get(symbol);
         if (!store) {
-            store = { candles: new CandleStore(this.maxHistory), activeCandle: null };
+            store = { candles: new CandleStore(this.maxHistory), activeCandle: null, lastTime: -Infinity };
             this.data.set(symbol, store);
         }
         return store;
@@ -34,14 +37,19 @@ class StrategyDataManager {
         const candleStart = Math.floor(time / tfMs) * tfMs;
         const active = store.activeCandle;
 
+        if (!active && candleStart <= store.lastTime) return TICK_IGNORED;
+
         if (!active || active.time !== candleStart) {
             if (active && candleStart < active.time) return TICK_IGNORED;
             const hadPrevious = !!active;
             const closedCandle = hadPrevious ? { ...active } : null;
-            if (hadPrevious) {
+            const discardPrevious = hadPrevious && this.discardNextActiveCandle;
+            if (hadPrevious && !discardPrevious) {
                 this._scratchFrame.loadValues(active.time, active.open, active.high, active.low, active.close, active.volume);
                 store.candles.pushFrame(this._scratchFrame);
+                store.lastTime = active.time;
             }
+            if (discardPrevious) this.discardNextActiveCandle = false;
             store.activeCandle = {
                 time: candleStart,
                 open: price,
@@ -50,6 +58,7 @@ class StrategyDataManager {
                 close: price,
                 volume
             };
+            if (discardPrevious) return TICK_DISCARDED;
             return hadPrevious
                 ? { closed: true, candle: closedCandle, activeCandle: store.activeCandle }
                 : TICK_NOT_CLOSED;
@@ -65,9 +74,42 @@ class StrategyDataManager {
     ingestBar(frame) {
         if (!(frame instanceof Frame)) throw new TypeError("StrategyDataManager.ingestBar requires a Frame");
         const store = this.ensureSymbol(frame.symbol);
+        const active = store.activeCandle;
+        if (frame.t < store.lastTime || (active && frame.t < active.time)) {
+            this.lastIngestWasReplacement = false;
+            return null;
+        }
+
+        if (frame.t === store.lastTime) {
+            store.candles.replaceLast(frame);
+            if (active && active.time === frame.t) store.activeCandle = null;
+            this.discardNextActiveCandle = false;
+            this.lastIngestWasReplacement = true;
+            return frame.toCandle();
+        }
+
         store.candles.pushFrame(frame);
+        store.lastTime = frame.t;
         store.activeCandle = null;
+        this.discardNextActiveCandle = false;
+        this.lastIngestWasReplacement = false;
         return frame.toCandle();
+    }
+
+    setDiscardNextActiveCandle(discard = true) {
+        this.discardNextActiveCandle = discard === true;
+        return this;
+    }
+
+    seedActiveCandle(frame) {
+        if (!(frame instanceof Frame)) throw new TypeError("StrategyDataManager.seedActiveCandle requires a Frame");
+        const store = this.ensureSymbol(frame.symbol);
+        const active = store.activeCandle;
+        if (frame.t <= store.lastTime) return false;
+        if (active && frame.t < active.time) return false;
+        store.activeCandle = frame.toCandle();
+        this.discardNextActiveCandle = false;
+        return true;
     }
 
     getLookbackWindow(symbol, n) {

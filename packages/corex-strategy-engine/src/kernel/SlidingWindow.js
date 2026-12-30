@@ -59,6 +59,12 @@ class SlidingWindow {
         return this.buf[this.start + i];
     }
 
+    setLast(value) {
+        if (this.length <= 0) return false;
+        this.buf[this.end - 1] = Number(value);
+        return true;
+    }
+
     view(n) {
         const count = Math.min(n, this.length);
         if (count <= 0) return this.buf.subarray(0, 0);
