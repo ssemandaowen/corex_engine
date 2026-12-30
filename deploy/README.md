@@ -20,8 +20,11 @@ This service file runs the root `index.js` bootstrap under systemd. It restarts 
 
    ```sh
    sudo install -m 0644 deploy/corex-engine.service /etc/systemd/system/corex-engine.service
+   sudo install -m 0644 deploy/corex-healthcheck.service /etc/systemd/system/corex-healthcheck.service
+   sudo install -m 0644 deploy/corex-healthcheck.timer /etc/systemd/system/corex-healthcheck.timer
    sudo systemctl daemon-reload
    sudo systemctl enable --now corex-engine
+   sudo systemctl enable --now corex-healthcheck.timer
    sudo systemctl status corex-engine
    ```
 
@@ -37,4 +40,4 @@ The unit assumes Node is installed at `/usr/bin/node` and the application is dep
 
 Run `node scripts/healthcheck.js` from the project root. It polls `http://127.0.0.1:$PORT/healthz` for up to 60 seconds by default. Override `COREX_HEALTH_URL`, `COREX_HEALTH_TIMEOUT_MS`, or `COREX_HEALTH_STARTUP_WINDOW_MS` when needed.
 
-The endpoint is a process liveness check. Database and broader operational health remain available through the existing system health routes.
+The engine unit checks health during startup. The companion systemd timer rechecks every 30 seconds and restarts the engine if the endpoint remains unhealthy. The endpoint is a process liveness check; database and broader operational health remain available through the existing system health routes.

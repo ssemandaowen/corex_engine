@@ -1,0 +1,11 @@
+[Unit]
+Description=Run CoreX Engine HTTP health monitor periodically
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=corex-healthcheck.service
+
+[Install]
+WantedBy=timers.target

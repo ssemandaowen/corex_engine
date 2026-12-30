@@ -1,0 +1,10 @@
+[Unit]
+Description=CoreX Engine HTTP health monitor
+After=corex-engine.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/corex/corex.env
+Environment=COREX_HEALTH_TIMEOUT_MS=2000
+Environment=COREX_HEALTH_STARTUP_WINDOW_MS=5000
+ExecStart=/bin/sh -c '/usr/bin/node /opt/corex/scripts/healthcheck.js || /bin/systemctl restart corex-engine.service'
