@@ -109,9 +109,9 @@ This example only publishes chart telemetry. It deliberately returns `null` and 
 
 ### Historical and live plot evaluation
 
-For a strategy that must display its indicator history immediately when a runtime starts, implement the optional `onPlot(ctx, bar)` hook. CoreX walks the fetched historical candles in chronological order, advances each configured indicator once for that candle, and then invokes `onPlot` with a read-only plotting context. It does not replay `onStart`, `onBar`, `onTick`, `onFill` or `onStop` during this pass. The same `onPlot` hook is called after each completed live candle has advanced the indicators. Keep calculations shared between `onPlot` and trading hooks where possible, but keep orders, marks and state changes out of `onPlot`.
+For a strategy that must display its indicator history immediately when a runtime starts, implement the optional `onPlot(ctx, bar)` hook. CoreX walks the fetched historical candles in chronological order, advances each configured indicator once for that candle, and then invokes `onPlot` with a read-only plotting context. It does not replay `onStart`, `onBar`, `onTick`, `onFill` or `onStop` during this pass. For live data, the order is `onStart`, then `onBar` for the completed candle, then `onPlot`. The plot hook therefore observes state updated by the bar hook. Keep calculations shared between `onPlot` and trading hooks where possible, but keep orders, marks and state changes out of `onPlot`.
 
-`onPlot` is not a sixth trading lifecycle hook. It is a separate plotting-only surface. Its context exposes read-only snapshots of parameters and indicator outputs plus `ctx.plot()`. The hook is invoked without the Strategy instance as `this`.
+`onPlot` is not a sixth trading lifecycle hook. It is a separate plotting surface. Its context exposes read-only snapshots of parameters and indicator outputs plus `ctx.plot()`. The hook is bound to the Strategy instance, so `this.params` and instance methods are available; the supplied plot context remains restricted. Historical plotting isolates a failing frame and continues with later candles.
 
 ## 5. Buffer limits and performance
 
@@ -125,7 +125,7 @@ Each strategy instance owns its own PlotBuffer. Current defaults are:
 
 The limits can be changed when constructing a strategy through `plotBufferOptions`, but normal user strategy source should not attempt to replace the runtime's buffer. Once a buffer reaches capacity, new points overwrite the oldest points in that series. Plot data is bounded telemetry, not a permanent historical database.
 
-Prefer plotting only values that help explain the strategy. Avoid creating a new series name for every bar, plotting large objects, or emitting duplicate markers on every tick. In candle-based strategies, `onBar` is called for completed bars; it is not called once per incoming tick.
+Prefer plotting only values that help explain the strategy. Avoid creating a new series name for every bar, plotting large objects, or emitting duplicate markers on every tick. A repeated write to the same series at the same timestamp replaces that point; the last value wins. `onBar` is called for completed bars; `onTick` is called for every accepted tick.
 
 ## 6. Where to view plots
 

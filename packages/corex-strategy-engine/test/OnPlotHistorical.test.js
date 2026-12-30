@@ -57,13 +57,39 @@ describe("onPlot historical and restricted evaluation", () => {
         expect(snapshot.seriesMetadata.momentum).toMatchObject({ placement: "pane", pane: "Momentum", type: "line" });
     });
 
-    test("restricted plot context blocks trading/state surfaces", () => {
+    test("a failing historical onPlot is isolated and later warmup frames still plot", () => {
+        let calls = 0;
+        class WarmupResilientStrategy extends Strategy {
+            static symbols = ["EURUSD"];
+            onPlot(ctx, bar) {
+                calls++;
+                if (calls === 1) throw new Error("first warmup plot failed");
+                ctx.plot("warmup", bar.close);
+            }
+        }
+
+        const strategy = new WarmupResilientStrategy({ symbols: ["EURUSD"] });
+        const result = strategy._evaluatePlotHistorical([
+            makeFrame(0, 1.10),
+            makeFrame(1, 1.11)
+        ]);
+
+        expect(result).toMatchObject({ ok: true, implemented: true, points: 1 });
+        expect(calls).toBe(2);
+        expect(strategy.plotBuffer.getPlotSnapshot().series.warmup).toEqual([
+            { time: 120_000, value: 1.11 }
+        ]);
+        strategy.destroy();
+    });
+
+    test("onPlot is bound to the strategy while its plot context remains restricted", () => {
         class RestrictedStrategy extends Strategy {
             static symbols = ["EURUSD"];
             static params = { threshold: { type: "number", default: 1 } };
             static indicators = { ema: { type: "EMA", period: 2 } };
             onPlot(ctx) {
-                expect(this).toBeUndefined();
+                expect(this).toBeInstanceOf(RestrictedStrategy);
+                expect(this.params.threshold).toBe(1);
                 expect(ctx.go).toBeUndefined();
                 expect(ctx.flat).toBeUndefined();
                 expect(ctx.state).toBeUndefined();
