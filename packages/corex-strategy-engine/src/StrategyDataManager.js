@@ -37,9 +37,9 @@ class StrategyDataManager {
         const candleStart = Math.floor(time / tfMs) * tfMs;
         const active = store.activeCandle;
 
-        if (!active) {
-            const latest = store.candles.get(store.candles.size - 1);
-            if (latest && candleStart <= latest.time) return TICK_IGNORED;
+        if (!active && store.candles.size > 0) {
+            const latestTime = store.candles.time.at(store.candles.size - 1);
+            if (candleStart <= latestTime) return TICK_IGNORED;
         }
 
         if (!active || active.time !== candleStart) {
@@ -76,19 +76,18 @@ class StrategyDataManager {
     ingestBar(frame) {
         if (!(frame instanceof Frame)) throw new TypeError("StrategyDataManager.ingestBar requires a Frame");
         const store = this.ensureSymbol(frame.symbol);
-        const latest = store.candles.get(store.candles.size - 1);
+        const latestTimeStored = store.candles.size > 0
+            ? store.candles.time.at(store.candles.size - 1)
+            : -Infinity;
         const active = store.activeCandle;
-        const latestTime = Math.max(
-            latest ? latest.time : -Infinity,
-            active ? active.time : -Infinity
-        );
+        const latestTime = Math.max(latestTimeStored, active ? active.time : -Infinity);
 
         if (frame.t < latestTime) {
             this.lastIngestResult = { accepted: false, replaced: false, advanced: false };
             return null;
         }
 
-        if (latest && frame.t === latest.time) {
+        if (frame.t === latestTimeStored) {
             store.candles.replaceLast(frame);
             if (active && active.time === frame.t) store.activeCandle = null;
             this.discardNextActiveCandle = false;
@@ -111,9 +110,11 @@ class StrategyDataManager {
     seedActiveCandle(frame) {
         if (!(frame instanceof Frame)) throw new TypeError("StrategyDataManager.seedActiveCandle requires a Frame");
         const store = this.ensureSymbol(frame.symbol);
-        const latest = store.candles.get(store.candles.size - 1);
+        const latestTime = store.candles.size > 0
+            ? store.candles.time.at(store.candles.size - 1)
+            : -Infinity;
         const active = store.activeCandle;
-        if (latest && frame.t <= latest.time) return false;
+        if (frame.t <= latestTime) return false;
         if (active && frame.t < active.time) return false;
         store.activeCandle = frame.toCandle();
         this.discardNextActiveCandle = false;

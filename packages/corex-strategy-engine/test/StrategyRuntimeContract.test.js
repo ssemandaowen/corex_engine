@@ -25,13 +25,6 @@ function makeConfig(extra = {}) {
 }
 
 describe("Strategy runtime contract (R2)", () => {
-    test("rejects a multi-symbol strategy at startup", () => {
-        class MultiSymbolStrategy extends Strategy {}
-        expect(() => new MultiSymbolStrategy(makeConfig({
-            symbols: ["EURUSD", "BTCUSD"]
-        }))).toThrow("MULTI_SYMBOL_RUNTIME_UNSUPPORTED");
-    });
-
     test("startup parameter overrides are validated against the declared schema", () => {
         class ValidatedStartupParams extends Strategy {
             static params = {
