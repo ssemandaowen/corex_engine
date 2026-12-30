@@ -155,12 +155,6 @@ class Strategy {
         this.__corexStandardized = true;
 
         this.symbols = Array.isArray(config.symbols) ? [...config.symbols] : [];
-        const declaredSymbols = Array.from(new Set(this.symbols
-            .map((value) => String(value || "").trim().toUpperCase())
-            .filter(Boolean)));
-        if (declaredSymbols.length > 1) {
-            throw new Error("MULTI_SYMBOL_RUNTIME_UNSUPPORTED: one symbol is allowed per strategy runtime");
-        }
         // An empty universe is allowed for dynamic symbol registration:
         // strategies that declare no symbols are bound at start time via
         // the global symbol registry instead of the script-declared list.

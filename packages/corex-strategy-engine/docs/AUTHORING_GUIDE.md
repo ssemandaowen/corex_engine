@@ -123,7 +123,7 @@ Incoming ticks are accumulated into a candle for bar construction, but this does
 
 For tick hooks, `ctx.price` represents the current tick price. Configured indicators advance once per completed candle, not once per tick. On the tick that closes a candle, `onTick` sees the indicator state after that candle has been applied; on other ticks, indicator values remain unchanged.
 
-A strategy runtime owns exactly one symbol. Multi-symbol declarations are rejected at startup; run separate runtimes for separate symbols.
+A strategy runtime binds to exactly one symbol. The same strategy class may declare a supported symbol universe, but each runtime instance is scoped to one selected symbol; a runtime that reaches boot with multiple active symbols is rejected. Run separate runtimes for separate symbols.
 
 `onPlot(ctx, bar)` is a separate plotting hook. On live bars it runs after `onBar`, is bound to the strategy instance (so `this.params` is available), and receives a restricted plot context. Plot failures are logged and isolated from trading. Historical warmup plotting also isolates failures per candle.
 
