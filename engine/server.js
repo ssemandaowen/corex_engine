@@ -152,8 +152,18 @@ function registerRoutes() {
     app.use("/api/operations", authGuard, userLimiter,
         createOperationRouter({ inbox: socketXInbox }));
 
-    // Health check (Public)
+    // Lightweight public liveness endpoints for process supervisors.
     app.get("/ping", (req, res) => res.send("PONG"));
+    app.get("/healthz", (req, res) => {
+        res.status(200).json({
+            success: true,
+            payload: {
+                status: "ok",
+                uptimeSeconds: Math.floor(process.uptime()),
+                timestamp: new Date().toISOString()
+            }
+        });
+    });
     routesConfigured = true;
 }
 

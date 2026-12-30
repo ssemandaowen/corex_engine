@@ -2,6 +2,7 @@
 
 const MarketFeed = require("../src/MarketFeed").MarketFeed;
 const { bus, EVENTS } = require("@events/bus");
+const stateManager = require("@utils/stateController");
 
 function makeEntry(overrides = {}) {
     const instance = {
@@ -122,6 +123,63 @@ describe("MarketFeed runtime dispatch (R2)", () => {
             fill_price: 1.0985,
             executionId: "broker-stop-exec-1"
         }));
+    });
+
+    test("marks a stale runtime degraded, alerts, and recovers on the next tick", async () => {
+        jest.useFakeTimers();
+        const commit = jest.spyOn(stateManager, "commit").mockReturnValue(true);
+        const getStatus = jest.spyOn(stateManager, "getStatus").mockReturnValue("ACTIVE");
+        const getMeta = jest.spyOn(stateManager, "getMeta").mockReturnValue({ reason: "stale_market_feed" });
+        const lost = jest.fn();
+        const errors = jest.fn();
+        bus.on(EVENTS.MARKET.CONNECTION_LOST, lost);
+        bus.on(EVENTS.SYSTEM.ERROR, errors);
+        try {
+            const entry = makeEntry({ instance: { tfMs: 60_000 } });
+            entry.actualState = "ACTIVE";
+            const feed = makeFeed();
+            feed.setDeps({
+                registry: {
+                    forSymbol: () => [],
+                    get: (runtimeId) => runtimeId === entry.runtimeId ? entry : null
+                },
+                onStrategyCrash: jest.fn()
+            });
+            feed._runtimeStats.set(entry.runtimeId, { lastTickAt: Date.now() });
+            expect(feed.scheduleStaleFeedCheck(entry.runtimeId)).toBe(true);
+
+            const timeout = Math.max(
+                MarketFeed.STALE_FEED_MIN_TIMEOUT_MS,
+                Math.min(MarketFeed.STALE_FEED_MAX_TIMEOUT_MS, entry.instance.tfMs * MarketFeed.STALE_FEED_MULTIPLIER)
+            );
+            await jest.advanceTimersByTimeAsync(timeout);
+
+            expect(commit).toHaveBeenCalledWith(entry.runtimeId, "DEGRADED", expect.objectContaining({
+                reason: "stale_market_feed",
+                symbol: "EURUSD"
+            }));
+            expect(lost).toHaveBeenCalledWith(expect.objectContaining({
+                runtimeId: entry.runtimeId,
+                reason: "STALE_FEED"
+            }), expect.anything());
+            expect(errors).toHaveBeenCalledWith(expect.objectContaining({
+                code: "STALE_MARKET_FEED",
+                runtimeId: entry.runtimeId
+            }), expect.anything());
+
+            getStatus.mockReturnValue("DEGRADED");
+            feed._markFeedRecovered(entry, { symbol: "EURUSD", time: Date.now() });
+            expect(commit).toHaveBeenLastCalledWith(entry.runtimeId, "ACTIVE", expect.objectContaining({
+                reason: "market_feed_recovered"
+            }));
+        } finally {
+            bus.off(EVENTS.MARKET.CONNECTION_LOST, lost);
+            bus.off(EVENTS.SYSTEM.ERROR, errors);
+            commit.mockRestore();
+            getStatus.mockRestore();
+            getMeta.mockRestore();
+            jest.useRealTimers();
+        }
     });
 
     test("closes a quiet active candle after its boundary grace period", async () => {

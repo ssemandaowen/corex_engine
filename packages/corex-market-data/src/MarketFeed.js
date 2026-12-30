@@ -24,6 +24,7 @@
 const { SymbolNormalizer } = require("corex-broker-contract");
 const { bus, EVENTS } = require("@events/bus");
 const logger = require("@utils/logger");
+const stateManager = require("@utils/stateController");
 
 const log = logger.createModuleLogger("MARKET_FEED");
 
@@ -48,6 +49,8 @@ class MarketFeed {
         this._runtimeStats = new Map();
         this._runtimeCandleTimes = new Map();
         this._runtimeCandleTimers = new Map();
+        this._runtimeStaleTimers = new Map();
+        this._staleRuntimeIds = new Set();
         this._dispatchQueues = new Map();
         this._dispatchDepths = new Map();
         this._dispatchedFills = new Map();
@@ -85,6 +88,9 @@ class MarketFeed {
         bus.off(EVENTS.ORDER.FILLED, this._fillHandler);
         for (const scheduled of this._runtimeCandleTimers.values()) clearTimeout(scheduled.timer);
         this._runtimeCandleTimers.clear();
+        for (const timer of this._runtimeStaleTimers.values()) clearTimeout(timer);
+        this._runtimeStaleTimers.clear();
+        this._staleRuntimeIds.clear();
         this._started = false;
         this._startedAt = null;
     }
@@ -149,6 +155,10 @@ class MarketFeed {
         const scheduledCandleClose = this._runtimeCandleTimers.get(runtimeId);
         if (scheduledCandleClose) clearTimeout(scheduledCandleClose.timer);
         this._runtimeCandleTimers.delete(runtimeId);
+        const staleTimer = this._runtimeStaleTimers.get(runtimeId);
+        if (staleTimer) clearTimeout(staleTimer);
+        this._runtimeStaleTimers.delete(runtimeId);
+        this._staleRuntimeIds.delete(runtimeId);
         this._dispatchedFills.delete(runtimeId);
 
         const runtimeProvider = this._runtimeProviders.get(runtimeId) ||
@@ -194,6 +204,8 @@ class MarketFeed {
             stat.receivedTicks += 1;
             stat.lastTickAt = Date.now();
             this._runtimeStats.set(entry.runtimeId, stat);
+            this._markFeedRecovered(entry, tick);
+            this._scheduleStaleFeedCheck(entry);
 
             try {
                 const processed = await this._feedRuntime(entry, tick);
@@ -219,6 +231,111 @@ class MarketFeed {
         stat.count += 1;
         stat.lastAt = this._lastTickAt;
         this._symbolStats.set(symbol, stat);
+    }
+
+    _staleFeedTimeoutMs(entry) {
+        const tfMs = Number(entry?.instance?.tfMs);
+        const scaled = Number.isFinite(tfMs) && tfMs > 0
+            ? tfMs * MarketFeed.STALE_FEED_MULTIPLIER
+            : MarketFeed.STALE_FEED_MIN_TIMEOUT_MS;
+        return Math.max(
+            MarketFeed.STALE_FEED_MIN_TIMEOUT_MS,
+            Math.min(MarketFeed.STALE_FEED_MAX_TIMEOUT_MS, scaled)
+        );
+    }
+
+    _scheduleStaleFeedCheck(entry) {
+        const runtimeId = entry?.runtimeId;
+        if (!runtimeId) return;
+        const lifecycleState = stateManager.getStatus(runtimeId);
+        if (lifecycleState !== "ACTIVE" && lifecycleState !== "DEGRADED") return;
+        const stat = this._runtimeStats.get(runtimeId) || {
+            receivedTicks: 0, processedTicks: 0, failedTicks: 0, lastTickAt: Date.now()
+        };
+        if (!stat.lastTickAt) stat.lastTickAt = Date.now();
+        this._runtimeStats.set(runtimeId, stat);
+
+        const existing = this._runtimeStaleTimers.get(runtimeId);
+        if (existing) clearTimeout(existing);
+        const timeoutMs = this._staleFeedTimeoutMs(entry);
+        const delay = Math.max(0, timeoutMs - (Date.now() - stat.lastTickAt));
+        const timer = setTimeout(() => {
+            this._runtimeStaleTimers.delete(runtimeId);
+            const latest = this._runtimeStats.get(runtimeId);
+            if (!latest) return;
+            const ageMs = Date.now() - latest.lastTickAt;
+            if (ageMs < timeoutMs) {
+                this._scheduleStaleFeedCheck(entry);
+                return;
+            }
+            const currentState = stateManager.getStatus(runtimeId);
+            if (currentState !== "ACTIVE" && currentState !== "DEGRADED") return;
+
+            const userId = entry.userId || String(runtimeId).split("::")[0] || null;
+            const meta = {
+                reason: "stale_market_feed",
+                symbol: entry.symbol,
+                lastTickAt: latest.lastTickAt,
+                ageMs,
+                timeoutMs
+            };
+            if (currentState === "ACTIVE" && !stateManager.commit(runtimeId, "DEGRADED", meta)) return;
+            this._staleRuntimeIds.add(runtimeId);
+            const alert = {
+                runtimeId,
+                symbol: entry.symbol,
+                reason: "STALE_FEED",
+                lastTickAt: latest.lastTickAt,
+                ageMs,
+                timeoutMs
+            };
+            bus.emit(EVENTS.MARKET.CONNECTION_LOST, alert, { userId });
+            bus.emit(EVENTS.SYSTEM.ERROR, {
+                code: "STALE_MARKET_FEED",
+                message: `Market feed for ${entry.symbol} has been silent for ${ageMs}ms`,
+                ...alert
+            }, { userId });
+            log.error(`[FEED:${runtimeId}] stale market data: no tick for ${ageMs}ms`);
+        }, delay);
+        timer.unref?.();
+        this._runtimeStaleTimers.set(runtimeId, timer);
+    }
+
+    scheduleStaleFeedCheck(runtimeId) {
+        const entry = this._resolveDeps().registry?.get?.(runtimeId) || null;
+        if (!entry) return false;
+        const stat = this._runtimeStats.get(runtimeId) || {
+            receivedTicks: 0, processedTicks: 0, failedTicks: 0, lastTickAt: Date.now()
+        };
+        if (!stat.lastTickAt) stat.lastTickAt = Date.now();
+        this._runtimeStats.set(runtimeId, stat);
+        this._scheduleStaleFeedCheck(entry);
+        return this._runtimeStaleTimers.has(runtimeId);
+    }
+
+    _markFeedRecovered(entry, tick) {
+        const runtimeId = entry?.runtimeId;
+        if (!runtimeId || !this._staleRuntimeIds.has(runtimeId)) return false;
+        const lastMeta = stateManager.getMeta?.(runtimeId);
+        if (stateManager.getStatus(runtimeId) === "DEGRADED" && lastMeta?.reason === "stale_market_feed") {
+            const userId = entry.userId || String(runtimeId).split("::")[0] || null;
+            const meta = {
+                reason: "market_feed_recovered",
+                symbol: tick?.symbol || entry.symbol,
+                recoveredAt: Date.now()
+            };
+            if (stateManager.commit(runtimeId, "ACTIVE", meta)) {
+                bus.emit(EVENTS.SYSTEM.LOG, {
+                    level: "info",
+                    code: "MARKET_FEED_RECOVERED",
+                    runtimeId,
+                    symbol: meta.symbol,
+                    message: `Market feed recovered for ${meta.symbol}`
+                }, { userId });
+            }
+        }
+        this._staleRuntimeIds.delete(runtimeId);
+        return true;
     }
 
     _scheduleCandleClose(entry, tick) {
@@ -386,50 +503,6 @@ class MarketFeed {
             close: values[3],
             volume: Number(bar.volume || 0),
             isClosed: true
-        }, {
-            userId: entry.userId,
-            accountId: entry.accountId || null,
-            runtimeId: entry.runtimeId,
-            symbol,
-            ts: Date.now()
-        });
-    }
-
-    _publishRuntimeCandle(entry, symbol) {
-        const instance = entry?.instance;
-        if (typeof instance?.getActiveCandle !== "function") return;
-
-        const active = instance.getActiveCandle(symbol);
-        if (!active || !Number.isFinite(Number(active.time))) return;
-
-        const previousTime = this._runtimeCandleTimes.get(entry.runtimeId);
-        if (previousTime !== undefined && Number(active.time) > previousTime &&
-            typeof instance.getLatestCandle === "function") {
-            const closed = instance.getLatestCandle(symbol);
-            if (closed && Number(closed.time) === previousTime) {
-                bus.emit(EVENTS.MARKET.CANDLE, {
-                    ...closed,
-                    runtimeId: entry.runtimeId,
-                    symbol,
-                    timeframe: instance.timeframe || "1m",
-                    isClosed: true
-                }, {
-                    userId: entry.userId,
-                    accountId: entry.accountId || null,
-                    runtimeId: entry.runtimeId,
-                    symbol,
-                    ts: Date.now()
-                });
-            }
-        }
-
-        this._runtimeCandleTimes.set(entry.runtimeId, Number(active.time));
-        bus.emit(EVENTS.MARKET.CANDLE, {
-            ...active,
-            runtimeId: entry.runtimeId,
-            symbol,
-            timeframe: instance.timeframe || "1m",
-            isClosed: false
         }, {
             userId: entry.userId,
             accountId: entry.accountId || null,
@@ -750,6 +823,9 @@ class MarketFeed {
 MarketFeed.MAX_DISPATCH_DEPTH = 100;
 MarketFeed.MAX_TRACKED_FILLS = 1000;
 MarketFeed.BAR_CLOSE_GRACE_MS = 250;
+MarketFeed.STALE_FEED_MULTIPLIER = 2;
+MarketFeed.STALE_FEED_MIN_TIMEOUT_MS = 30_000;
+MarketFeed.STALE_FEED_MAX_TIMEOUT_MS = 300_000;
 
 const marketFeed = new MarketFeed();
 marketFeed.MarketFeed = MarketFeed;

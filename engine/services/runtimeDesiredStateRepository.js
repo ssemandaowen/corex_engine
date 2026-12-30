@@ -172,6 +172,31 @@ class RuntimeDesiredStateRepository {
         }
     }
 
+    async loadRuntimeState(runtimeId, userId) {
+        const id = String(runtimeId || "").trim();
+        const owner = String(userId || "").trim();
+        if (!id || !owner) throw codedError("RUNTIME_STATE_OWNER_REQUIRED");
+        if (typeof this.db.hasDbConfig === "function" && !this.db.hasDbConfig()) return null;
+        const { rows } = await this.db.query(
+            "SELECT runtime_state_data FROM strategy_runtimes WHERE runtime_id = $1 AND user_id = $2 LIMIT 1",
+            [id, owner]
+        );
+        return rows?.[0]?.runtime_state_data ?? null;
+    }
+
+    async saveRuntimeState(runtimeId, userId, data) {
+        const id = String(runtimeId || "").trim();
+        const owner = String(userId || "").trim();
+        if (!id || !owner) throw codedError("RUNTIME_STATE_OWNER_REQUIRED");
+        if (typeof this.db.hasDbConfig === "function" && !this.db.hasDbConfig()) return false;
+        const { rowCount = 0 } = await this.db.query(
+            "UPDATE strategy_runtimes SET runtime_state_data = $1::jsonb, updated_at = NOW() WHERE runtime_id = $2 AND user_id = $3",
+            [JSON.stringify(data && typeof data === "object" ? data : {}), id, owner]
+        );
+        if (rowCount !== 1) throw codedError("RUNTIME_STATE_PERSISTENCE_TARGET_MISSING");
+        return true;
+    }
+
     async markStopped(runtimeId) {
         if (typeof this.db.hasDbConfig === "function" && !this.db.hasDbConfig()) return;
         await this.db.query(

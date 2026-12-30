@@ -668,18 +668,11 @@ async function startStrategy(id, options = {}) {
         }
 
         // ── Restore persistent state from DB ──────────────────────────────────
-        // Load the strategy's saved state JSON and populate this.state before
-        // the first tick arrives, so state survives restarts transparently.
-        if (instance.state && typeof instance.state.restore === "function" && db.hasDbConfig()) {
-            try {
-                const { rows: stateRows } = await db.query(
-                    `SELECT runtime_state_data FROM strategies WHERE name = $1 LIMIT 1`, [id]
-                );
-                const stored = stateRows?.[0]?.runtime_state_data;
-                if (stored && typeof stored === "object") {
-                    instance.state.restore(stored);
-                }
-            } catch (_) { /* non-fatal — start with empty state */ }
+        // Load this runtime's saved state JSON, scoped by runtimeId and owner,
+        // before the first tick arrives so separate symbols and modes stay isolated.
+        if (instance.state && typeof instance.state.restore === "function") {
+            const stored = await runtimeDesiredStateRepository.loadRuntimeState(runtimeId, userId);
+            if (stored && typeof stored === "object") instance.state.restore(stored);
         }
 
         const lifecycle = new RuntimeLifecycle();

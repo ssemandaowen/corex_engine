@@ -13,6 +13,7 @@ class TwelveDataTransport {
             apiKey: options.apiKey == null ? null : String(options.apiKey),
             websocketEnabled: options.websocketEnabled !== false,
             heartbeatMs: Number(options.heartbeatMs || 10000),
+            heartbeatTimeoutMs: Number(options.heartbeatTimeoutMs || 30000),
             reconnectMaxDelayMs: Number(options.reconnectMaxDelayMs || 30000)
         };
 

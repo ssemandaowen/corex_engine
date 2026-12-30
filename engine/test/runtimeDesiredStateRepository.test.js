@@ -159,6 +159,51 @@ describe("RuntimeDesiredStateRepository", () => {
         expect(rows[0].data_connection_mode).toBeNull();
     });
 
+    test("loads persistent state by runtime ID and owning user", async () => {
+        const state = { count: 7 };
+        const db = buildDb({
+            queryImpl: async (_sql, params) => ({
+                rows: params[0] === runtime.runtimeId && params[1] === "user"
+                    ? [{ runtime_state_data: state }]
+                    : []
+            })
+        });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.loadRuntimeState(runtime.runtimeId, "user")).resolves.toEqual(state);
+        await expect(repository.loadRuntimeState(runtime.runtimeId, "other-user")).resolves.toBeNull();
+        expect(db.query).toHaveBeenNthCalledWith(
+            1,
+            expect.stringContaining("WHERE runtime_id = $1 AND user_id = $2"),
+            [runtime.runtimeId, "user"]
+        );
+        expect(db.query).toHaveBeenNthCalledWith(
+            2,
+            expect.stringContaining("WHERE runtime_id = $1 AND user_id = $2"),
+            [runtime.runtimeId, "other-user"]
+        );
+    });
+
+    test("saves persistent state only to the matching runtime and user", async () => {
+        const db = buildDb({ queryImpl: async () => ({ rowCount: 1 }) });
+        const repository = new RuntimeDesiredStateRepository({ db });
+        const state = { count: 9 };
+
+        await expect(repository.saveRuntimeState(runtime.runtimeId, "user", state)).resolves.toBe(true);
+        expect(db.query).toHaveBeenCalledWith(
+            expect.stringContaining("WHERE runtime_id = $2 AND user_id = $3"),
+            [JSON.stringify(state), runtime.runtimeId, "user"]
+        );
+    });
+
+    test("fails persistent state writes when the runtime owner row is missing", async () => {
+        const db = buildDb({ queryImpl: async () => ({ rowCount: 0 }) });
+        const repository = new RuntimeDesiredStateRepository({ db });
+
+        await expect(repository.saveRuntimeState(runtime.runtimeId, "other-user", { count: 1 }))
+            .rejects.toMatchObject({ code: "RUNTIME_STATE_PERSISTENCE_TARGET_MISSING" });
+    });
+
     test("marks the desired runtime state stopped", async () => {
         const db = buildDb();
         const repository = new RuntimeDesiredStateRepository({ db });

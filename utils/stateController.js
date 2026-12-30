@@ -80,6 +80,11 @@ class StateController {
         return this.registry.get(id)?.last() || "OFFLINE";
     }
 
+    getMeta(id) {
+        const meta = this.registry.get(id)?.tail?.meta;
+        return meta && typeof meta === "object" ? { ...meta } : null;
+    }
+
     resetAll() {
         this.registry.clear();
         logger.info("State registry cleared (all strategies -> OFFLINE).");

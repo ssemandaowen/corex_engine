@@ -162,8 +162,10 @@ class SignalGenerationEngine {
                 strategyInstance.dataManager.ingestBar(barFrame);
                 strategyInstance.currentBar = packet;
             } else if (typeof strategyInstance.dataManager.updateTick === "function") {
-                const result = strategyInstance.dataManager.updateTick(packet, strategyInstance.tfMs);
-                
+                const tickFrame = new Frame();
+                if (!tickFrame.load(packet)) return null;
+                const result = strategyInstance.dataManager.updateTick(tickFrame, strategyInstance.tfMs);
+
                 // Candle-based synchronization suppression checkpoint
                 if (strategyInstance.candleBased && result && !result.closed) {
                     return null; // Force exit if evaluating bar state updates before an active close
@@ -175,7 +177,7 @@ class SignalGenerationEngine {
         if (typeof strategyInstance.next === "function") {
             return strategyInstance.next(packet);
         } else if (typeof strategyInstance.onTick === "function") {
-            return strategyInstance.onTick();
+            return strategyInstance.onTick(packet);
         }
 
         return null;
