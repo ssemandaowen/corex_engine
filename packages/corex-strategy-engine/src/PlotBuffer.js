@@ -32,6 +32,9 @@ class PlotBuffer {
                 time: new Float64Array(this.maxPointsPerSeries),
                 value: new Float64Array(this.maxPointsPerSeries),
                 version: new Float64Array(this.maxPointsPerSeries),
+                timestampIndex: null,
+                lastTimestamp: null,
+                lastIndex: -1,
                 size: 0,
                 writeIndex: 0,
                 totalWritten: 0,
@@ -60,13 +63,18 @@ class PlotBuffer {
         } else if (!series.metadata) {
             series.metadata = this._normalizeMetadata(null);
         }
-        let existingIndex = -1;
-        for (let i = 0; i < series.size; i++) {
-            const idx = (series.writeIndex - series.size + i + this.maxPointsPerSeries) % this.maxPointsPerSeries;
-            if (series.time[idx] === timestamp) {
-                existingIndex = idx;
-                break;
+        let existingIndex = series.lastTimestamp === timestamp ? series.lastIndex : -1;
+        if (existingIndex < 0 && series.timestampIndex) {
+            const indexed = series.timestampIndex.get(timestamp);
+            if (indexed !== undefined && series.time[indexed] === timestamp) existingIndex = indexed;
+        } else if (existingIndex < 0 && series.size > 0 && timestamp < series.lastTimestamp) {
+            series.timestampIndex = new Map();
+            for (let i = 0; i < series.size; i++) {
+                const idx = (series.writeIndex - series.size + i + this.maxPointsPerSeries) % this.maxPointsPerSeries;
+                series.timestampIndex.set(series.time[idx], idx);
             }
+            const indexed = series.timestampIndex.get(timestamp);
+            if (indexed !== undefined && series.time[indexed] === timestamp) existingIndex = indexed;
         }
 
         series.totalWritten++;
@@ -75,9 +83,18 @@ class PlotBuffer {
             series.version[existingIndex] = series.totalWritten;
         } else {
             const idx = series.writeIndex;
+            if (series.timestampIndex && series.size === this.maxPointsPerSeries) {
+                const overwrittenTime = series.time[idx];
+                if (series.timestampIndex.get(overwrittenTime) === idx) {
+                    series.timestampIndex.delete(overwrittenTime);
+                }
+            }
             series.time[idx] = timestamp;
             series.value[idx] = val;
             series.version[idx] = series.totalWritten;
+            if (series.timestampIndex) series.timestampIndex.set(timestamp, idx);
+            series.lastTimestamp = timestamp;
+            series.lastIndex = idx;
             series.writeIndex = (series.writeIndex + 1) % this.maxPointsPerSeries;
             if (series.size < this.maxPointsPerSeries) series.size++;
         }

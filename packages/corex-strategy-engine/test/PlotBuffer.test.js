@@ -51,6 +51,17 @@ describe("PlotBuffer & Charting Primitives", () => {
         expect(buffer.getPlotDelta().series.ema).toEqual([
             { time: 1000, value: 3 }
         ]);
+
+        buffer.plot("ema", 4, 2000);
+        buffer.plot("ema", 5, 1000);
+        expect(buffer.getPlotSnapshot().series.ema).toEqual([
+            { time: 1000, value: 5 },
+            { time: 2000, value: 4 }
+        ]);
+        expect(buffer.getPlotDelta().series.ema).toEqual([
+            { time: 1000, value: 5 },
+            { time: 2000, value: 4 }
+        ]);
     });
 
     test("maxSeriesCount enforcement throws when exceeded", () => {
