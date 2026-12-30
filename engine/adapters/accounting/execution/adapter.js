@@ -254,13 +254,18 @@ function createAccountingExecutionAdapter(options = {}) {
             ? "backtest-opening:" + event.backtestRunId
             : "paper-opening:" + event.tradingAccountId + ":" + event.mode;
         const journalId = deterministicId("jr", book.bookId + "|" + sourceEventId);
+        const idempotencyKey = deterministicId("ik", book.bookId + "|" + sourceEventId);
+        if (typeof repository.findByIdempotencyKey === "function") {
+            const existing = await repository.findByIdempotencyKey(book.bookId, idempotencyKey);
+            if (existing) return { journal: existing, duplicate: true };
+        }
         const journal = createPostedJournal({
             book,
             eventType: "OPENING_BALANCE",
             source: { system: event.mode, eventId: sourceEventId },
             eventTime: event.eventTime,
             receivedAt: event.receivedAt,
-            idempotencyKey: deterministicId("ik", book.bookId + "|" + sourceEventId),
+            idempotencyKey,
             lines: [
                 { journalLineId: journalId + ".1", ledgerAccountId: chart.accountMap.cashAccount, direction: "DEBIT", amount, currency: chart.accountCurrency },
                 { journalLineId: journalId + ".2", ledgerAccountId: chart.accountMap.openingEquity, direction: "CREDIT", amount, currency: chart.accountCurrency },
@@ -549,7 +554,9 @@ function createAccountingExecutionAdapter(options = {}) {
         };
         const book = await ensureBook(event, null);
         const chart = await ensureBaseChart(book, event);
-        if (!existingBook) await postOpeningBalance(event, book, chart);
+        // Deterministic opening-event identity makes this safe to repeat and
+        // repairs a book created before a previous process failed to post cash.
+        await postOpeningBalance(event, book, chart);
         return getBacktestSnapshot({ userId: ownerId, backtestRunId: runId });
     }
 
@@ -702,7 +709,9 @@ function createAccountingExecutionAdapter(options = {}) {
         const chart = normalizedInstrument
             ? await ensureInstrumentChart(book, normalizedInstrument, event)
             : await ensureBaseChart(book, event);
-        if (!existingBook) await postOpeningBalance(event, book, chart);
+        // Deterministic opening-event identity makes this safe to repeat and
+        // repairs a book created before a previous process failed to post cash.
+        await postOpeningBalance(event, book, chart);
         return getAccountSnapshot({
             userId: resolvedUserId,
             tradingAccountId: resolvedAccountId,
@@ -837,7 +846,9 @@ function createAccountingExecutionAdapter(options = {}) {
             : event;
         const book = await ensureBook(bookEvent, instrument);
         const chart = await ensureInstrumentChart(book, instrument, bookEvent);
-        if (!existingBook) await postOpeningBalance(bookEvent, book, chart);
+        // The opening journal has a deterministic source identity. Always verify it,
+        // including after a crash that created the book but failed before posting it.
+        await postOpeningBalance(bookEvent, book, chart);
 
         const notional = new Decimal(quantity).mul(price).toFixed();
         const fee = event.commission;
@@ -936,16 +947,20 @@ function createAccountingExecutionAdapter(options = {}) {
             });
             return { inboxId: claimed.inboxId, status: "POSTED", journalId: result.journal.journalId, duplicate: result.duplicate };
         } catch (error) {
-            await inbox.markFailed(claimed.inboxId, error.code || error.message || "ACCOUNTING_POST_FAILED");
-            logger.warn("Accounting execution retained for retry", {
+            const failure = await inbox.markFailed(claimed.inboxId, error.code || error.message || "ACCOUNTING_POST_FAILED");
+            const blocked = failure?.status === "BLOCKED";
+            const details = {
                 inboxId: claimed.inboxId,
                 error: error.code || error.message,
                 errorDetails: error.details || null,
+                attempts: failure?.attempts ?? claimed.attempts,
                 databaseCode: error.cause?.code || null,
                 databaseConstraint: error.cause?.constraint || null,
                 databaseMessage: error.cause?.message || null,
-            });
-            return { inboxId: claimed.inboxId, status: "FAILED_RETRYABLE", code: error.code || error.message };
+            };
+            if (blocked) logger.error("Accounting execution blocked after retry limit; account queue requires intervention", details);
+            else logger.warn("Accounting execution retained for retry", details);
+            return { inboxId: claimed.inboxId, status: blocked ? "BLOCKED" : "FAILED_RETRYABLE", code: error.code || error.message };
         }
     }
 
@@ -981,6 +996,9 @@ function createAccountingExecutionAdapter(options = {}) {
         if (queued.status === "POSTED") {
             return { accepted: true, inboxId: queued.inbox_id, status: "POSTED" };
         }
+        if (queued.status === "BLOCKED") {
+            return { accepted: true, inboxId: queued.inbox_id, status: "BLOCKED" };
+        }
 
         if (autoDrainOnEnqueue) {
             // PAPER simulation must not advance past a fill until its journal
@@ -999,6 +1017,9 @@ function createAccountingExecutionAdapter(options = {}) {
                         journalId: outcome.journalId,
                         duplicate: outcome.duplicate,
                     };
+                }
+                if (outcome?.status === "BLOCKED") {
+                    return { accepted: true, inboxId: queued.inbox_id, status: "BLOCKED" };
                 }
                 return { accepted: true, inboxId: queued.inbox_id, status: "PENDING" };
             }

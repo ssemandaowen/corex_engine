@@ -264,6 +264,61 @@ describePostgres("ACCOUNTING-A4 real PostgreSQL execution ingestion", () => {
         ]);
     });
 
+    test("blocks an account queue after bounded retries and holds later fills", async () => {
+        const retryAccountId = "cx_pap_" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+        await pool.query(
+            "INSERT INTO trading_accounts (account_id, user_id, type, label, status) VALUES ($1, $2, 'paper', 'A5 retry test', 'active')",
+            [retryAccountId, userId]
+        );
+        const retryFill = (overrides = {}) => makeFill({ accountId: retryAccountId, tradingAccountId: retryAccountId, ...overrides });
+        const limitedInbox = createAccountingExecutionInboxRepository({ postgres: {
+            query: (sql, params) => pool.query(sql, params),
+            withTransaction: async (callback) => {
+                const client = await pool.connect();
+                try {
+                    await client.query("BEGIN");
+                    const result = await callback(client);
+                    await client.query("COMMIT");
+                    return result;
+                } catch (error) {
+                    await client.query("ROLLBACK");
+                    throw error;
+                } finally {
+                    client.release();
+                }
+            },
+        }, maxAttempts: 2 });
+        const limitedAdapter = createAccountingExecutionAdapter({
+            repository,
+            inbox: limitedInbox,
+            autoDrainOnEnqueue: false,
+            clock: () => new Date("2026-12-12T08:01:00.000Z"),
+        });
+        const blocked = await limitedAdapter.handleFill(retryFill({
+            symbol: "XAUUSD",
+            executionId: "paper-blocked-" + runId,
+            orderId: "paper-blocked-order-" + runId,
+        }));
+        await limitedAdapter.drainPending(1);
+        await pool.query("UPDATE accounting_execution_inbox SET available_at = NOW() WHERE inbox_id = $1", [blocked.inboxId]);
+        const finalAttempt = await limitedAdapter.drainPending(1);
+        expect(finalAttempt.results[0].status).toBe("BLOCKED");
+
+        const blockedRow = await pool.query(
+            "SELECT status, attempts FROM accounting_execution_inbox WHERE inbox_id = $1",
+            [blocked.inboxId]
+        );
+        expect(blockedRow.rows[0].status).toBe("BLOCKED");
+        expect(Number(blockedRow.rows[0].attempts)).toBe(2);
+
+        const later = await limitedAdapter.handleFill(retryFill({
+            executionId: "paper-after-blocked-" + runId,
+            orderId: "paper-after-blocked-order-" + runId,
+        }));
+        expect(await limitedInbox.claimPending(10)).toEqual([]);
+        expect(later.status).toBe("PENDING");
+    });
+
     test("failed instrument resolution retains the event with retry metadata", async () => {
         const event = makeFill({
             symbol: "XAUUSD",

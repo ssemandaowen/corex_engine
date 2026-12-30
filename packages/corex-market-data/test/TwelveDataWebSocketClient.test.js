@@ -116,6 +116,25 @@ describe("TwelveDataWebSocketClient", () => {
         expect(JSON.stringify(status)).not.toContain("account-key");
     });
 
+    test("detects a silent half-open socket and schedules reconnect", () => {
+        jest.useFakeTimers();
+        try {
+            client.config.heartbeatTimeoutMs = 1200;
+            client.connect(["EUR/USD"]);
+            const socket = FakeWebSocket.instances[0];
+            socket.open();
+
+            jest.advanceTimersByTime(2000);
+
+            expect(client.lastDisconnectReason).toBe("WS_STALE_TIMEOUT");
+            expect(client.connectionState).toBe("RECONNECTING");
+            expect(client.getStatus().lastMessageAt).not.toBeNull();
+        } finally {
+            client.cleanup();
+            jest.useRealTimers();
+        }
+    });
+
     test("does not resend the complete subscription set on repeated connect calls", () => {
         client.connect(["EUR/USD"]);
         const socket = FakeWebSocket.instances[0];

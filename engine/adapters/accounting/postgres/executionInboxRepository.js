@@ -30,6 +30,10 @@ function hashPayload(payload) {
 
 function createAccountingExecutionInboxRepository(options = {}) {
     const postgres = options.postgres || defaultPostgres;
+    const maxAttempts = Number(options.maxAttempts ?? 8);
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100) {
+        throw new TypeError("ACCOUNTING_INBOX_MAX_ATTEMPTS_INVALID");
+    }
 
     async function enqueue(event) {
         const payloadHash = hashPayload(event);
@@ -66,17 +70,29 @@ function createAccountingExecutionInboxRepository(options = {}) {
         return postgres.withTransaction(async (tx) => {
             await tx.query(
                 `UPDATE accounting_execution_inbox
-                    SET status = 'FAILED', lease_expires_at = NULL,
-                        available_at = NOW(), last_error_code = COALESCE(last_error_code, 'PROCESSING_LEASE_EXPIRED')
-                  WHERE status = 'PROCESSING' AND lease_expires_at < NOW()`
+                    SET status = CASE WHEN attempts >= $1 THEN 'BLOCKED' ELSE 'FAILED' END,
+                        lease_expires_at = NULL, available_at = NOW(),
+                        last_error_code = COALESCE(last_error_code, 'PROCESSING_LEASE_EXPIRED')
+                  WHERE status = 'PROCESSING' AND lease_expires_at < NOW()`,
+                [maxAttempts]
             );
             const selected = await tx.query(
-                `SELECT inbox_id
-                   FROM accounting_execution_inbox
-                  WHERE status IN ('PENDING', 'FAILED') AND available_at <= NOW()
-                  ORDER BY received_at ASC, inbox_id ASC
+                `SELECT candidate.inbox_id
+                   FROM accounting_execution_inbox candidate
+                  WHERE candidate.status IN ('PENDING', 'FAILED')
+                    AND candidate.available_at <= NOW()
+                    AND NOT EXISTS (
+                        SELECT 1
+                          FROM accounting_execution_inbox earlier
+                         WHERE earlier.trading_account_id = candidate.trading_account_id
+                           AND earlier.mode = candidate.mode
+                           AND earlier.status <> 'POSTED'
+                           AND (earlier.received_at < candidate.received_at OR
+                                (earlier.received_at = candidate.received_at AND earlier.inbox_id < candidate.inbox_id))
+                    )
+                  ORDER BY candidate.received_at ASC, candidate.inbox_id ASC
                   LIMIT $1
-                  FOR UPDATE SKIP LOCKED`,
+                  FOR UPDATE OF candidate SKIP LOCKED`,
                 [Math.max(1, Math.min(100, Number(limit) || 25))]
             );
             if (!selected.rowCount) return [];
@@ -114,12 +130,13 @@ function createAccountingExecutionInboxRepository(options = {}) {
         const safeCode = String(errorCode || "ACCOUNTING_POST_FAILED").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 120);
         const result = await postgres.query(
             `UPDATE accounting_execution_inbox
-                SET status = 'FAILED', available_at = NOW() +
-                    (LEAST(300, POWER(2, LEAST(attempts, 8)))::text || ' seconds')::interval,
+                SET status = CASE WHEN attempts >= $3 THEN 'BLOCKED' ELSE 'FAILED' END,
+                    available_at = CASE WHEN attempts >= $3 THEN NOW() ELSE NOW() +
+                        (LEAST(300, POWER(2, LEAST(attempts, 8)))::text || ' seconds')::interval END,
                     lease_expires_at = NULL, last_error_code = $2
               WHERE inbox_id = $1 AND status = 'PROCESSING'
               RETURNING inbox_id, status, attempts, available_at`,
-            [inboxId, safeCode]
+            [inboxId, safeCode, maxAttempts]
         );
         return result.rows[0] || null;
     }
@@ -133,7 +150,7 @@ function createAccountingExecutionInboxRepository(options = {}) {
         return result.rows.reduce((stats, row) => {
             stats[row.status.toLowerCase()] = Number(row.count);
             return stats;
-        }, { pending: 0, processing: 0, posted: 0, failed: 0 });
+        }, { pending: 0, processing: 0, posted: 0, failed: 0, blocked: 0 });
     }
 
     return Object.freeze({ enqueue, claimPending, markPosted, markFailed, getStats });

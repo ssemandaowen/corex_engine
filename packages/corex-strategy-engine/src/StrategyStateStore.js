@@ -73,7 +73,9 @@ class StrategyStateStore {
         if (this._timer) return;
         this._timer = setTimeout(() => {
             this._timer = null;
-            this._persist().catch(() => {});
+            this._persist().catch(err => {
+                console.error(`[StrategyStateStore:${this._id}] persist failed: ${err?.message || err}`);
+            });
         }, delayMs);
     }
 

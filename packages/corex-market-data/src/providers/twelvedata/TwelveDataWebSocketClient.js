@@ -27,6 +27,8 @@ class TwelveDataWebSocketClient {
         this.connectionAttempts = 0;
         this.lastLatency = 0;
         this.heartbeatTimer = null;
+        this.heartbeatWatchdogTimer = null;
+        this.lastMessageAt = null;
         this.reconnectTimer = null;
         this.closedByOwner = false;
     }
@@ -55,6 +57,7 @@ class TwelveDataWebSocketClient {
             this.reconnectAttempts = 0;
             this.nextReconnectAt = 0;
             this.lastConnectedAt = Date.now();
+            this.lastMessageAt = this.lastConnectedAt;
             this.lastDisconnectReason = null;
             this.lastError = null;
             this._send("subscribe", [...this.symbols]);
@@ -65,6 +68,7 @@ class TwelveDataWebSocketClient {
         socket.on("message", (raw) => {
             try {
                 const message = JSON.parse(String(raw));
+                this.lastMessageAt = Date.now();
                 if (message.event !== "price" || message.price == null) return;
                 const tick = this._normalize(message);
                 this.lastLatency = Math.max(0, Date.now() - tick.time);
@@ -138,11 +142,24 @@ class TwelveDataWebSocketClient {
                 this.stream.send(JSON.stringify({ action: "heartbeat" }));
             }
         }, Math.max(1000, Number(this.config.heartbeatMs || 10000)));
+        const timeoutMs = Math.max(1000, Number(this.config.heartbeatTimeoutMs || 30000));
+        const watchdogIntervalMs = Math.max(250, Math.min(5000, Math.floor(timeoutMs / 3)));
+        this.heartbeatWatchdogTimer = setInterval(() => {
+            const socket = this.stream;
+            if (!socket || socket.readyState !== WebSocket.OPEN || this.lastMessageAt == null) return;
+            if (Date.now() - this.lastMessageAt <= timeoutMs) return;
+            this._onDisconnect("WS_STALE_TIMEOUT");
+            socket.terminate?.();
+        }, watchdogIntervalMs);
+        this.heartbeatTimer.unref?.();
+        this.heartbeatWatchdogTimer.unref?.();
     }
 
     _stopHeartbeat() {
         if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+        if (this.heartbeatWatchdogTimer) clearInterval(this.heartbeatWatchdogTimer);
         this.heartbeatTimer = null;
+        this.heartbeatWatchdogTimer = null;
     }
 
     _onDisconnect(reason) {
@@ -179,6 +196,8 @@ class TwelveDataWebSocketClient {
             lastError: this.lastError,
             lastClose: this.lastClose,
             lastConnectedAt: this.lastConnectedAt,
+            lastMessageAt: this.lastMessageAt,
+            heartbeatTimeoutMs: Math.max(1000, Number(this.config.heartbeatTimeoutMs || 30000)),
             connectionAttempts: this.connectionAttempts,
             symbols: [...this.symbols]
         };

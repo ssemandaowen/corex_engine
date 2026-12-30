@@ -556,50 +556,6 @@ class MarketFeed {
         });
     }
 
-    _publishRuntimeCandle(entry, symbol) {
-        const instance = entry?.instance;
-        if (typeof instance?.getActiveCandle !== "function") return;
-
-        const active = instance.getActiveCandle(symbol);
-        if (!active || !Number.isFinite(Number(active.time))) return;
-
-        const previousTime = this._runtimeCandleTimes.get(entry.runtimeId);
-        if (previousTime !== undefined && Number(active.time) > previousTime &&
-            typeof instance.getLatestCandle === "function") {
-            const closed = instance.getLatestCandle(symbol);
-            if (closed && Number(closed.time) === previousTime) {
-                bus.emit(EVENTS.MARKET.CANDLE, {
-                    ...closed,
-                    runtimeId: entry.runtimeId,
-                    symbol,
-                    timeframe: instance.timeframe || "1m",
-                    isClosed: true
-                }, {
-                    userId: entry.userId,
-                    accountId: entry.accountId || null,
-                    runtimeId: entry.runtimeId,
-                    symbol,
-                    ts: Date.now()
-                });
-            }
-        }
-
-        this._runtimeCandleTimes.set(entry.runtimeId, Number(active.time));
-        bus.emit(EVENTS.MARKET.CANDLE, {
-            ...active,
-            runtimeId: entry.runtimeId,
-            symbol,
-            timeframe: instance.timeframe || "1m",
-            isClosed: false
-        }, {
-            userId: entry.userId,
-            accountId: entry.accountId || null,
-            runtimeId: entry.runtimeId,
-            symbol,
-            ts: Date.now()
-        });
-    }
-
     /**
      * Serialize hook execution per runtime. Overlapping executions for the same
      * runtime are forbidden (RT-10). The queue is bounded; packets beyond the
